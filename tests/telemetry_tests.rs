@@ -268,6 +268,26 @@ fn test_history_save_load_roundtrip() {
 }
 
 #[test]
+fn incremental_persistence_is_idempotent_and_drives_period_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("usage/history.json");
+    let config = make_config();
+    let mut tracker = UsageTracker::new();
+    tracker.record(&make_response(100, 50), &config);
+    tracker.persist(&path).unwrap();
+    tracker.persist(&path).unwrap();
+    assert_eq!(tracker.history().total_input_tokens, 100);
+    assert_eq!(tracker.history().total_output_tokens, 50);
+
+    let mut next_session = UsageTracker::load_history(&path).unwrap();
+    next_session.set_period_budget(200);
+    assert!(next_session.check_budget());
+    next_session.record(&make_response(30, 20), &config);
+    assert!(!next_session.check_budget());
+    assert!(next_session.summary().contains("周期预算"));
+}
+
+#[test]
 fn test_history_load_nonexistent() {
     let result = UsageTracker::load_history(std::path::Path::new("/nonexistent/history.json"));
     assert!(result.is_err());

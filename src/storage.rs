@@ -60,6 +60,10 @@ impl DataStore {
         self.root.join("config.toml")
     }
 
+    pub fn usage_history_path(&self) -> PathBuf {
+        self.root.join("usage").join("history.json")
+    }
+
     /// 显式配置优先；未指定时自动使用统一数据目录中的配置。
     pub fn resolve_config_path(&self, explicit: Option<&Path>) -> Option<PathBuf> {
         explicit.map(Path::to_path_buf).or_else(|| {

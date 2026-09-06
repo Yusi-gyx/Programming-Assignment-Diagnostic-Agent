@@ -8,6 +8,7 @@
 //! cargo test --test integration_tests
 //! ```
 
+use pada::analysis::classifier::classify_test_result;
 use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, Submission};
 use pada::tools::compiler::CompilerTool;
 use pada::tools::runner::{TestCase, TestRunner};
@@ -82,4 +83,23 @@ fn test_compile_then_run_workflow() {
     ];
     let results = test_runner.run_tests(&program, &tests).unwrap();
     assert!(results.iter().all(|r| r.passed), "全部用例应通过");
+}
+
+#[test]
+fn real_logic_fixture_is_reported_as_logic_error() {
+    let program = std::env::temp_dir().join("pada_integration_off_by_one");
+    let compile = CompilerTool::new()
+        .compile_file(&fixture("logic/off_by_one.rs"), Some(&program))
+        .unwrap();
+    assert!(compile.success, "{}", compile.stderr);
+
+    let results = TestRunner::new()
+        .run_tests(&program, &[TestCase::new("inclusive_sum", "3\n", "6")])
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].passed);
+    assert_eq!(
+        classify_test_result(&results[0]).category,
+        ErrorCategory::LogicError
+    );
 }

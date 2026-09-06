@@ -7,7 +7,7 @@
 //! cargo test --test compiler_tests
 //! ```
 
-use pada::tools::compiler::CompilerTool;
+use pada::tools::compiler::{CompilerTool, parse_cargo_test_results};
 use std::path::PathBuf;
 
 /// 获取测试 fixture 的绝对路径
@@ -98,4 +98,57 @@ fn test_compile_nonexistent_file() {
     let compiler = CompilerTool::new();
     let result = compiler.compile_file(&fixture("nonexistent.rs"), None);
     assert!(result.is_err(), "不存在的文件应返回错误");
+}
+
+#[test]
+fn cargo_build_finds_runnable_binary() {
+    let output = CompilerTool::new()
+        .cargo_build(&fixture("cargo/runnable_project"), None)
+        .unwrap();
+    assert!(output.compile.success, "{}", output.compile.stderr);
+    assert_eq!(output.binaries.len(), 1);
+    assert_eq!(output.binaries[0].name, "runnable_fixture");
+    assert!(output.binaries[0].path.is_file());
+}
+
+#[test]
+fn cargo_test_runs_native_tests() {
+    let output = CompilerTool::new()
+        .cargo_test(&fixture("cargo/runnable_project"))
+        .unwrap();
+    assert!(output.success, "{}\n{}", output.stdout, output.stderr);
+    assert!(
+        output
+            .results
+            .iter()
+            .any(|result| result.name.ends_with("sums_signed_values") && result.passed)
+    );
+}
+
+#[test]
+fn cargo_test_parser_ignores_summary_and_ignored_cases() {
+    let results = parse_cargo_test_results(
+        "test tests::passes ... ok\ntest tests::skipped ... ignored\ntest tests::fails ... FAILED\n\
+         test result: FAILED. 1 passed; 1 failed; 1 ignored\n",
+    );
+    assert_eq!(results.len(), 2);
+    assert!(results[0].passed);
+    assert!(!results[1].passed);
+}
+
+#[test]
+#[cfg(unix)]
+fn compiler_timeout_is_enforced() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("slow-rustc");
+    std::fs::write(&script, "#!/bin/sh\nsleep 5\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let result = CompilerTool::new()
+        .with_rustc(script)
+        .with_timeout(1)
+        .compile_file(&fixture("valid/hello.rs"), None);
+    assert!(matches!(result, Err(pada::error::PadaError::Run(_))));
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }

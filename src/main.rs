@@ -33,6 +33,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+const DEFAULT_COMPILE_TIMEOUT_SECS: u64 = 120;
+const DEFAULT_RUN_TIMEOUT_SECS: u64 = 10;
+
 #[derive(Default)]
 struct DiagnosticTimings {
     input_ms: u128,
@@ -64,6 +67,15 @@ enum Commands {
         code: Option<PathBuf>,
         #[arg(long)]
         project: Option<PathBuf>,
+        /// Cargo 项目运行外部 stdin/stdout 测试时选择的二进制目标
+        #[arg(long, requires = "project")]
+        bin: Option<String>,
+        /// 每个 rustc/cargo 子进程的超时秒数
+        #[arg(long, default_value_t = DEFAULT_COMPILE_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
+        compile_timeout: u64,
+        /// 每个外部 stdin/stdout 测试用例的超时秒数
+        #[arg(long, default_value_t = DEFAULT_RUN_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
+        run_timeout: u64,
         /// JSON 测试用例文件（name/input/expected_output 数组）
         #[arg(long, visible_alias = "test")]
         tests: Option<PathBuf>,
@@ -76,6 +88,9 @@ enum Commands {
         profile: Option<String>,
         #[arg(long)]
         budget: Option<usize>,
+        /// 跨会话累计 Token 预算
+        #[arg(long)]
+        period_budget: Option<usize>,
         /// Agent 思考模式：auto/low/medium/high/xhigh/max
         #[arg(long, default_value_t = EffortMode::Medium)]
         effort: EffortMode,
@@ -106,6 +121,19 @@ enum Commands {
         #[arg(long)]
         effort: Option<EffortMode>,
     },
+    /// 查看自动会话列表或单个会话的执行轨迹
+    History {
+        /// 会话序号、会话 ID 或会话 JSON 路径；省略时只列出会话
+        session: Option<String>,
+        /// 显示完整输入、工具输出和模型请求/响应
+        #[arg(long)]
+        full: bool,
+    },
+    /// 直接输出会话中保存的诊断报告，不重新编译或运行测试
+    Replay {
+        /// 会话序号、会话 ID 或会话 JSON 路径
+        session: String,
+    },
 }
 
 fn main() {
@@ -130,10 +158,14 @@ fn run(cli: Cli) -> pada::error::Result<()> {
             problem,
             code,
             project,
+            bin,
+            compile_timeout,
+            run_timeout,
             tests,
             hint,
             profile,
             budget,
+            period_budget,
             effort,
             report,
             history,
@@ -147,11 +179,15 @@ fn run(cli: Cli) -> pada::error::Result<()> {
                 problem,
                 code,
                 project,
+                bin,
+                compile_timeout,
+                run_timeout,
                 tests,
                 generate_tests,
                 hint,
                 profile,
                 budget,
+                period_budget,
                 effort,
                 report,
                 history,
@@ -168,6 +204,8 @@ fn run(cli: Cli) -> pada::error::Result<()> {
             no_interactive,
             effort,
         } => run_resume(&store, session.as_deref(), no_interactive, effort),
+        Commands::History { session, full } => run_history(&store, session.as_deref(), full),
+        Commands::Replay { session } => run_replay(&store, &session),
     }
 }
 
@@ -175,11 +213,15 @@ struct DiagnoseOptions {
     problem: PathBuf,
     code: Option<PathBuf>,
     project: Option<PathBuf>,
+    bin: Option<String>,
+    compile_timeout: u64,
+    run_timeout: u64,
     tests: Option<PathBuf>,
     generate_tests: bool,
     hint: u8,
     profile: Option<String>,
     budget: Option<usize>,
+    period_budget: Option<usize>,
     effort: EffortMode,
     report: Option<PathBuf>,
     history: Option<PathBuf>,
@@ -207,11 +249,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
     options.config = options.config.as_deref().map(absolute_path).transpose()?;
     options.config = store.resolve_config_path(options.config.as_deref());
     options.memory = options.memory.as_deref().map(absolute_path).transpose()?;
-    if options.project.is_some() && (options.tests.is_some() || options.generate_tests) {
-        return Err(pada::error::PadaError::Config(
-            "Cargo 项目模式暂不支持 stdin/stdout JSON 测试；请移除 --tests/--generate-tests，或使用 --code 诊断单文件".into(),
-        ));
-    }
     if let Some(requested) = options.save.as_deref() {
         options.save = Some(if options.interactive {
             let stdin = io::stdin();
@@ -269,12 +306,16 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         problem: options.problem.clone(),
         code: options.code.clone(),
         project: options.project.clone(),
+        bin: options.bin.clone(),
+        compile_timeout_secs: Some(options.compile_timeout),
+        run_timeout_secs: Some(options.run_timeout),
         tests: options.tests.clone(),
         config: options.config.clone(),
         profile: options.profile.clone(),
         memory: options.memory.clone(),
         hint: options.hint,
         budget: options.budget,
+        period_budget: options.period_budget,
         generate_tests: options.generate_tests,
         effort: requested_effort,
     });
@@ -284,10 +325,18 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             .decision(AgentDecision::new("reading_input", "读取题目与提交路径"))
             .build(),
     );
-    let mut tracker = UsageTracker::new();
+    let usage_history_path = store.usage_history_path();
+    let mut tracker = if usage_history_path.is_file() {
+        UsageTracker::load_history(&usage_history_path)?
+    } else {
+        UsageTracker::new()
+    };
     assignment.description = pada::agent::context::compact_rules(&assignment.description);
     if let Some(budget) = options.budget {
         tracker.set_session_budget(budget);
+    }
+    if let Some(budget) = options.period_budget {
+        tracker.set_period_budget(budget);
     }
     let mut tests = options
         .tests
@@ -348,6 +397,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             &mut stepper,
             "生成边界测试",
             "调用当前模型，根据题目生成额外边界输入；这一步会消耗 Token。",
+            &mut session,
         )? {
             return Ok(());
         }
@@ -371,6 +421,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         session.record_usage(pada::telemetry::UsageRecord::from_response(
             &response, config,
         ));
+        tracker.persist(&usage_history_path)?;
         session.add_step(
             StepBuilder::new(session.step_count())
                 .llm_exchange(LlmExchange {
@@ -421,6 +472,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             } else {
                 "使用 cargo check 检查整个多文件项目。"
             },
+            &mut session,
         )? {
             return Ok(());
         }
@@ -433,8 +485,13 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         progress.start(3, "诊断");
         progress.tick(1, "正在编译");
         let compile_started = std::time::Instant::now();
-        let (output, binary) =
-            compile_submission(options.code.as_deref(), options.project.as_deref())?;
+        let (output, binary) = compile_submission(
+            options.code.as_deref(),
+            options.project.as_deref(),
+            options.bin.as_deref(),
+            !tests.is_empty(),
+            options.compile_timeout,
+        )?;
         timings.compile_ms = compile_started.elapsed().as_millis();
         session.add_step(
             StepBuilder::new(session.step_count())
@@ -444,12 +501,13 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                     } else {
                         "cargo check"
                     },
-                    options
-                        .code
-                        .as_ref()
-                        .or(options.project.as_ref())
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
+                    serde_json::json!({
+                        "target": options.code.as_ref().or(options.project.as_ref()),
+                        "bin": options.bin,
+                        "timeout_secs": options.compile_timeout,
+                        "build_binary": !tests.is_empty(),
+                    })
+                    .to_string(),
                     format!(
                         "success={}, elapsed_ms={}",
                         output.success, timings.compile_ms
@@ -470,12 +528,19 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         if !step_gate(
             &mut stepper,
             "分析错误并运行测试",
-            if tests.is_empty() {
+            if tests.is_empty() && options.project.is_none() {
                 "解析编译器证据并映射知识点；当前没有外部测试用例。".into()
             } else if !discovery_policy.run_tests {
                 format!(
-                    "思考模式 {} 将跳过 {} 个外部测试，只分析编译器证据。",
+                    "思考模式 {} 将跳过测试（外部用例 {} 个），只分析编译器证据。",
                     requested_effort,
+                    tests.len()
+                )
+            } else if options.project.is_some() && tests.is_empty() {
+                "解析编译器证据并运行 Cargo 原生测试。".into()
+            } else if options.project.is_some() {
+                format!(
+                    "解析编译器证据，运行 Cargo 原生测试及 {} 个外部 stdin/stdout 用例。",
                     tests.len()
                 )
             } else if model_config.is_some() {
@@ -489,6 +554,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                     tests.len()
                 )
             },
+            &mut session,
         )? {
             return Ok(());
         }
@@ -511,20 +577,47 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         }
         let mut report = build_compile_report(&diags, &classified, level);
         let mut test_results = None;
-        if output.success && !tests.is_empty() && !discovery_policy.run_tests {
-            eprintln!(
-                "思考模式 {} 已跳过 {} 个测试；使用 effort medium 或更高模式可执行测试。",
-                requested_effort,
-                tests.len()
-            );
-        } else if output.success
-            && !tests.is_empty()
-            && let Some(program) = binary.as_deref()
+        if output.success
+            && (!tests.is_empty() || options.project.is_some())
+            && !discovery_policy.run_tests
         {
-            let results = TestRunner::with_runner(
-                pada::tools::runner::Runner::new().with_interactive(io::stdin().is_terminal()),
-            )
-            .run_tests(program, &tests)?;
+            if options.project.is_some() {
+                eprintln!(
+                    "思考模式 {} 已跳过 Cargo 原生测试和 {} 个外部测试；使用 effort medium 或更高模式可执行测试。",
+                    requested_effort,
+                    tests.len()
+                );
+            } else {
+                eprintln!(
+                    "思考模式 {} 已跳过 {} 个测试；使用 effort medium 或更高模式可执行测试。",
+                    requested_effort,
+                    tests.len()
+                );
+            }
+        } else if output.success
+            && discovery_policy.run_tests
+            && (!tests.is_empty() || options.project.is_some())
+        {
+            let results = run_submission_tests(&options, binary.as_deref(), &tests)?;
+            session.add_step(
+                StepBuilder::new(session.step_count())
+                    .tool_call(ToolCall::new(
+                        "test_suite",
+                        serde_json::json!({
+                            "project": options.project,
+                            "external_cases": tests,
+                            "run_timeout_secs": options.run_timeout,
+                        })
+                        .to_string(),
+                        serde_json::to_string(&results)
+                            .map_err(|error| pada::error::PadaError::Parse(error.to_string()))?,
+                    ))
+                    .decision(AgentDecision::new(
+                        "testing",
+                        "运行 Cargo 原生测试和/或外部 stdin/stdout 用例并保存逐项结果",
+                    ))
+                    .build(),
+            );
             let passed = results.iter().filter(|result| result.passed).count();
             report.set_test_run(results.len(), passed);
             print!(
@@ -595,6 +688,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             let mapped = match mapping {
                 Ok(mapped) => mapped,
                 Err(pada::error::PadaError::Cancelled) => {
+                    tracker.persist(&usage_history_path)?;
                     store.save_auto_session(&session)?;
                     return Err(pada::error::PadaError::Cancelled);
                 }
@@ -659,6 +753,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             } else {
                 format!("按当前提示等级整理 {issue_count} 个问题及相应提示。")
             },
+            &mut session,
         )? {
             return Ok(());
         }
@@ -683,6 +778,11 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         timings.report_ms = report_started.elapsed().as_millis();
         session.add_step(
             StepBuilder::new(session.step_count())
+                .tool_call(ToolCall::new(
+                    "diagnostic_report",
+                    format!("hint={}", hint_level_as_number(level)),
+                    report.to_text(),
+                ))
                 .decision(AgentDecision::new(
                     "reporting",
                     format!(
@@ -701,6 +801,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             !persistence_announced,
         );
         knowledge.save(&memory_path)?;
+        tracker.persist(&usage_history_path)?;
         let auto_path = store.save_auto_session(&session)?;
         print_diagnostic_statistics(&timings, &session.steps[llm_step_start..]);
         if !persistence_announced {
@@ -727,10 +828,12 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             &mut solution_hints,
             &test_mapper,
             model_config.as_ref().map(|(_, config)| config),
-            options.code.is_some(),
+            true,
             &mut requested_effort,
             effective_policy,
+            &usage_history_path,
         );
+        tracker.persist(&usage_history_path)?;
         store.save_auto_session(&session)?;
         let action = action?;
         // Interactive hint/case calls print their own trailing statistics.
@@ -775,23 +878,94 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             LoopAction::Exit => break,
         }
     }
+    tracker.persist(&usage_history_path)?;
     Ok(())
 }
 
 fn compile_submission(
     code: Option<&Path>,
     project: Option<&Path>,
+    selected_bin: Option<&str>,
+    needs_binary: bool,
+    compile_timeout: u64,
 ) -> pada::error::Result<(CompileOutput, Option<PathBuf>)> {
-    let compiler = CompilerTool::new().with_interactive(io::stdin().is_terminal());
+    let compiler = CompilerTool::new()
+        .with_interactive(io::stdin().is_terminal())
+        .with_timeout(compile_timeout);
     if let Some(source) = code {
         let stem = source.file_stem().unwrap_or_default().to_string_lossy();
         let binary = std::env::temp_dir().join(format!("pada-{}-{stem}", std::process::id()));
         Ok((compiler.compile_file(source, Some(&binary))?, Some(binary)))
     } else if let Some(dir) = project {
-        Ok((compiler.cargo_check(dir)?, None))
+        if !needs_binary {
+            return Ok((compiler.cargo_check(dir)?, None));
+        }
+        let built = compiler.cargo_build(dir, selected_bin)?;
+        if !built.compile.success {
+            return Ok((built.compile, None));
+        }
+        let binary = match built.binaries.as_slice() {
+            [binary] => binary.path.clone(),
+            [] => {
+                return Err(pada::error::PadaError::Config(
+                    "Cargo 项目没有可运行的二进制目标，无法执行 stdin/stdout 测试".into(),
+                ));
+            }
+            binaries => {
+                let names = binaries
+                    .iter()
+                    .map(|binary| binary.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(pada::error::PadaError::Config(format!(
+                    "Cargo 项目包含多个二进制目标（{names}）；请使用 --bin <名称> 选择"
+                )));
+            }
+        };
+        Ok((built.compile, Some(binary)))
     } else {
         unreachable!()
     }
+}
+
+fn run_submission_tests(
+    options: &DiagnoseOptions,
+    binary: Option<&Path>,
+    tests: &[TestCase],
+) -> pada::error::Result<Vec<TestResult>> {
+    let mut results = Vec::new();
+    if let Some(project) = options.project.as_deref() {
+        eprintln!("正在运行 Cargo 原生测试…");
+        let cargo = CompilerTool::new()
+            .with_interactive(io::stdin().is_terminal())
+            .with_timeout(options.compile_timeout)
+            .cargo_test(project)?;
+        let passed = cargo.results.iter().filter(|result| result.passed).count();
+        eprintln!(
+            "Cargo 原生测试完成：{passed}/{} 通过。",
+            cargo.results.len()
+        );
+        results.extend(cargo.results);
+    }
+    if !tests.is_empty() {
+        let program = binary.ok_or_else(|| {
+            pada::error::PadaError::Config("没有可运行程序，无法执行 stdin/stdout 测试".into())
+        })?;
+        let mut runner = pada::tools::runner::Runner::new()
+            .with_interactive(io::stdin().is_terminal())
+            .with_timeout(options.run_timeout);
+        if let Some(project) = options.project.as_ref() {
+            runner = runner.with_workdir(project);
+        }
+        results.extend(TestRunner::with_runner(runner).run_tests_with_progress(
+            program,
+            tests,
+            |current, total, test| {
+                eprintln!("正在运行外部测试 {current}/{total}：{}", test.name);
+            },
+        )?);
+    }
+    Ok(results)
 }
 
 fn compile_diagnostics(output: &CompileOutput) -> (Vec<RustcDiagnostic>, Vec<Diagnostic>) {
@@ -813,18 +987,20 @@ fn run_secondary_verification(
 ) -> pada::error::Result<()> {
     for pass in 1..=policy.verification_passes {
         eprintln!("正在进行二次验证 {pass}/{}…", policy.verification_passes);
-        let (verified_compile, binary) =
-            compile_submission(options.code.as_deref(), options.project.as_deref())?;
+        let (verified_compile, binary) = compile_submission(
+            options.code.as_deref(),
+            options.project.as_deref(),
+            options.bin.as_deref(),
+            !tests.is_empty(),
+            options.compile_timeout,
+        )?;
         let compile_consistent = compile_result_signature(&verified_compile)
             == compile_result_signature(baseline_compile);
         let mut tests_consistent = true;
         if verified_compile.success
-            && let (Some(program), Some(expected)) = (binary.as_deref(), baseline_tests)
+            && let Some(expected) = baseline_tests
         {
-            let actual = TestRunner::with_runner(
-                pada::tools::runner::Runner::new().with_interactive(io::stdin().is_terminal()),
-            )
-            .run_tests(program, tests)?;
+            let actual = run_submission_tests(options, binary.as_deref(), tests)?;
             tests_consistent = test_result_signature(&actual) == test_result_signature(expected);
         }
         if let Some(program) = binary {
@@ -937,6 +1113,7 @@ fn interaction(
     supports_external_tests: bool,
     requested_effort: &mut EffortMode,
     current_policy: EffortPolicy,
+    usage_history_path: &Path,
 ) -> pada::error::Result<LoopAction> {
     loop {
         print!("pada[{}]> ", hint_level_as_number(*level));
@@ -945,7 +1122,17 @@ fn interaction(
         if io::stdin().read_line(&mut line)? == 0 {
             return Ok(LoopAction::Exit);
         }
-        match parse_command(&line) {
+        let command = parse_command(&line);
+        session.add_step(
+            StepBuilder::new(session.step_count())
+                .user_input(line.trim_end())
+                .decision(AgentDecision::new(
+                    "tutor_command",
+                    format!("解析导师命令为 {command:?}"),
+                ))
+                .build(),
+        );
+        match command {
             InteractiveCommand::Next => {
                 if let Some(next) = next_hint_level(*level) {
                     *level = next;
@@ -1129,6 +1316,7 @@ fn interaction(
                 println!("未知命令「{value}」。输入 help 查看命令。")
             }
         }
+        tracker.persist(usage_history_path)?;
         store.save_auto_session(session)?;
     }
 }
@@ -1225,6 +1413,7 @@ fn step_gate(
     controller: &mut StepController,
     stage: &str,
     detail: impl AsRef<str>,
+    session: &mut Session,
 ) -> pada::error::Result<bool> {
     let (current, total) = controller.next_position();
     if !controller.should_prompt() {
@@ -1240,7 +1429,21 @@ fn step_gate(
             println!("\n输入已结束，安全取消诊断。");
             return Ok(false);
         }
-        match parse_step_choice(&input) {
+        let choice = parse_step_choice(&input);
+        session.add_step(
+            StepBuilder::new(session.step_count())
+                .user_input(if input.trim().is_empty() {
+                    "<Enter>"
+                } else {
+                    input.trim()
+                })
+                .decision(AgentDecision::new(
+                    "step_control",
+                    format!("阶段 {stage} 的逐步选择：{choice:?}"),
+                ))
+                .build(),
+        );
+        match choice {
             StepChoice::Continue => return Ok(true),
             StepChoice::RunRemaining => {
                 controller.run_remaining();
@@ -1649,6 +1852,70 @@ fn show_report_at_level(
     Ok(())
 }
 
+fn run_history(store: &DataStore, requested: Option<&str>, full: bool) -> pada::error::Result<()> {
+    let Some(requested) = requested else {
+        let sessions = store.recent_sessions()?;
+        if sessions.is_empty() {
+            println!("还没有自动保存的会话。");
+            return Ok(());
+        }
+        println!("最近的诊断会话：");
+        for (index, stored) in sessions.iter().enumerate() {
+            println!(
+                "  {}. {} · {} · {} 步",
+                index + 1,
+                stored.session.display_title(),
+                stored.session.id,
+                stored.session.step_count()
+            );
+        }
+        println!("使用 `pada history <序号或ID> [--full]` 查看轨迹。");
+        return Ok(());
+    };
+    let session = load_session_reference(store, requested)?;
+    print!("{}", session.format_trace(full));
+    Ok(())
+}
+
+fn run_replay(store: &DataStore, requested: &str) -> pada::error::Result<()> {
+    let session = load_session_reference(store, requested)?;
+    let reports = session.replay_reports();
+    if reports.is_empty() {
+        return Err(pada::error::PadaError::Parse(
+            "该会话没有保存可回放的诊断报告；可使用 history --full 查看已有轨迹".into(),
+        ));
+    }
+    for (index, report) in reports.iter().enumerate() {
+        if reports.len() > 1 {
+            println!("\n===== 已保存报告 {}/{} =====", index + 1, reports.len());
+        }
+        print!("{report}");
+        if !report.ends_with('\n') {
+            println!();
+        }
+    }
+    Ok(())
+}
+
+fn load_session_reference(store: &DataStore, requested: &str) -> pada::error::Result<Session> {
+    let direct = Path::new(requested);
+    if direct.is_file() {
+        return Session::load(direct);
+    }
+    let exported = store.exported_session_path(direct);
+    if exported.is_file() {
+        return Session::load(&exported);
+    }
+    let sessions = store.recent_sessions()?;
+    select_session(&sessions, requested)
+        .map(|stored| stored.session.clone())
+        .ok_or_else(|| {
+            pada::error::PadaError::Parse(format!(
+                "找不到会话「{requested}」；可先运行 pada history 查看列表"
+            ))
+        })
+}
+
 fn run_resume(
     store: &DataStore,
     requested: Option<&str>,
@@ -1738,11 +2005,17 @@ fn run_resume(
             problem: context.problem,
             code: context.code,
             project: context.project,
+            bin: context.bin,
+            compile_timeout: context
+                .compile_timeout_secs
+                .unwrap_or(DEFAULT_COMPILE_TIMEOUT_SECS),
+            run_timeout: context.run_timeout_secs.unwrap_or(DEFAULT_RUN_TIMEOUT_SECS),
             tests: context.tests,
             generate_tests: false,
             hint: 1,
             profile: context.profile,
             budget: context.budget,
+            period_budget: context.period_budget,
             effort,
             report: None,
             history: Some(selected.path.clone()),

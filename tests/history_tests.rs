@@ -343,3 +343,24 @@ fn test_full_workflow_trajectory() {
     let loaded_tool_calls: usize = loaded.steps.iter().map(|s| s.tool_calls.len()).sum();
     assert_eq!(loaded_tool_calls, 3, "加载后工具调用数应一致");
 }
+
+#[test]
+fn trace_formatter_and_report_replay_use_saved_data() {
+    let mut session = Session::new("轨迹测试");
+    session.add_step(
+        StepBuilder::new(0)
+            .user_input("hint 3")
+            .tool_call(ToolCall::new(
+                "diagnostic_report",
+                "hint=3",
+                "[编译错误] main.rs:1:1\n",
+            ))
+            .decision(AgentDecision::new("tutor_command", "切换提示等级"))
+            .build(),
+    );
+    let trace = session.format_trace(false);
+    assert!(trace.contains("hint 3"));
+    assert!(trace.contains("diagnostic_report"));
+    assert!(trace.contains("tutor_command"));
+    assert_eq!(session.replay_reports(), vec!["[编译错误] main.rs:1:1\n"]);
+}

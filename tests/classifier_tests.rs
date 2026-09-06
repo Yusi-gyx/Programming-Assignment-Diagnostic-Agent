@@ -83,6 +83,21 @@ fn test_code_to_knowledge_unknown() {
     assert!(code_to_knowledge_point("E0000").is_none());
 }
 
+#[test]
+fn common_rustc_codes_have_deterministic_mappings() {
+    for (code, expected) in [
+        ("E0308", KnowledgePoint::TypeSystem),
+        ("E0425", KnowledgePoint::NameResolution),
+        ("E0599", KnowledgePoint::Trait),
+        ("E0004", KnowledgePoint::PatternMatching),
+        ("E0107", KnowledgePoint::Generic),
+        ("E0716", KnowledgePoint::Lifetime),
+        ("E0596", KnowledgePoint::Borrowing),
+    ] {
+        assert_eq!(code_to_knowledge_point(code), Some(expected), "{code}");
+    }
+}
+
 // ============================================================
 // classify_compile_diagnostic 单元测试
 // ============================================================
@@ -137,6 +152,54 @@ fn test_classify_confidence_ordering() {
     let none = classify_compile_diagnostic(&make_diag(None, Severity::Error));
     assert!(known.confidence > unknown.confidence);
     assert!(unknown.confidence > none.confidence);
+}
+
+#[test]
+fn no_code_messages_use_specific_rules_without_treating_every_expected_as_syntax() {
+    for (message, expected) in [
+        (
+            "this file contains an unclosed delimiter",
+            Some(KnowledgePoint::Syntax),
+        ),
+        (
+            "cannot find value `answer` in this scope",
+            Some(KnowledgePoint::NameResolution),
+        ),
+        (
+            "cannot borrow `items` as mutable",
+            Some(KnowledgePoint::Borrowing),
+        ),
+        (
+            "non-exhaustive patterns: `None` not covered",
+            Some(KnowledgePoint::PatternMatching),
+        ),
+        ("expected i32, found String", None),
+    ] {
+        let mut diag = make_diag(None, Severity::Error);
+        diag.message = message.into();
+        let result = classify_compile_diagnostic(&diag);
+        assert_eq!(
+            result.knowledge_points.first().copied(),
+            expected,
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn method_diagnostics_can_add_container_specific_knowledge() {
+    let diag = RustcDiagnostic {
+        severity: Severity::Error,
+        code: Some("E0599".into()),
+        message: "no method named `map` found for struct `Vec<i32>`; Vec is not an iterator".into(),
+        location: None,
+        notes: vec![],
+    };
+    let result = classify_compile_diagnostic(&diag);
+    assert_eq!(
+        result.knowledge_points,
+        vec![KnowledgePoint::Trait, KnowledgePoint::Iterator]
+    );
 }
 
 // ============================================================
@@ -223,4 +286,38 @@ fn test_classify_real_e0499() {
         .iter()
         .find(|d| d.knowledge_points.contains(&KnowledgePoint::Borrowing));
     assert!(borrowing.is_some(), "E0499 应映射到 Borrowing");
+}
+
+#[test]
+fn real_fixtures_cover_common_compile_categories_and_no_code_syntax() {
+    for (path, code, point) in [
+        ("option/e0308.rs", Some("E0308"), KnowledgePoint::TypeSystem),
+        ("iterator/e0599.rs", Some("E0599"), KnowledgePoint::Trait),
+        (
+            "pattern/e0004.rs",
+            Some("E0004"),
+            KnowledgePoint::PatternMatching,
+        ),
+        (
+            "name_resolution/e0425.rs",
+            Some("E0425"),
+            KnowledgePoint::NameResolution,
+        ),
+        ("syntax/unclosed_delimiter.rs", None, KnowledgePoint::Syntax),
+    ] {
+        let output = CompilerTool::new()
+            .compile_file(&fixture(path), None)
+            .unwrap();
+        assert!(!output.success, "{path} 应编译失败");
+        let parsed = parse_diagnostics(&output.stderr);
+        let diagnostic = parsed
+            .iter()
+            .find(|diagnostic| diagnostic.code.as_deref() == code)
+            .unwrap_or_else(|| panic!("{path} 未解析出预期错误码 {code:?}: {}", output.stderr));
+        let classified = classify_compile_diagnostic(diagnostic);
+        assert!(
+            classified.knowledge_points.contains(&point),
+            "{path}: {classified:?}"
+        );
+    }
 }

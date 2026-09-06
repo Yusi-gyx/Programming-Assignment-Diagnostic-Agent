@@ -186,8 +186,19 @@ impl TestRunner {
     /// 若程序运行失败（非零退出），该用例 passed = false，
     /// stdout 仍保存在 actual_output，运行错误单独保存在 runtime_error。
     pub fn run_tests(&self, program: &Path, tests: &[TestCase]) -> Result<Vec<TestResult>> {
+        self.run_tests_with_progress(program, tests, |_, _, _| {})
+    }
+
+    /// 运行测试并在每个用例开始前报告当前位置。
+    pub fn run_tests_with_progress(
+        &self,
+        program: &Path,
+        tests: &[TestCase],
+        mut on_case: impl FnMut(usize, usize, &TestCase),
+    ) -> Result<Vec<TestResult>> {
         let mut vec: Vec<TestResult> = Vec::new();
-        for test in tests {
+        for (index, test) in tests.iter().enumerate() {
+            on_case(index + 1, tests.len(), test);
             let run = match self.runner.run(program, &test.input) {
                 Ok(result) => result,
                 Err(e) => match e {

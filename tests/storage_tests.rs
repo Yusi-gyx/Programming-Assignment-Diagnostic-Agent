@@ -23,6 +23,10 @@ fn stores_each_artifact_in_a_predictable_directory() {
     );
     assert_eq!(automatic, store.auto_session_path(&session));
     assert_eq!(store.config_path(), store.root().join("config.toml"));
+    assert_eq!(
+        store.usage_history_path(),
+        store.root().join("usage/history.json")
+    );
     assert!(report.exists() && exported.exists() && automatic.exists());
 }
 

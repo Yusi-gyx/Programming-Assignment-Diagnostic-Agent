@@ -102,7 +102,7 @@ impl UsageRecord {
 
 /// 当前会话的累计用量。
 ///
-/// 存在于内存中，会话结束后合并到历史累计。
+/// 存在于内存中；调用 `persist()` 时增量合并到历史累计。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionUsage {
     /// 累计输入 token
@@ -152,7 +152,7 @@ impl Default for SessionUsage {
 
 /// 历史累计用量，持久化到 JSON 文件。
 ///
-/// 每次会话结束后通过 [`UsageTracker::merge_session_to_history`] 合并。
+/// 每次取得用量后通过 [`UsageTracker::persist`] 增量合并。
 /// 下次启动时通过 [`UsageTracker::load_history`] 恢复。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryTotal {
@@ -173,13 +173,6 @@ impl HistoryTotal {
             total_cost: 0.0,
         }
     }
-
-    /// 合并一段会话用量到历史累计。
-    fn merge(&mut self, session: &SessionUsage) {
-        self.total_input_tokens += session.total_input_tokens;
-        self.total_output_tokens += session.total_output_tokens;
-        self.total_cost += session.total_cost;
-    }
 }
 
 impl Default for HistoryTotal {
@@ -198,7 +191,7 @@ impl Default for HistoryTotal {
 /// 1. 启动时 `load_history()` 恢复历史累计
 /// 2. 每次调用后 `record()` 记录用量
 /// 3. 调用前 `check_budget()` 判断是否超预算
-/// 4. 会话结束 `save_history()` 持久化
+/// 4. 每次取得用量及会话结束时 `persist()` 增量合并并持久化
 pub struct UsageTracker {
     /// 当前会话用量
     session: SessionUsage,
@@ -208,6 +201,8 @@ pub struct UsageTracker {
     session_budget: Option<usize>,
     /// 周期 token 预算（None 表示不限制）
     period_budget: Option<usize>,
+    /// 已合并到历史累计的当前会话记录数，确保多次持久化不会重复计费。
+    committed_records: usize,
 }
 
 impl Default for UsageTracker {
@@ -224,6 +219,7 @@ impl UsageTracker {
             history: HistoryTotal::new(),
             session_budget: None,
             period_budget: None,
+            committed_records: 0,
         }
     }
 
@@ -241,7 +237,7 @@ impl UsageTracker {
 
     /// 记录一次 LLM 调用的用量。
     ///
-    /// 会更新会话累计。历史累计需在会话结束时显式合并。
+    /// 会更新会话累计。调用 `persist()` 后增量进入历史累计。
     pub fn record(&mut self, resp: &LlmResponse, config: &ModelConfig) {
         let record = UsageRecord::from_response(resp, config);
         self.session.add(record);
@@ -264,7 +260,7 @@ impl UsageTracker {
         if let Some(budget) = self.period_budget {
             let period_used = self.history.total_input_tokens
                 + self.history.total_output_tokens
-                + self.session.total_tokens();
+                + self.uncommitted_session_tokens();
             if period_used >= budget {
                 return false;
             }
@@ -284,9 +280,14 @@ impl UsageTracker {
 
     /// 将当前会话用量合并到历史累计。
     ///
-    /// 通常在会话结束时调用，配合 [`save_history`] 持久化。
+    /// 只合并尚未提交的记录，可重复调用；通常由 [`Self::persist`] 使用。
     pub fn merge_session_to_history(&mut self) {
-        self.history.merge(&self.session);
+        for record in &self.session.records[self.committed_records..] {
+            self.history.total_input_tokens += record.input_tokens;
+            self.history.total_output_tokens += record.output_tokens;
+            self.history.total_cost += record.cost;
+        }
+        self.committed_records = self.session.records.len();
     }
 
     /// 从 JSON 文件加载历史累计。
@@ -300,18 +301,39 @@ impl UsageTracker {
             history,
             session_budget: None,
             period_budget: None,
+            committed_records: 0,
         })
     }
 
     /// 将历史累计保存为 JSON 文件。
     ///
-    /// 注意：保存前应先调用 [`merge_session_to_history`]。
+    /// 只写入当前历史快照；常规调用方应优先使用 [`Self::persist`]。
     pub fn save_history(&self, path: &Path) -> Result<()> {
         let json = serde_json::to_string_pretty(&self.history)
             .map_err(|e| PadaError::Parse(format!("序列化历史用量失败: {}", e)))?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PadaError::Config(format!("创建历史用量目录失败: {e}")))?;
+        }
         std::fs::write(path, json)
             .map_err(|e| PadaError::Config(format!("写入历史用量失败: {}", e)))?;
         Ok(())
+    }
+
+    /// 把尚未提交的会话记录增量合并到历史并保存；可安全重复调用。
+    pub fn persist(&mut self, path: &Path) -> Result<()> {
+        self.merge_session_to_history();
+        self.save_history(path)
+    }
+
+    fn uncommitted_session_tokens(&self) -> usize {
+        self.session.records[self.committed_records..]
+            .iter()
+            .map(|record| record.input_tokens + record.output_tokens)
+            .sum()
     }
 
     /// 生成人类可读的用量摘要（对应 CLI 命令 `\usage`，DESIGN.md §5）。
@@ -338,6 +360,17 @@ impl UsageTracker {
                 budget,
                 self.session.total_tokens(),
                 budget.saturating_sub(self.session.total_tokens())
+            ));
+        }
+        if let Some(budget) = self.period_budget {
+            let used = self.history.total_input_tokens
+                + self.history.total_output_tokens
+                + self.uncommitted_session_tokens();
+            s.push_str(&format!(
+                "│ 周期预算  总额 {} / 已用 {} / 剩余 {}\n",
+                budget,
+                used,
+                budget.saturating_sub(used)
             ));
         }
         s.push_str("└──────────────────────────────────────\n");

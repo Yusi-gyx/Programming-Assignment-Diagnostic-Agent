@@ -144,12 +144,20 @@ pub struct SessionContext {
     pub problem: PathBuf,
     pub code: Option<PathBuf>,
     pub project: Option<PathBuf>,
+    #[serde(default)]
+    pub bin: Option<String>,
+    #[serde(default)]
+    pub compile_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub run_timeout_secs: Option<u64>,
     pub tests: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub profile: Option<String>,
     pub memory: Option<PathBuf>,
     pub hint: u8,
     pub budget: Option<usize>,
+    #[serde(default)]
+    pub period_budget: Option<usize>,
     pub generate_tests: bool,
     #[serde(default)]
     pub effort: EffortMode,
@@ -306,6 +314,80 @@ impl Session {
             .filter(|line| !line.is_empty())
             .unwrap_or_else(|| self.title.clone())
     }
+
+    /// 格式化可审计轨迹；默认截断大段输入和输出，避免终端被源码淹没。
+    pub fn format_trace(&self, full: bool) -> String {
+        let mut output = format!(
+            "会话 {} · {}\n创建 {} · 更新 {} · {} 个步骤\n",
+            self.id,
+            self.display_title(),
+            self.created_at,
+            self.updated_at,
+            self.steps.len()
+        );
+        for step in &self.steps {
+            output.push_str(&format!(
+                "\n[步骤 {}] timestamp={}\n",
+                step.index + 1,
+                step.timestamp
+            ));
+            if let Some(input) = &step.user_input {
+                output.push_str(&format!("  用户输入: {}\n", trace_value(input, full)));
+            }
+            for call in &step.tool_calls {
+                output.push_str(&format!(
+                    "  工具: {}\n    参数: {}\n    输出: {}\n",
+                    call.tool,
+                    trace_value(&call.params, full),
+                    trace_value(&call.output, full)
+                ));
+            }
+            for decision in &step.decisions {
+                output.push_str(&format!(
+                    "  决策 [{}]: {}\n",
+                    decision.stage,
+                    trace_value(&decision.reasoning, full)
+                ));
+            }
+            if let Some(exchange) = &step.llm_exchange {
+                output.push_str(&format!(
+                    "  模型: {} · input={} output={}\n",
+                    exchange.response.model,
+                    exchange.response.input_tokens,
+                    exchange.response.output_tokens
+                ));
+                if full {
+                    output.push_str(&format!(
+                        "    请求: {}\n    响应: {}\n",
+                        trace_value(
+                            &serde_json::to_string(&exchange.messages).unwrap_or_default(),
+                            true
+                        ),
+                        trace_value(&exchange.response.content, true)
+                    ));
+                }
+            }
+        }
+        output
+    }
+
+    /// 返回已保存的最终诊断报告，用于不执行编译和测试的回放。
+    pub fn replay_reports(&self) -> Vec<&str> {
+        self.steps
+            .iter()
+            .flat_map(|step| &step.tool_calls)
+            .filter(|call| call.tool == "diagnostic_report")
+            .map(|call| call.output.as_str())
+            .collect()
+    }
+}
+
+fn trace_value(value: &str, full: bool) -> String {
+    let normalized = value.replace('\n', "\\n");
+    if full || normalized.chars().count() <= 320 {
+        return normalized;
+    }
+    format!("{}…", normalized.chars().take(320).collect::<String>())
 }
 
 // ============================================================

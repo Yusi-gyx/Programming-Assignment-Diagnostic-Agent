@@ -20,6 +20,10 @@
 //! | E0106  | Lifetime（缺少生命周期标注）|
 //! | E0597  | Lifetime（生命周期不够长）|
 //! | E0277  | Trait（trait bound 未满足）|
+//! | E0308  | TypeSystem（类型不匹配）|
+//! | E0425  | NameResolution（名称不存在）|
+//! | E0599  | Trait（方法或 trait 约束不可用）|
+//! | E0004  | PatternMatching（模式不完整）|
 //!
 //! 未在表中映射的错误码返回 `None`；默认保持待分析，上层可按提示等级选择模型增强。
 
@@ -53,13 +57,13 @@ use crate::models::{Diagnostic, ErrorCategory, KnowledgePoint, TestResult};
 /// | E0554 | Syntax |
 pub fn code_to_knowledge_point(code: &str) -> Option<KnowledgePoint> {
     match code {
-        "E0308" | "E0282" | "E0284" | "E0605" | "E0606" | "E0369" | "E0271" => {
-            Some(KnowledgePoint::TypeSystem)
+        "E0308" | "E0282" | "E0284" | "E0605" | "E0606" | "E0369" | "E0271" | "E0061" | "E0070"
+        | "E0609" | "E0614" => Some(KnowledgePoint::TypeSystem),
+        "E0425" | "E0432" | "E0433" | "E0412" | "E0603" | "E0583" | "E0422" | "E0423" | "E0424"
+        | "E0573" => Some(KnowledgePoint::NameResolution),
+        "E0599" | "E0046" | "E0119" | "E0034" | "E0038" | "E0220" | "E0223" => {
+            Some(KnowledgePoint::Trait)
         }
-        "E0425" | "E0432" | "E0433" | "E0412" | "E0603" | "E0583" => {
-            Some(KnowledgePoint::NameResolution)
-        }
-        "E0599" | "E0046" | "E0119" => Some(KnowledgePoint::Trait),
         "E0004" | "E0005" => Some(KnowledgePoint::PatternMatching),
         "E0107" | "E0207" => Some(KnowledgePoint::Generic),
         "E0515" | "E0716" => Some(KnowledgePoint::Lifetime),
@@ -111,25 +115,16 @@ pub fn classify_compile_diagnostic(diag: &RustcDiagnostic) -> Diagnostic {
             confidence = 0.3;
         }
     }
-    if knowledge_points.is_empty() {
-        let message = diag.message.to_lowercase();
-        let point = if message.contains("mismatched types")
-            || message.contains("type annotations needed")
-        {
-            Some(KnowledgePoint::TypeSystem)
-        } else if message.contains("expected")
-            || message.contains("delimiter")
-            || message.contains("unexpected token")
-        {
-            Some(KnowledgePoint::Syntax)
-        } else if message.contains("cannot find") || message.contains("unresolved import") {
-            Some(KnowledgePoint::NameResolution)
-        } else {
-            None
-        };
-        if let Some(point) = point {
+    let message = diag.message.to_lowercase();
+    if knowledge_points.is_empty()
+        && let Some(point) = message_to_primary_knowledge_point(&message)
+    {
+        knowledge_points.push(point);
+        confidence = 0.75;
+    }
+    for point in message_to_related_knowledge_points(&message) {
+        if !knowledge_points.contains(&point) {
             knowledge_points.push(point);
-            confidence = 0.75;
         }
     }
     Diagnostic {
@@ -137,6 +132,57 @@ pub fn classify_compile_diagnostic(diag: &RustcDiagnostic) -> Diagnostic {
         knowledge_points,
         confidence,
     }
+}
+
+fn message_to_primary_knowledge_point(message: &str) -> Option<KnowledgePoint> {
+    if message.contains("mismatched types") || message.contains("type annotations needed") {
+        Some(KnowledgePoint::TypeSystem)
+    } else if message.contains("unclosed delimiter")
+        || message.contains("mismatched closing delimiter")
+        || message.contains("unexpected token")
+        || message.contains("expected one of")
+        || message.contains("expected expression")
+        || message.contains("expected item")
+    {
+        Some(KnowledgePoint::Syntax)
+    } else if message.contains("cannot find") || message.contains("unresolved import") {
+        Some(KnowledgePoint::NameResolution)
+    } else if message.contains("borrow") {
+        Some(KnowledgePoint::Borrowing)
+    } else if message.contains("moved value") || message.contains("use of moved") {
+        Some(KnowledgePoint::Ownership)
+    } else if message.contains("lifetime") || message.contains("may not live long enough") {
+        Some(KnowledgePoint::Lifetime)
+    } else if message.contains("non-exhaustive patterns") {
+        Some(KnowledgePoint::PatternMatching)
+    } else {
+        None
+    }
+}
+
+fn message_to_related_knowledge_points(message: &str) -> Vec<KnowledgePoint> {
+    let mut points = Vec::new();
+    if message.contains("option<") || message.contains("option`") {
+        points.push(KnowledgePoint::Option);
+    }
+    if message.contains("result<") || message.contains("result`") {
+        points.push(KnowledgePoint::Result);
+    }
+    if message.contains("is not an iterator")
+        || [
+            "`iter`",
+            "`iter_mut`",
+            "`into_iter`",
+            "`map`",
+            "`filter`",
+            "`collect`",
+        ]
+        .iter()
+        .any(|method| message.contains(method))
+    {
+        points.push(KnowledgePoint::Iterator);
+    }
+    points
 }
 
 /// 对多条编译诊断批量分类。

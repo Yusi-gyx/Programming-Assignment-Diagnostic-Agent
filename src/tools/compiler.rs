@@ -2,7 +2,8 @@
 //!
 //! 职责：
 //! - 调用 `rustc` 编译单个 Rust 源文件
-//! - 调用 `cargo check` 检查 Cargo 项目
+//! - 调用 `cargo check` / `cargo build` / `cargo test` 处理 Cargo 项目
+//! - 从 Cargo JSON 消息中提取诊断和可执行产物
 //! - 捕获编译输出（stdout / stderr / 退出码）
 //!
 //! 本模块只负责「触发编译并收集原始输出」，
@@ -11,6 +12,7 @@
 //! 设计原则：确定性逻辑由 Rust 完成，不依赖 LLM。
 
 use crate::error::{PadaError, Result};
+use crate::models::TestResult;
 use std::path::{Path, PathBuf};
 
 // ============================================================
@@ -33,6 +35,30 @@ pub struct CompileOutput {
     pub exit_code: Option<i32>,
 }
 
+/// `cargo build` 产生的可执行目标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoBinary {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Cargo 构建结果及可供 stdin/stdout 用例运行的二进制。
+#[derive(Debug, Clone)]
+pub struct CargoBuildOutput {
+    pub compile: CompileOutput,
+    pub binaries: Vec<CargoBinary>,
+}
+
+/// `cargo test` 的确定性执行结果。
+#[derive(Debug, Clone)]
+pub struct CargoTestOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub results: Vec<TestResult>,
+}
+
 // ============================================================
 // 编译工具
 // ============================================================
@@ -42,6 +68,7 @@ pub struct CompileOutput {
 /// 封装 rustc / cargo 的调用细节，使上层无需关心命令行构造。
 pub struct CompilerTool {
     interactive: bool,
+    timeout_secs: Option<u64>,
     /// rustc 可执行文件路径，默认 "rustc"
     rustc_path: PathBuf,
     /// cargo 可执行文件路径，默认 "cargo"
@@ -61,6 +88,7 @@ impl CompilerTool {
     pub fn new() -> Self {
         Self {
             interactive: false,
+            timeout_secs: None,
             rustc_path: PathBuf::from("rustc"),
             cargo_path: PathBuf::from("cargo"),
             edition: String::from("2021"),
@@ -70,6 +98,12 @@ impl CompilerTool {
     /// 自定义 rustc 路径（便于测试或使用特定工具链）
     pub fn with_interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        self
+    }
+
+    /// 设置每个 rustc/cargo 子进程的最长执行时间。
+    pub fn with_timeout(mut self, secs: u64) -> Self {
+        self.timeout_secs = Some(secs);
         self
     }
 
@@ -112,9 +146,12 @@ impl CompilerTool {
             cmd.arg("-o").arg(output);
         }
 
-        let output = super::process::run_command(&mut cmd, &[], None, || {
-            self.interactive && super::process::terminal_cancelled()
-        })?;
+        let output = super::process::run_command(
+            &mut cmd,
+            &[],
+            self.timeout_secs.map(std::time::Duration::from_secs),
+            || self.interactive && super::process::terminal_cancelled(),
+        )?;
 
         let success = output.status.success();
         let exit_code = output.status.code();
@@ -153,9 +190,12 @@ impl CompilerTool {
             .args(["--color", "never"])
             .current_dir(project_dir);
 
-        let output = super::process::run_command(&mut cmd, &[], None, || {
-            self.interactive && super::process::terminal_cancelled()
-        })?;
+        let output = super::process::run_command(
+            &mut cmd,
+            &[],
+            self.timeout_secs.map(std::time::Duration::from_secs),
+            || self.interactive && super::process::terminal_cancelled(),
+        )?;
 
         Ok(CompileOutput {
             success: output.status.success(),
@@ -164,4 +204,173 @@ impl CompilerTool {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         })
     }
+
+    /// 构建 Cargo 项目并从 Cargo JSON 消息中取得二进制产物。
+    pub fn cargo_build(
+        &self,
+        project_dir: &Path,
+        selected_bin: Option<&str>,
+    ) -> Result<CargoBuildOutput> {
+        self.validate_cargo_project(project_dir)?;
+        use std::process::Command;
+        let mut cmd = Command::new(&self.cargo_path);
+        cmd.args([
+            "build",
+            "--color",
+            "never",
+            "--message-format",
+            "json-render-diagnostics",
+        ])
+        .current_dir(project_dir);
+        if let Some(name) = selected_bin {
+            cmd.args(["--bin", name]);
+        }
+        let output = super::process::run_command(
+            &mut cmd,
+            &[],
+            self.timeout_secs.map(std::time::Duration::from_secs),
+            || self.interactive && super::process::terminal_cancelled(),
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let command_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let (binaries, rendered) = parse_cargo_build_messages(&stdout);
+        let stderr = if rendered.is_empty() {
+            command_stderr
+        } else if command_stderr.is_empty() {
+            rendered
+        } else {
+            format!("{rendered}\n{command_stderr}")
+        };
+        Ok(CargoBuildOutput {
+            compile: CompileOutput {
+                success: output.status.success(),
+                stdout,
+                stderr,
+                exit_code: output.status.code(),
+            },
+            binaries,
+        })
+    }
+
+    /// 运行 Cargo 原生测试，并把 test harness 行解析成统一测试结果。
+    pub fn cargo_test(&self, project_dir: &Path) -> Result<CargoTestOutput> {
+        self.validate_cargo_project(project_dir)?;
+        use std::process::Command;
+        let mut cmd = Command::new(&self.cargo_path);
+        cmd.args(["test", "--no-fail-fast", "--color", "never"])
+            .current_dir(project_dir);
+        let output = super::process::run_command(
+            &mut cmd,
+            &[],
+            self.timeout_secs.map(std::time::Duration::from_secs),
+            || self.interactive && super::process::terminal_cancelled(),
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let mut results = parse_cargo_test_results(&stdout);
+        if !output.status.success() && results.iter().all(|result| result.passed) {
+            results.push(TestResult {
+                name: "cargo_test".into(),
+                passed: false,
+                actual_output: stdout.clone(),
+                expected_output: "cargo test 成功".into(),
+                runtime_error: Some(if stderr.trim().is_empty() {
+                    "cargo test 未正常完成".into()
+                } else {
+                    stderr.trim().to_owned()
+                }),
+            });
+        }
+        Ok(CargoTestOutput {
+            success: output.status.success(),
+            stdout,
+            stderr,
+            exit_code: output.status.code(),
+            results,
+        })
+    }
+
+    fn validate_cargo_project(&self, project_dir: &Path) -> Result<()> {
+        if !project_dir.is_dir() {
+            return Err(PadaError::FileNotFound(project_dir.display().to_string()));
+        }
+        let manifest = project_dir.join("Cargo.toml");
+        if !manifest.is_file() {
+            return Err(PadaError::FileNotFound(manifest.display().to_string()));
+        }
+        Ok(())
+    }
+}
+
+fn parse_cargo_build_messages(output: &str) -> (Vec<CargoBinary>, String) {
+    let mut binaries = Vec::new();
+    let mut rendered = Vec::new();
+    for line in output.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match message.get("reason").and_then(serde_json::Value::as_str) {
+            Some("compiler-artifact") => {
+                let is_bin = message
+                    .pointer("/target/kind")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("bin")));
+                if !is_bin {
+                    continue;
+                }
+                if let (Some(name), Some(path)) = (
+                    message
+                        .pointer("/target/name")
+                        .and_then(serde_json::Value::as_str),
+                    message
+                        .get("executable")
+                        .and_then(serde_json::Value::as_str),
+                ) {
+                    let binary = CargoBinary {
+                        name: name.to_owned(),
+                        path: PathBuf::from(path),
+                    };
+                    if !binaries.contains(&binary) {
+                        binaries.push(binary);
+                    }
+                }
+            }
+            Some("compiler-message") => {
+                if let Some(text) = message
+                    .pointer("/message/rendered")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    rendered.push(text.trim_end().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    (binaries, rendered.join("\n"))
+}
+
+/// 解析 Rust test harness 的稳定文本行；ignored 用例不计入已执行结果。
+pub fn parse_cargo_test_results(output: &str) -> Vec<TestResult> {
+    let mut results = Vec::new();
+    for line in output.lines().map(str::trim) {
+        let Some(rest) = line.strip_prefix("test ") else {
+            continue;
+        };
+        let Some((name, status)) = rest.rsplit_once(" ... ") else {
+            continue;
+        };
+        let passed = match status.trim() {
+            "ok" => true,
+            "FAILED" => false,
+            _ => continue,
+        };
+        results.push(TestResult {
+            name: format!("cargo::{name}"),
+            passed,
+            actual_output: status.trim().to_owned(),
+            expected_output: "ok".into(),
+            runtime_error: None,
+        });
+    }
+    results
 }

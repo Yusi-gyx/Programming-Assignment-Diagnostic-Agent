@@ -49,6 +49,13 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+// OpenAI 兼容端点可能使用不同 tokenizer。请求前以 UTF-8 字节数作为保守的
+// token 上界控制输入窗口；实际用量仍只采用 API 返回的 usage。
+const REQUEST_TOKEN_RESERVE: usize = 32;
+const MESSAGE_TOKEN_RESERVE: usize = 8;
+const MIN_INPUT_TOKEN_RESERVE: usize = 256;
+const CONTEXT_TRUNCATION_MARKER: &str = "\n…[上下文已裁剪]…\n";
+
 // ============================================================
 // 聊天消息
 // ============================================================
@@ -88,6 +95,44 @@ impl ChatMessage {
             content: content.into(),
         }
     }
+}
+
+fn truncate_context(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
+        return content.to_owned();
+    }
+    if max_bytes <= CONTEXT_TRUNCATION_MARKER.len() {
+        let end = floor_char_boundary(content, max_bytes);
+        return content[..end].to_owned();
+    }
+
+    let remaining = max_bytes - CONTEXT_TRUNCATION_MARKER.len();
+    let head_target = remaining.saturating_mul(2) / 3;
+    let head_end = floor_char_boundary(content, head_target);
+    let tail_target = remaining - head_end;
+    let tail_start = ceil_char_boundary(content, content.len().saturating_sub(tail_target));
+    format!(
+        "{}{}{}",
+        &content[..head_end],
+        CONTEXT_TRUNCATION_MARKER,
+        &content[tail_start..]
+    )
+}
+
+fn floor_char_boundary(content: &str, mut index: usize) -> usize {
+    index = index.min(content.len());
+    while index > 0 && !content.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_char_boundary(content: &str, mut index: usize) -> usize {
+    index = index.min(content.len());
+    while index < content.len() && !content.is_char_boundary(index) {
+        index += 1;
+    }
+    index
 }
 
 /// 构造编译错误的模型增强提示请求。
@@ -462,7 +507,7 @@ impl LlmClient {
 
     pub fn chat_json(&self, messages: &[ChatMessage]) -> Result<LlmResponse> {
         let started = Instant::now();
-        let body = self.build_request_body(messages);
+        let body = self.checked_request_body_for_task(messages, ModelTaskKind::General)?;
         let prompt_build_ms = started.elapsed().as_millis() as u64;
         let api_started = Instant::now();
         let endpoint = self.config.chat_endpoint();
@@ -543,7 +588,7 @@ impl LlmClient {
             return Err(PadaError::Llm("模型生成已取消".into()));
         }
         let started = Instant::now();
-        let mut body = self.build_request_body_for_task(messages, task);
+        let mut body = self.checked_request_body_for_task(messages, task)?;
         body["stream"] = serde_json::json!(true);
         body["stream_options"] = serde_json::json!({"include_usage": true});
         let prompt_build_ms = started.elapsed().as_millis() as u64;
@@ -657,11 +702,13 @@ impl LlmClient {
         messages: &[ChatMessage],
         task: ModelTaskKind,
     ) -> serde_json::Value {
+        let output_limit = self.effective_output_limit(task);
+        let messages = self.fit_messages_to_context(messages, output_limit);
         let mut body = serde_json::json!({
             "model": self.config.model_name,
             "messages": messages,
             "temperature": 0.7,
-            "max_tokens": self.config.output_limits.for_task(task),
+            "max_tokens": output_limit,
         });
 
         if self.config.resolved_reasoning_protocol() == ReasoningProtocol::Deepseek {
@@ -709,6 +756,67 @@ impl LlmClient {
         }
 
         body
+    }
+
+    fn checked_request_body_for_task(
+        &self,
+        messages: &[ChatMessage],
+        task: ModelTaskKind,
+    ) -> Result<serde_json::Value> {
+        let minimum = REQUEST_TOKEN_RESERVE
+            .saturating_add(MESSAGE_TOKEN_RESERVE.saturating_mul(messages.len()))
+            .saturating_add(1);
+        if self.config.context_length < minimum {
+            return Err(PadaError::Config(format!(
+                "模型 context_length={} 过小，当前请求至少需要 {minimum} token 的固定空间",
+                self.config.context_length
+            )));
+        }
+        Ok(self.build_request_body_for_task(messages, task))
+    }
+
+    fn effective_output_limit(&self, task: ModelTaskKind) -> usize {
+        let configured = self.config.output_limits.for_task(task);
+        let available = self
+            .config
+            .context_length
+            .saturating_sub(REQUEST_TOKEN_RESERVE + MIN_INPUT_TOKEN_RESERVE)
+            .max(1);
+        configured.min(available)
+    }
+
+    fn fit_messages_to_context(
+        &self,
+        messages: &[ChatMessage],
+        output_limit: usize,
+    ) -> Vec<ChatMessage> {
+        let overhead = REQUEST_TOKEN_RESERVE
+            .saturating_add(MESSAGE_TOKEN_RESERVE.saturating_mul(messages.len()))
+            .saturating_add(output_limit);
+        let content_budget = self.config.context_length.saturating_sub(overhead);
+        let mut fitted = messages.to_vec();
+        let mut total_bytes: usize = fitted.iter().map(|message| message.content.len()).sum();
+
+        while total_bytes > content_budget {
+            let Some((index, largest_len)) = fitted
+                .iter()
+                .enumerate()
+                .map(|(index, message)| (index, message.content.len()))
+                .max_by_key(|&(_, len)| len)
+            else {
+                break;
+            };
+            if largest_len == 0 {
+                break;
+            }
+            let excess = total_bytes - content_budget;
+            let target = largest_len.saturating_sub(excess.min(largest_len));
+            fitted[index].content = truncate_context(&fitted[index].content, target);
+            let new_len = fitted[index].content.len();
+            total_bytes = total_bytes - largest_len + new_len;
+        }
+
+        fitted
     }
 
     /// 解析响应 JSON 为 [`LlmResponse`]（纯函数，便于离线测试）。

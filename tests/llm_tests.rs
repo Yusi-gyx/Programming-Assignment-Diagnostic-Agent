@@ -480,6 +480,36 @@ fn task_output_caps_are_configurable_and_batches_are_bounded() {
 }
 
 #[test]
+fn context_length_caps_output_and_crops_messages_before_request() {
+    let mut config = ModelConfig::local("test-model", 512);
+    config.output_limits.solution = 10_000;
+    let client = LlmClient::new(config);
+    let messages = vec![
+        ChatMessage::system("Rust 导师"),
+        ChatMessage::user("所有权与借用".repeat(100)),
+    ];
+
+    let body = client.build_request_body(&messages);
+    assert_eq!(body["max_tokens"], 224);
+    let fitted: Vec<ChatMessage> = serde_json::from_value(body["messages"].clone()).unwrap();
+    let content_bytes: usize = fitted.iter().map(|message| message.content.len()).sum();
+    assert!(content_bytes + 32 + fitted.len() * 8 + 224 <= 512);
+    assert_eq!(fitted[0], messages[0]);
+    assert!(fitted[1].content.contains("上下文已裁剪"));
+    assert!(fitted[1].content.len() < messages[1].content.len());
+}
+
+#[test]
+fn impossible_context_is_rejected_before_network_access() {
+    let mut config = ModelConfig::local("test-model", 40);
+    config.endpoint = "http://127.0.0.1:1/v1".into();
+    let error = LlmClient::new(config)
+        .chat(&[ChatMessage::user("hello")])
+        .unwrap_err();
+    assert!(error.to_string().contains("context_length=40 过小"));
+}
+
+#[test]
 fn truncated_json_and_sse_keep_usage_but_fail_completeness_checks() {
     let json = json!({"choices":[{"message":{"content":null},"finish_reason":"length"}],
         "usage":{"prompt_tokens":10,"completion_tokens":40,"completion_tokens_details":{"reasoning_tokens":39}}});

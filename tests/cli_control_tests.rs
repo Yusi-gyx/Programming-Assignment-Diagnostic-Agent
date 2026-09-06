@@ -276,19 +276,18 @@ fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
 }
 
 #[test]
-fn cargo_project_rejects_external_json_tests_instead_of_silently_skipping_them() {
+fn cargo_project_runs_native_and_external_json_tests() {
     let temp = tempfile::tempdir().unwrap();
     let problem = temp.path().join("problem.md");
-    let project = temp.path().join("project");
     let tests = temp.path().join("tests.json");
-    std::fs::create_dir(&project).unwrap();
     std::fs::write(&problem, "题目").unwrap();
     std::fs::write(
-        project.join("Cargo.toml"),
-        "[package]\nname='p'\nversion='0.1.0'\n",
+        &tests,
+        r#"[{"name":"external_sum","input":"1 2 3\n","expected_output":"6"}]"#,
     )
     .unwrap();
-    std::fs::write(&tests, "[]").unwrap();
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/rust/cargo/runnable_project");
 
     let output = Command::new(env!("CARGO_BIN_EXE_pada"))
         .args([
@@ -305,9 +304,70 @@ fn cargo_project_rejects_external_json_tests_instead_of_silently_skipping_them()
         ])
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Cargo 项目模式暂不支持"), "{stderr}");
+    assert!(
+        stdout.contains("cargo::tests::sums_signed_values"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("external_sum"), "{stdout}");
+    assert!(stdout.contains("2/2 通过"), "{stdout}");
+    assert!(stderr.contains("正在运行外部测试 1/1：external_sum"));
+    let stored = DataStore::new(temp.path().to_path_buf())
+        .recent_sessions()
+        .unwrap();
+    let tools = stored[0]
+        .session
+        .steps
+        .iter()
+        .flat_map(|step| &step.tool_calls)
+        .map(|call| call.tool.as_str())
+        .collect::<Vec<_>>();
+    assert!(tools.contains(&"test_suite"), "{tools:?}");
+    assert!(tools.contains(&"diagnostic_report"), "{tools:?}");
+}
+
+#[test]
+fn cli_run_timeout_becomes_runtime_diagnostic() {
+    let temp = tempfile::tempdir().unwrap();
+    let problem = temp.path().join("problem.md");
+    let code = temp.path().join("main.rs");
+    let tests = temp.path().join("tests.json");
+    std::fs::write(&problem, "程序应立即结束").unwrap();
+    std::fs::write(&code, "fn main() { loop { std::hint::spin_loop(); } }").unwrap();
+    std::fs::write(
+        &tests,
+        r#"[{"name":"must_finish","input":"","expected_output":"done"}]"#,
+    )
+    .unwrap();
+    let started = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args([
+            "--data-dir",
+            temp.path().to_str().unwrap(),
+            "diagnose",
+            "--problem",
+            problem.to_str().unwrap(),
+            "--code",
+            code.to_str().unwrap(),
+            "--tests",
+            tests.to_str().unwrap(),
+            "--run-timeout",
+            "1",
+            "--no-interactive",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("must_finish"), "{stdout}");
+    assert!(stdout.contains("子进程执行超时"), "{stdout}");
 }
 
 #[test]
@@ -420,6 +480,107 @@ fn tutor_effort_command_defers_policy_without_reprinting_report() {
     assert_eq!(
         saved[0].session.context.as_ref().unwrap().effort,
         pada::config::effort::EffortMode::Low
+    );
+    assert!(
+        saved[0]
+            .session
+            .steps
+            .iter()
+            .any(|step| step.user_input.as_deref() == Some("effort low"))
+    );
+}
+
+#[test]
+fn history_and_replay_read_saved_trace_without_execution() {
+    use pada::history::{AgentDecision, StepBuilder, ToolCall};
+    let temp = tempfile::tempdir().unwrap();
+    let store = DataStore::new(temp.path().to_path_buf());
+    let mut session = Session::new("只读回放");
+    session.add_step(
+        StepBuilder::new(0)
+            .user_input("show")
+            .tool_call(ToolCall::new(
+                "diagnostic_report",
+                "hint=1",
+                "SAVED REPORT\n",
+            ))
+            .decision(AgentDecision::new("reporting", "保存报告"))
+            .build(),
+    );
+    store.save_auto_session(&session).unwrap();
+
+    let history = Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args([
+            "--data-dir",
+            temp.path().to_str().unwrap(),
+            "history",
+            "1",
+            "--full",
+        ])
+        .output()
+        .unwrap();
+    assert!(history.status.success());
+    let history_stdout = String::from_utf8_lossy(&history.stdout);
+    assert!(history_stdout.contains("用户输入: show"));
+    assert!(history_stdout.contains("diagnostic_report"));
+
+    let replay = Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args(["--data-dir", temp.path().to_str().unwrap(), "replay", "1"])
+        .output()
+        .unwrap();
+    assert!(replay.status.success());
+    assert_eq!(String::from_utf8_lossy(&replay.stdout), "SAVED REPORT\n");
+}
+
+#[test]
+fn persisted_period_budget_blocks_model_calls_in_a_new_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = DataStore::new(temp.path().to_path_buf());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    configure(
+        &store,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+    );
+    let mut usage = pada::telemetry::UsageTracker::new();
+    let config = ModelConfig::local("test", 8192);
+    usage.record(
+        &pada::agent::llm::LlmResponse {
+            content: "prior".into(),
+            input_tokens: 80,
+            output_tokens: 20,
+            model: "test".into(),
+            details: Default::default(),
+            timings: Default::default(),
+        },
+        &config,
+    );
+    usage.persist(&store.usage_history_path()).unwrap();
+    let problem = temp.path().join("problem.md");
+    let code = temp.path().join("main.rs");
+    std::fs::write(&problem, "类型练习").unwrap();
+    std::fs::write(&code, "fn main() { let x: u32 = \"bad\"; }").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args([
+            "--data-dir",
+            temp.path().to_str().unwrap(),
+            "diagnose",
+            "--problem",
+            problem.to_str().unwrap(),
+            "--code",
+            code.to_str().unwrap(),
+            "--hint",
+            "3",
+            "--period-budget",
+            "100",
+            "--no-interactive",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
 }
 
