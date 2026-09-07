@@ -17,7 +17,7 @@
 //!   知识点：Ownership / Move
 //!   提示：这是一个编译错误
 //!
-//! [测试失败] test_case_03
+//! [逻辑错误] test_case_03
 //!   期望输出：3 2 1
 //!   实际输出：1 2 3
 //!   知识点：待分析
@@ -494,12 +494,8 @@ fn format_test_entry_markdown(entry: &TestReportEntry) -> String {
     out
 }
 
-fn test_label(entry: &TestReportEntry) -> &'static str {
-    if entry.classified.category == crate::models::ErrorCategory::RuntimeError {
-        "运行时错误"
-    } else {
-        "测试失败"
-    }
+fn test_label(_entry: &TestReportEntry) -> &'static str {
+    "逻辑错误"
 }
 
 fn knowledge_points_text(classified: &Diagnostic) -> String {
@@ -546,9 +542,6 @@ fn category_label(classified: &Diagnostic) -> &'static str {
     use crate::models::ErrorCategory::*;
     match classified.category {
         CompileError => "编译错误",
-        RuntimeError => "运行时错误",
         LogicError => "逻辑错误",
-        BoundaryCondition => "边界条件错误",
-        AlgorithmError => "算法错误",
     }
 }

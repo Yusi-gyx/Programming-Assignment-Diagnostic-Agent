@@ -86,13 +86,25 @@ fn test_code_to_knowledge_unknown() {
 #[test]
 fn common_rustc_codes_have_deterministic_mappings() {
     for (code, expected) in [
+        ("E0063", KnowledgePoint::TypeSystem),
         ("E0308", KnowledgePoint::TypeSystem),
+        ("E0618", KnowledgePoint::TypeSystem),
+        ("E0255", KnowledgePoint::NameResolution),
         ("E0425", KnowledgePoint::NameResolution),
+        ("E0761", KnowledgePoint::NameResolution),
+        ("E0053", KnowledgePoint::Trait),
         ("E0599", KnowledgePoint::Trait),
         ("E0004", KnowledgePoint::PatternMatching),
+        ("E0027", KnowledgePoint::PatternMatching),
         ("E0107", KnowledgePoint::Generic),
+        ("E0747", KnowledgePoint::Generic),
+        ("E0521", KnowledgePoint::Lifetime),
+        ("E0621", KnowledgePoint::Lifetime),
         ("E0716", KnowledgePoint::Lifetime),
+        ("E0503", KnowledgePoint::Borrowing),
         ("E0596", KnowledgePoint::Borrowing),
+        ("E0509", KnowledgePoint::Ownership),
+        ("E0762", KnowledgePoint::Syntax),
     ] {
         assert_eq!(code_to_knowledge_point(code), Some(expected), "{code}");
     }
@@ -240,7 +252,7 @@ fn test_classify_test_failure() {
 }
 
 #[test]
-fn test_classify_runtime_failure_from_execution_metadata() {
+fn test_classify_runtime_failure_as_logic_error_from_execution_metadata() {
     let result = classify_test_result(&TestResult {
         name: "panic".into(),
         passed: false,
@@ -248,8 +260,20 @@ fn test_classify_runtime_failure_from_execution_metadata() {
         expected_output: "done".into(),
         runtime_error: Some("thread 'main' panicked".into()),
     });
-    assert_eq!(result.category, ErrorCategory::RuntimeError);
+    assert_eq!(result.category, ErrorCategory::LogicError);
     assert_eq!(result.knowledge_points, vec![KnowledgePoint::ErrorHandling]);
+}
+
+#[test]
+fn old_error_categories_deserialize_as_logic_error() {
+    for old in ["RuntimeError", "BoundaryCondition", "AlgorithmError"] {
+        let category: ErrorCategory = serde_json::from_str(&format!("\"{old}\"")).unwrap();
+        assert_eq!(category, ErrorCategory::LogicError, "{old}");
+    }
+    assert_eq!(
+        serde_json::to_string(&ErrorCategory::LogicError).unwrap(),
+        "\"LogicError\""
+    );
 }
 
 // ============================================================

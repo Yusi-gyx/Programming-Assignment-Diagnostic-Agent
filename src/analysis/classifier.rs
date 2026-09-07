@@ -8,23 +8,6 @@
 //! 设计原则（AGENTS.md）：错误分类与知识点映射属于确定性逻辑，
 //! 由 Rust 完成，不依赖 LLM。LLM 仅在后续把结果自然语言化。
 //!
-//! # 错误码 → 知识点映射依据
-//!
-//! rustc 错误码与知识点的对应是相对稳定的（DESIGN.md §4.1）：
-//!
-//! | 错误码 | 知识点 |
-//! |--------|--------|
-//! | E0382  | Ownership（使用了已移动的值）|
-//! | E0499  | Borrowing（多次可变借用）|
-//! | E0502  | Borrowing（借用冲突）|
-//! | E0106  | Lifetime（缺少生命周期标注）|
-//! | E0597  | Lifetime（生命周期不够长）|
-//! | E0277  | Trait（trait bound 未满足）|
-//! | E0308  | TypeSystem（类型不匹配）|
-//! | E0425  | NameResolution（名称不存在）|
-//! | E0599  | Trait（方法或 trait 约束不可用）|
-//! | E0004  | PatternMatching（模式不完整）|
-//!
 //! 未在表中映射的错误码返回 `None`；默认保持待分析，上层可按提示等级选择模型增强。
 
 use crate::analysis::error_parser::RustcDiagnostic;
@@ -38,49 +21,49 @@ use crate::models::{Diagnostic, ErrorCategory, KnowledgePoint, TestResult};
 ///
 /// 返回 `None` 表示该错误码未在静态表中。
 ///
-/// # 已知映射（DESIGN.md §4.1 + 常见 rustc 错误）
-///
-/// | 错误码 | 知识点 |
-/// |--------|--------|
-/// | E0382 | Ownership |
-/// | E0507 | Ownership |
-/// | E0505 | Borrowing |
-/// | E0499 | Borrowing |
-/// | E0502 | Borrowing |
-/// | E0500 | Borrowing |
-/// | E0106 | Lifetime |
-/// | E0597 | Lifetime |
-/// | E0277 | Trait |
-/// | E0404 | Trait |
-/// | E0243 | Generic |
-/// | E0283 | TypeSystem |
-/// | E0554 | Syntax |
+/// 映射按初学者需要掌握的首要知识点分组。一个错误可能涉及多个概念；
+/// 此函数只返回主知识点，消息规则会再补充 Option、Result、Iterator 等
+/// 相关知识点。
 pub fn code_to_knowledge_point(code: &str) -> Option<KnowledgePoint> {
     match code {
-        "E0308" | "E0282" | "E0284" | "E0605" | "E0606" | "E0369" | "E0271" | "E0061" | "E0070"
-        | "E0609" | "E0614" => Some(KnowledgePoint::TypeSystem),
-        "E0425" | "E0432" | "E0433" | "E0412" | "E0603" | "E0583" | "E0422" | "E0423" | "E0424"
-        | "E0573" => Some(KnowledgePoint::NameResolution),
-        "E0599" | "E0046" | "E0119" | "E0034" | "E0038" | "E0220" | "E0223" => {
-            Some(KnowledgePoint::Trait)
+        // 函数调用、类型推断、运算、字段访问和转换。
+        "E0057" | "E0061" | "E0063" | "E0070" | "E0071" | "E0271" | "E0282" | "E0283" | "E0284"
+        | "E0308" | "E0368" | "E0369" | "E0600" | "E0605" | "E0606" | "E0608" | "E0609"
+        | "E0610" | "E0614" | "E0615" | "E0618" | "E0631" => Some(KnowledgePoint::TypeSystem),
+
+        // 名称、作用域、导入、模块和可见性。
+        "E0252" | "E0255" | "E0364" | "E0365" | "E0405" | "E0412" | "E0422" | "E0423" | "E0424"
+        | "E0425" | "E0428" | "E0432" | "E0433" | "E0573" | "E0574" | "E0575" | "E0583"
+        | "E0601" | "E0603" | "E0659" | "E0761" => Some(KnowledgePoint::NameResolution),
+
+        // Trait 定义、实现、约束、关联项和方法查找。
+        "E0034" | "E0038" | "E0046" | "E0049" | "E0050" | "E0053" | "E0117" | "E0119" | "E0185"
+        | "E0186" | "E0191" | "E0195" | "E0201" | "E0220" | "E0221" | "E0222" | "E0223"
+        | "E0224" | "E0225" | "E0275" | "E0276" | "E0277" | "E0326" | "E0404" | "E0407"
+        | "E0437" | "E0599" | "E0790" => Some(KnowledgePoint::Trait),
+
+        // 模式的形状、绑定规则和穷尽性。
+        "E0004" | "E0005" | "E0023" | "E0025" | "E0026" | "E0027" | "E0164" | "E0408" | "E0409"
+        | "E0530" | "E0531" | "E0532" | "E0533" => Some(KnowledgePoint::PatternMatching),
+
+        // 泛型参数的数量、声明与使用位置。
+        "E0107" | "E0207" | "E0243" | "E0401" | "E0747" => Some(KnowledgePoint::Generic),
+
+        // 引用有效期与生命周期标注。
+        "E0106" | "E0309" | "E0310" | "E0311" | "E0515" | "E0521" | "E0597" | "E0621" | "E0623"
+        | "E0716" => Some(KnowledgePoint::Lifetime),
+
+        // 可变性与借用冲突。
+        "E0384" | "E0499" | "E0500" | "E0501" | "E0502" | "E0503" | "E0505" | "E0506" | "E0510"
+        | "E0524" | "E0594" | "E0596" => Some(KnowledgePoint::Borrowing),
+
+        // 值的移动和从借用/特殊类型中移出。
+        "E0381" | "E0382" | "E0507" | "E0508" | "E0509" => Some(KnowledgePoint::Ownership),
+
+        // 常见的语法形态或仅在特定工具链可用的语言能力。
+        "E0554" | "E0584" | "E0753" | "E0762" | "E0765" | "E0767" | "E0768" | "E0769" => {
+            Some(KnowledgePoint::Syntax)
         }
-        "E0004" | "E0005" => Some(KnowledgePoint::PatternMatching),
-        "E0107" | "E0207" => Some(KnowledgePoint::Generic),
-        "E0515" | "E0716" => Some(KnowledgePoint::Lifetime),
-        "E0596" | "E0506" => Some(KnowledgePoint::Borrowing),
-        "E0382" => Some(KnowledgePoint::Ownership),
-        "E0507" => Some(KnowledgePoint::Ownership),
-        "E0505" => Some(KnowledgePoint::Borrowing),
-        "E0499" => Some(KnowledgePoint::Borrowing),
-        "E0502" => Some(KnowledgePoint::Borrowing),
-        "E0500" => Some(KnowledgePoint::Borrowing),
-        "E0106" => Some(KnowledgePoint::Lifetime),
-        "E0597" => Some(KnowledgePoint::Lifetime),
-        "E0277" => Some(KnowledgePoint::Trait),
-        "E0404" => Some(KnowledgePoint::Trait),
-        "E0243" => Some(KnowledgePoint::Generic),
-        "E0283" => Some(KnowledgePoint::TypeSystem),
-        "E0554" => Some(KnowledgePoint::Syntax),
         _ => None,
     }
 }
@@ -216,11 +199,12 @@ pub fn classify_test_failure(name: &str, actual: &str, expected: &str) -> Diagno
     }
 }
 
-/// 根据执行状态确定性地区分运行时错误和输出不匹配。
+/// 编译通过后发现的问题统一归为逻辑错误。运行异常通过
+/// `runtime_error` 证据和 `ErrorHandling` 知识点继续保留细分信息。
 pub fn classify_test_result(result: &TestResult) -> Diagnostic {
     if result.runtime_error.is_some() {
         Diagnostic {
-            category: ErrorCategory::RuntimeError,
+            category: ErrorCategory::LogicError,
             knowledge_points: vec![KnowledgePoint::ErrorHandling],
             confidence: 0.9,
         }

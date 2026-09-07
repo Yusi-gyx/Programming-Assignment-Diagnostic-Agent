@@ -128,7 +128,7 @@ impl CompilerTool {
     ///
     /// # 参数
     /// - `source`: 源文件路径（必须存在）
-    /// - `output`: 可选输出二进制路径；为 None 时仅做编译检查
+    /// - `output`: 可选输出二进制路径；为 None 时将临时产物写入自动清理的目录
     ///
     /// # 返回
     /// 编译的原始输出。调用方根据 `success` 判断是否继续。
@@ -140,9 +140,23 @@ impl CompilerTool {
         }
 
         use std::process::Command;
+        // 即使调用方只需要检查，rustc 默认也会在当前工作目录生成以
+        // 源文件名命名的可执行文件。始终显式传入 -o，避免检查学生代码
+        // 时污染项目目录；临时目录在本次调用结束（包括错误返回）后清理。
+        let temporary_output_dir = if output.is_none() {
+            Some(tempfile::tempdir()?)
+        } else {
+            None
+        };
+        let output_path = output.map(Path::to_path_buf).or_else(|| {
+            temporary_output_dir
+                .as_ref()
+                .map(|dir| dir.path().join("pada-check"))
+        });
+
         let mut cmd = Command::new(&self.rustc_path);
         cmd.arg("--edition").arg(&self.edition).arg(source);
-        if let Some(output) = output {
+        if let Some(output) = &output_path {
             cmd.arg("-o").arg(output);
         }
 

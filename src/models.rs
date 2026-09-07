@@ -70,20 +70,24 @@ pub struct Diagnostic {
 
 /// 主要错误类别
 ///
-/// 对应 DESIGN.md §7。用于区分问题性质，
-/// 决定后续诊断路径（编译错误优先于运行测试）。
+/// 面向初学者只区分代码能否通过编译：编译阶段的问题归为
+/// `CompileError`，编译通过后由测试或运行发现的问题统一归为
+/// `LogicError`。运行异常、边界条件和算法实现问题仍可在诊断证据和
+/// 知识点中细分，但不再成为独立的顶层错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorCategory {
     /// 编译错误（语法 / 类型 / 所有权等）
     CompileError,
-    /// 运行时错误（panic / 越界等）
-    RuntimeError,
-    /// 逻辑错误（输出不符合预期）
+    /// 逻辑错误（输出不符合预期、panic、边界条件等）
+    ///
+    /// aliases 用于兼容加载旧版本保存的会话；重新保存时统一写为
+    /// `LogicError`。
+    #[serde(
+        alias = "RuntimeError",
+        alias = "BoundaryCondition",
+        alias = "AlgorithmError"
+    )]
     LogicError,
-    /// 边界条件错误
-    BoundaryCondition,
-    /// 算法错误
-    AlgorithmError,
 }
 
 /// Rust 知识点

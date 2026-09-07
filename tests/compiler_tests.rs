@@ -34,6 +34,25 @@ fn test_compile_valid_file() {
 }
 
 #[test]
+fn check_only_compile_does_not_leave_a_binary_in_the_working_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let stem = format!("pada_check_only_artifact_{}", std::process::id());
+    let source = temp.path().join(format!("{stem}.rs"));
+    std::fs::write(&source, "fn main() {}\n").unwrap();
+    let leaked_binary = std::env::current_dir().unwrap().join(&stem);
+    assert!(!leaked_binary.exists(), "测试开始前不应存在同名文件");
+
+    let output = CompilerTool::new().compile_file(&source, None).unwrap();
+
+    assert!(output.success, "{}", output.stderr);
+    assert!(
+        !leaked_binary.exists(),
+        "仅检查编译不应在当前目录生成 {}",
+        leaked_binary.display()
+    );
+}
+
+#[test]
 fn test_compile_ownership_error() {
     // E0382: borrow of moved value（所有权 / 移动）
     let compiler = CompilerTool::new();

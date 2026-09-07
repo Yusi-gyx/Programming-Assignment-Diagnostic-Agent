@@ -227,7 +227,7 @@ fn test_test_failure_text_format() {
     report.add_test(entry);
     let text = report.to_text();
 
-    assert!(text.contains("[测试失败]"), "应有测试失败标签");
+    assert!(text.contains("[逻辑错误]"), "应有逻辑错误标签");
     assert!(text.contains("test_case_03"), "应有用例名");
     assert!(text.contains("3 2 1"), "应有期望输出");
     assert!(text.contains("1 2 3"), "应有实际输出");
@@ -264,7 +264,7 @@ fn test_run_summary_and_runtime_error_are_visible() {
         runtime_error: Some("panicked at fixture".into()),
     };
     let classified = Diagnostic {
-        category: ErrorCategory::RuntimeError,
+        category: ErrorCategory::LogicError,
         knowledge_points: vec![KnowledgePoint::ErrorHandling],
         confidence: 0.9,
     };
@@ -280,7 +280,7 @@ fn test_run_summary_and_runtime_error_are_visible() {
     assert!(summary.contains("测试结果"));
     assert!(summary.contains("panicked at fixture"));
     let text = report.to_text();
-    assert!(text.contains("[运行时错误]"));
+    assert!(text.contains("[逻辑错误]"));
     assert!(text.contains("程序未正常退出"));
 }
 
@@ -333,7 +333,7 @@ fn test_mixed_report_text() {
 
     let text = report.to_text();
     assert!(text.contains("[编译错误]"), "应包含编译诊断");
-    assert!(text.contains("[测试失败]"), "应包含测试失败");
+    assert!(text.contains("[逻辑错误]"), "应包含逻辑错误");
     assert!(!report.is_empty());
 }
 

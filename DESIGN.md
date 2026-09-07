@@ -137,7 +137,9 @@ CLI
 - `UsageRecord` / `UsageTracker`：调用用量、成本和预算。
 - `KnowledgeProfile` / `Mastery`：按知识点保存学习证据和有效掌握度。
 
-`KnowledgePoint` 是模型输出的安全边界，包含所有权、借用、生命周期、Trait、泛型、迭代器、Option、Result、模式匹配、集合、错误处理、算法逻辑，以及类型系统、语法和名称解析。编译知识点优先从 rustc 错误码映射，无码诊断可依据明确的编译器消息静态分类；证据不足时保持未知。
+`ErrorCategory` 面向初学者只保留 `CompileError` 和 `LogicError`：rustc / cargo check 发现的问题属于编译错误，编译通过后由测试或执行发现的输出不符、panic、边界条件等统一属于逻辑错误。运行异常仍保留独立证据并映射错误处理知识点；旧历史中的 `RuntimeError`、`BoundaryCondition` 和 `AlgorithmError` 加载时兼容归入 `LogicError`。
+
+`KnowledgePoint` 是模型输出的安全边界，包含所有权、借用、生命周期、Trait、泛型、迭代器、Option、Result、模式匹配、集合、错误处理、算法逻辑，以及类型系统、语法和名称解析。“算法逻辑”是测试失败可能涉及的学习知识点，不是独立错误类别。编译知识点优先从 rustc 错误码映射；静态表覆盖初学者常见的类型与调用、名称与模块、Trait、模式匹配、泛型、生命周期、借用、所有权和语法错误。无码诊断可依据明确的编译器消息静态分类；证据不足时保持未知。
 
 ## 5. 诊断工作流
 
@@ -145,7 +147,7 @@ CLI
 2. 加载指定模型 profile、会话预算和学习画像。
 3. 单文件使用 `rustc --edition 2021` 编译到临时二进制；Cargo 项目先在根目录运行 `cargo check`，需要外部或生成测试时通过 Cargo JSON 消息解析可执行产物。
 4. 编译失败时解析 rustc 文本诊断，过滤 warning 和摘要行，根据错误码分类及映射知识点。
-5. 编译成功且当前 effort 策略允许测试时，Cargo 项目运行原生 `cargo test`；存在 JSON 测试时，单文件二进制或选定的 Cargo 二进制逐项运行。退出码为 0 且 stdout trim 后相等才通过。完整用例结果在诊断前统一展示；stdout 与运行错误分开保存，异常退出由 Rust 确定性分类为 `RuntimeError`。
+5. 编译成功且当前 effort 策略允许测试时，Cargo 项目运行原生 `cargo test`；存在 JSON 测试时，单文件二进制或选定的 Cargo 二进制逐项运行。退出码为 0 且 stdout trim 后相等才通过。完整用例结果在诊断前统一展示；stdout 与运行错误分开保存。所有测试或执行失败由 Rust 确定性分类为 `LogicError`，其中异常退出额外保存 `runtime_error` 证据并映射 `ErrorHandling`，不会与普通输出不匹配混淆。
 6. Level 1–2 的失败用例只做 Rust 基础分类，不自动调用模型；Level 3–5 可按配置批量进行语义映射。Rust 只接受内置知识点，失败时回退为基础分类，并保留已有的确定性知识点。
 7. 按当前等级生成提示。Level 3–5 在模型可用且预算允许时增强，否则保留确定性提示。
 8. 输出报告，写入学习证据、会话步骤和自动续聊记录。
