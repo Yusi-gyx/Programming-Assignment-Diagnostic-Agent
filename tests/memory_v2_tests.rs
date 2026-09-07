@@ -1,5 +1,6 @@
 use pada::memory::{DEFAULT_DECAY_SECS, KnowledgeProfile, Mastery, MasteryEvent, elapsed_text};
 use pada::models::KnowledgePoint;
+use unicode_width::UnicodeWidthStr;
 
 #[test]
 fn failure_reduces_mastery() {
@@ -37,6 +38,36 @@ fn summary_has_bar() {
     p.record_feedback(KnowledgePoint::Iterator, false, 1);
     let s = p.summary_at(1);
     assert!(s.contains("[#####---------------]") && s.contains("薄弱点"));
+}
+
+#[test]
+fn summary_aligns_bars_for_chinese_and_ascii_labels() {
+    let mut profile = KnowledgeProfile::default();
+    for point in [
+        KnowledgePoint::Trait,
+        KnowledgePoint::Ownership,
+        KnowledgePoint::PatternMatching,
+        KnowledgePoint::NameResolution,
+    ] {
+        profile.record_feedback(point, false, 1);
+    }
+
+    let summary = profile.summary_at(1);
+    let bar_columns = summary
+        .lines()
+        .filter_map(|line| {
+            line.find('[')
+                .map(|index| UnicodeWidthStr::width(&line[..index]))
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(bar_columns.len(), 4, "{summary}");
+    assert!(
+        bar_columns
+            .windows(2)
+            .all(|columns| columns[0] == columns[1]),
+        "{summary}"
+    );
 }
 
 #[test]

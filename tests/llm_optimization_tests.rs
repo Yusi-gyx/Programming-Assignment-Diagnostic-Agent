@@ -186,6 +186,42 @@ fn truncated_batch_is_billed_but_never_replaces_hints_or_enters_cache() {
 }
 
 #[test]
+fn configured_truncated_level_five_batch_never_claims_model_is_unconfigured() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut service = SolutionHintService::with_model(
+        ModelConfig::local("mock", 8192),
+        Box::new(Model {
+            calls: calls.clone(),
+            truncated: true,
+        }),
+    );
+    let mut report = report(HintLevel::Solution, 2);
+    service.enrich(
+        &mut report,
+        &assignment(),
+        "source",
+        &KnowledgeProfile::default(),
+        &mut UsageTracker::new(),
+        &mut Session::new("test"),
+        false,
+    );
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for entry in report.test_entries {
+        assert!(
+            entry.hint.content.contains("生成失败"),
+            "{}",
+            entry.hint.content
+        );
+        assert!(
+            !entry.hint.content.contains("未配置"),
+            "{}",
+            entry.hint.content
+        );
+    }
+}
+
+#[test]
 fn unchanged_mapping_is_cached_but_problem_code_and_results_invalidate_it() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mapper = TestKnowledgeMapper::with_model(

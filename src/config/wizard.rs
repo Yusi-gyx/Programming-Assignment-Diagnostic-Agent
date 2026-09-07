@@ -12,6 +12,15 @@ pub struct WizardResult {
     pub model: ModelConfig,
 }
 
+#[derive(Debug, Clone)]
+pub enum WizardOutcome {
+    Activated(WizardResult),
+    Deleted {
+        profile_name: String,
+        active: Option<WizardResult>,
+    },
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Preset {
     name: &'static str,
@@ -57,7 +66,7 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     path: &Path,
-) -> Result<Option<WizardResult>> {
+) -> Result<Option<WizardOutcome>> {
     let mut config = if path.exists() {
         Config::load(path)?
     } else {
@@ -76,6 +85,10 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
             ""
         };
         writeln!(writer, "  {}) 切换到 {}{}", index + 2, name, active)?;
+    }
+    let delete_action = profiles.len() + 2;
+    if !profiles.is_empty() {
+        writeln!(writer, "  {delete_action}) 删除 profile")?;
     }
     writeln!(writer, "  0) 取消")?;
     loop {
@@ -96,11 +109,14 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
             let model = config.active()?.clone();
             writeln!(writer, "✓ 已切换到 profile「{name}」。")?;
             writeln!(writer, "  {}", model.reasoning_notice())?;
-            return Ok(Some(WizardResult {
+            return Ok(Some(WizardOutcome::Activated(WizardResult {
                 path: path.to_owned(),
                 profile_name: name.clone(),
                 model,
-            }));
+            })));
+        }
+        if action == delete_action.to_string() && !profiles.is_empty() {
+            return delete_profile(reader, writer, path, config, &profiles);
         }
         writeln!(writer, "  无效选择，请输入菜单中的序号。")?;
     }
@@ -199,10 +215,76 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
     config.active_profile = profile_name.clone();
     config.save(path)?;
     writeln!(writer, "✓ 配置已保存并启用: {}", path.display())?;
-    Ok(Some(WizardResult {
+    Ok(Some(WizardOutcome::Activated(WizardResult {
         path: path.to_owned(),
         profile_name,
         model,
+    })))
+}
+
+fn delete_profile<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    path: &Path,
+    mut config: Config,
+    profiles: &[String],
+) -> Result<Option<WizardOutcome>> {
+    writeln!(writer, "\n选择要删除的 profile：")?;
+    for (index, name) in profiles.iter().enumerate() {
+        let active = if *name == config.active_profile {
+            "（当前）"
+        } else {
+            ""
+        };
+        writeln!(writer, "  {}) {}{}", index + 1, name, active)?;
+    }
+    writeln!(writer, "  0) 取消")?;
+    let selected = loop {
+        let value = prompt(writer, reader, "请选择", "0")?;
+        if value == "0" {
+            writeln!(writer, "已取消删除。")?;
+            return Ok(None);
+        }
+        if let Some(name) = value
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| profiles.get(index))
+        {
+            break name.clone();
+        }
+        writeln!(writer, "  无效选择，请输入菜单中的序号。")?;
+    };
+    if !prompt_bool(
+        writer,
+        reader,
+        &format!("确认删除 profile「{selected}」"),
+        false,
+    )? {
+        writeln!(writer, "已取消删除。")?;
+        return Ok(None);
+    }
+
+    config.remove_profile(&selected)?;
+    config.save(path)?;
+    let active = if config.active_profile.is_empty() {
+        None
+    } else {
+        Some(WizardResult {
+            path: path.to_owned(),
+            profile_name: config.active_profile.clone(),
+            model: config.active()?.clone(),
+        })
+    };
+    writeln!(writer, "✓ 已删除 profile「{selected}」。")?;
+    if let Some(active) = &active {
+        writeln!(writer, "  当前 profile：{}", active.profile_name)?;
+    } else {
+        writeln!(writer, "  当前没有模型配置。")?;
+    }
+    Ok(Some(WizardOutcome::Deleted {
+        profile_name: selected,
+        active,
     }))
 }
 

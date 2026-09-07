@@ -1,6 +1,6 @@
 //! rustc 错误解析器
 //!
-//! 职责：将 rustc / cargo 的 stderr 文本输出解析为结构化的诊断信息。
+//! 职责：将 rustc / cargo 的 JSON 或 stderr 文本输出解析为结构化诊断。
 //! 这是后续「错误分类」与「知识点映射」（第 6 步）的输入。
 //!
 //! # rustc 人类可读输出格式（节选）
@@ -72,6 +72,39 @@ pub struct SourceLocation {
     pub column: usize,
 }
 
+/// rustc JSON 诊断中的一行源码高亮。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticSpanLine {
+    pub text: String,
+    pub highlight_start: usize,
+    pub highlight_end: usize,
+}
+
+/// rustc 指向的精确源码范围。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticSpan {
+    pub file: String,
+    pub line_start: usize,
+    pub line_end: usize,
+    pub column_start: usize,
+    pub column_end: usize,
+    pub is_primary: bool,
+    pub label: Option<String>,
+    #[serde(default)]
+    pub text: Vec<DiagnosticSpanLine>,
+    pub suggested_replacement: Option<String>,
+    pub suggestion_applicability: Option<String>,
+}
+
+/// rustc 父诊断携带的 note/help 等子诊断。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticChild {
+    pub level: String,
+    pub message: String,
+    #[serde(default)]
+    pub spans: Vec<DiagnosticSpan>,
+}
+
 /// 单条 rustc 诊断（解析后的结构化形式）
 ///
 /// 第 6 步的错误分类与知识点映射将基于此结构，
@@ -88,6 +121,12 @@ pub struct RustcDiagnostic {
     pub location: Option<SourceLocation>,
     /// 附注与帮助信息
     pub notes: Vec<String>,
+    /// rustc 输出的主/次源码范围；旧历史可为空。
+    #[serde(default)]
+    pub spans: Vec<DiagnosticSpan>,
+    /// 带类型和可选位置的 note/help 子诊断。
+    #[serde(default)]
+    pub children: Vec<DiagnosticChild>,
 }
 
 // ============================================================
@@ -185,6 +224,14 @@ pub fn parse_note(line: &str) -> Option<String> {
 ///
 /// 这样末尾的 `error: aborting due to ...` 因无位置而被自动忽略。
 pub fn parse_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
+    let json = parse_json_diagnostics(stderr);
+    if !json.is_empty() {
+        return json;
+    }
+    parse_human_diagnostics(stderr)
+}
+
+fn parse_human_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
     let mut result: Vec<RustcDiagnostic> = Vec::new();
     let mut pending: Option<RustcDiagnostic> = None;
     for line in stderr.lines() {
@@ -200,6 +247,8 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
                 message,
                 location: None,
                 notes: vec![],
+                spans: vec![],
+                children: vec![],
             });
             continue;
         }
@@ -222,4 +271,136 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
         result.push(diag);
     }
     result
+}
+
+fn parse_json_diagnostics(output: &str) -> Vec<RustcDiagnostic> {
+    output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|value| {
+            let diagnostic =
+                if value.get("reason").and_then(|v| v.as_str()) == Some("compiler-message") {
+                    value.get("message")?
+                } else {
+                    &value
+                };
+            parse_json_diagnostic(diagnostic)
+        })
+        .collect()
+}
+
+fn parse_json_diagnostic(value: &serde_json::Value) -> Option<RustcDiagnostic> {
+    let level = value.get("level")?.as_str()?;
+    let severity = match level {
+        "error" | "error: internal compiler error" => Severity::Error,
+        "warning" => Severity::Warning,
+        _ => return None,
+    };
+    let spans = value
+        .get("spans")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(parse_json_span)
+        .collect::<Vec<_>>();
+    let message = value.get("message")?.as_str()?;
+    let code = value
+        .get("code")
+        .and_then(|v| v.get("code"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    if code.is_none() && spans.is_empty() && is_summary_message(message) {
+        return None;
+    }
+    let location = spans
+        .iter()
+        .find(|span| span.is_primary)
+        .or_else(|| spans.first())
+        .map(|span| SourceLocation {
+            file: span.file.clone(),
+            line: span.line_start,
+            column: span.column_start,
+        });
+    let children = value
+        .get("children")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|child| {
+            Some(DiagnosticChild {
+                level: child.get("level")?.as_str()?.to_owned(),
+                message: child.get("message")?.as_str()?.to_owned(),
+                spans: child
+                    .get("spans")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(parse_json_span)
+                    .collect(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let notes = children
+        .iter()
+        .map(|child| format!("{}: {}", child.level, child.message))
+        .collect();
+    Some(RustcDiagnostic {
+        severity,
+        code,
+        message: message.to_owned(),
+        location,
+        notes,
+        spans,
+        children,
+    })
+}
+
+fn is_summary_message(message: &str) -> bool {
+    let message = message.trim().to_ascii_lowercase();
+    message.starts_with("aborting due to ")
+        || message.starts_with("could not compile ")
+        || message.starts_with("could not compile due to ")
+}
+
+fn parse_json_span(value: &serde_json::Value) -> Option<DiagnosticSpan> {
+    Some(DiagnosticSpan {
+        file: value.get("file_name")?.as_str()?.to_owned(),
+        line_start: json_usize(value, "line_start")?,
+        line_end: json_usize(value, "line_end")?,
+        column_start: json_usize(value, "column_start")?,
+        column_end: json_usize(value, "column_end")?,
+        is_primary: value
+            .get("is_primary")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        label: value
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        text: value
+            .get("text")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|line| {
+                Some(DiagnosticSpanLine {
+                    text: line.get("text")?.as_str()?.to_owned(),
+                    highlight_start: json_usize(line, "highlight_start")?,
+                    highlight_end: json_usize(line, "highlight_end")?,
+                })
+            })
+            .collect(),
+        suggested_replacement: value
+            .get("suggested_replacement")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        suggestion_applicability: value
+            .get("suggestion_applicability")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+    })
+}
+
+fn json_usize(value: &serde_json::Value, field: &str) -> Option<usize> {
+    usize::try_from(value.get(field)?.as_u64()?).ok()
 }

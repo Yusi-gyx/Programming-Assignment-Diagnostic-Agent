@@ -14,11 +14,13 @@ fn cargo_module_error_maps_without_a_model() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/rust/cargo/type_mismatch_project");
     let output = CompilerTool::new().cargo_check(&root).unwrap();
-    let diagnostics = parse_diagnostics(&output.stderr);
+    let diagnostics = parse_diagnostics(&output.diagnostic_output());
     let error = diagnostics
         .iter()
         .find(|d| d.code.as_deref() == Some("E0308"))
         .unwrap();
+    assert!(!error.spans.is_empty(), "Cargo JSON 诊断应保留 span");
+    assert!(error.spans.iter().any(|span| span.is_primary));
     assert_eq!(
         classify_compile_diagnostic(error).knowledge_points,
         vec![KnowledgePoint::TypeSystem]

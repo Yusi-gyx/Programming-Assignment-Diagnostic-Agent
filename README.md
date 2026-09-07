@@ -11,7 +11,7 @@ PADA 默认不会替用户直接修好代码，而是先展示可验证的编译
 当前开发阶段项目核心 CLI 已可使用。当前实现包括：
 
 - 使用 `rustc` 编译 Rust 单文件；检查、构建和测试 Cargo 项目，并解析可执行产物
-- 解析 rustc 诊断，分类错误并映射常见 Rust 知识点
+- 解析 rustc/Cargo JSON 诊断的主次位置、标签和 note/help，分类错误并映射常见 Rust 知识点
 - 运行 Cargo 原生测试，并对单文件或 Cargo 二进制执行 stdin/stdout JSON 测试
 - 五级教学提示，以及在同一会话中升级提示和重新诊断
 - OpenAI Chat Completions 兼容模型接入、命名 profile 和配置向导
@@ -61,7 +61,7 @@ cargo build --release
 也可以从当前源码目录安装到 Cargo 的二进制目录：
 
 ```bash
-cargo install --path .
+cargo install --path . --force
 pada --help
 ```
 
@@ -100,13 +100,13 @@ pada diagnose --problem problem.md --code main.rs --effort high
 | 模式 | 行为摘要 |
 |---|---|
 | `auto` | 根据错误数、文件数、测试失败、运行时错误和源码规模自动选择 |
-| `low` | 最小上下文、最多 1 次模型调用、跳过测试，不做二次验证 |
-| `medium` | 常规上下文、最多 4 次模型调用、运行测试，默认模式 |
-| `high` | 更多相关源码、最多 8 次模型调用、运行测试并验证 1 次 |
-| `xhigh` | 大范围跨文件上下文、最多 16 次模型调用并验证 1 次 |
-| `max` | 最完整上下文、最多 32 次模型调用并验证 2 次 |
+| `low` | 最小上下文、跳过测试，不做二次验证 |
+| `medium` | 常规上下文、运行测试，默认模式 |
+| `high` | 更多相关源码、运行测试并验证 1 次 |
+| `xhigh` | 大范围跨文件上下文、验证 1 次 |
+| `max` | 最完整上下文、验证 2 次 |
 
-模型推理强度按接口和任务适配，独立于测试执行、源码范围及调用预算。
+模型推理强度只控制单次调用的推理参数，不限制调用次数。诊断会按实际问题数调用模型；只有配置的 Token/成本预算可以阻止后续调用。交互终端中，一轮包含多条模型增强诊断时会逐条分页显示；Unix 终端无需回车即可使用 `n`、`p`、`q`，页首和页尾显示 `x/y`。Enter 也可前进，但在最后一页不会退出，只有 `q` 结束浏览。
 
 下面以Deepseek说明本Agent对思考模式的管理：
 
@@ -211,7 +211,7 @@ pada[2]> test tests.json
 pada diagnose --problem problem.md --code main.rs --hint 3
 ```
 
-Level 3 和 Level 4 的模型提示明确要求使用与本题不同的通用示例，不输出当前作业的完整答案。Level 5 才允许提供与错误相关的最小参考片段。
+Level 3 使用与本题不同的通用示例讲解知识点。编译错误的 Level 4 必须引用 Rust 确定的 `P0`/`S0` 诊断位置，结构校验通过后才展示；不允许把无诊断证据的其他函数当作修改目标。Level 5 才允许提供与错误相关的最小参考片段。
 
 ## 导师模式命令
 
@@ -230,7 +230,7 @@ Level 3 和 Level 4 的模型提示明确要求使用与本题不同的通用示
 | `understood` / `懂了` | 为当前诊断涉及的知识点记录“已经理解” |
 | `notyet` / `还不会` | 为当前诊断涉及的知识点记录“还没理解” |
 | `usage` | 查看当前会话的 Token 与成本统计 |
-| `config` | 启动模型配置向导并立即应用选定 profile |
+| `config` | 启动模型配置向导；可新增、更新、切换或删除 profile，并立即应用结果 |
 | `save <文件名>` | 手动导出当前会话 JSON |
 | `help` / `?` | 显示命令帮助 |
 | `exit` / `quit` | 保存当前状态并退出 |
@@ -412,6 +412,8 @@ pada diagnose \
 ```
 
 如果不存在配置文件，PADA 不调用模型；显式指定不存在的 profile 会报错。模型响应中的 `usage.prompt_tokens` 和 `usage.completion_tokens` 用于统计 Token，PADA 不在本地估算缺失用量；成功响应没有相应字段时当前记录为 0。
+
+导师模式输入 `config` 可删除已有 profile，删除前需要确认。删除当前 profile 后会自动启用按名称排序的下一个可用 profile；删除最后一个 profile 后模型能力停用。删除完成后直接返回导师提示符，不会重新输出当前报告；后续 `show`、`hint` 或 `recheck` 使用更新后的配置。
 
 ## Token、成本与任务取消
 

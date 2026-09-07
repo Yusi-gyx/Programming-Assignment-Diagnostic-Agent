@@ -115,7 +115,7 @@ impl DiagnosticReport {
                 Some((total, passed)) => out.push_str(&format!(
                     "✓ 未发现问题：编译通过，测试 {passed}/{total} 通过。\n"
                 )),
-                None => out.push_str("✓ 编译通过；本轮没有执行测试。\n"),
+                None => out.push_str("✓ 编译通过。\n"),
             }
         }
 
@@ -146,32 +146,36 @@ impl DiagnosticReport {
                 Some((total, passed)) => out.push_str(&format!(
                     "✓ 未发现问题：编译通过，测试 {passed}/{total} 通过。\n"
                 )),
-                None => out.push_str("✓ 编译通过；本轮没有执行测试。\n"),
+                None => out.push_str("✓ 编译通过。\n"),
             }
         }
         out
     }
 
     pub fn to_colored_text_excluding(&self, compile: &[usize], tests: &[usize]) -> String {
-        let mut in_multiline_hint = false;
-        self.to_text_excluding(compile, tests)
-            .lines()
-            .map(|line| {
-                if line.starts_with('[') {
-                    in_multiline_hint = false;
-                }
-                if line.trim_start().starts_with("提示") {
-                    in_multiline_hint = line.trim_end().ends_with([':', '：']);
-                    return colorize_line(line);
-                }
-                if in_multiline_hint && !line.is_empty() {
-                    return format!("\x1b[34;1m{line}\x1b[0m");
-                }
-                colorize_line(line)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n"
+        colorize_report(&self.to_text_excluding(compile, tests))
+    }
+
+    /// 按诊断条目生成终端页面，供多条模型提示交互浏览。
+    pub fn terminal_pages(&self, colored: bool) -> Vec<String> {
+        let mut pages = self
+            .compile_entries
+            .iter()
+            .map(format_compile_entry_text)
+            .chain(self.test_entries.iter().map(format_test_entry_text))
+            .map(|page| format!("{page}\n"))
+            .collect::<Vec<_>>();
+        if pages.is_empty() {
+            pages.push(self.to_text());
+        }
+        if colored {
+            pages
+                .into_iter()
+                .map(|page| colorize_report(&page))
+                .collect()
+        } else {
+            pages
+        }
     }
 
     pub fn compile_stream_prefix(&self, index: usize, colored: bool) -> String {
@@ -193,7 +197,7 @@ impl DiagnosticReport {
                 Some((total, passed)) => out.push_str(&format!(
                     "✅ 未发现问题：编译通过，测试 {passed}/{total} 通过。\n"
                 )),
-                None => out.push_str("✅ 编译通过；本轮没有执行测试。\n"),
+                None => out.push_str("✅ 编译通过。\n"),
             }
             return out;
         }
@@ -360,6 +364,27 @@ fn colorize_line(line: &str) -> String {
         .unwrap_or_else(|| line.to_owned())
 }
 
+fn colorize_report(text: &str) -> String {
+    let mut in_multiline_hint = false;
+    text.lines()
+        .map(|line| {
+            if line.starts_with('[') {
+                in_multiline_hint = false;
+            }
+            if line.trim_start().starts_with("提示") {
+                in_multiline_hint = line.trim_end().ends_with([':', '：']);
+                return colorize_line(line);
+            }
+            if in_multiline_hint && !line.is_empty() {
+                return format!("\x1b[34;1m{line}\x1b[0m");
+            }
+            colorize_line(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
 // ============================================================
 // 格式化函数（内部，纯函数便于测试）
 // ============================================================
@@ -505,7 +530,7 @@ fn knowledge_points_text(classified: &Diagnostic) -> String {
         .map(|point| knowledge_point_text(*point))
         .collect::<Vec<_>>();
     if points.is_empty() {
-        "待分析（配置 LLM 后自动映射）".into()
+        "待分析".into()
     } else {
         points.join("、")
     }

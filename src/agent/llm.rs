@@ -35,11 +35,11 @@
 //! ```
 
 pub use crate::config::effort::ModelTaskKind;
-use crate::config::effort::{EffortMode, EffortPolicy};
+use crate::config::effort::{EffortMode, EffortPolicy, SourceScope};
 use crate::config::model::{ModelConfig, ReasoningProtocol};
 use crate::error::{PadaError, Result};
 use crate::{
-    analysis::error_parser::RustcDiagnostic,
+    analysis::error_parser::{DiagnosticSpan, RustcDiagnostic},
     analysis::hint::{error_category_text, format_location, knowledge_point_text},
     models::{Assignment, Diagnostic, HintLevel, TestResult},
 };
@@ -168,10 +168,20 @@ pub fn compile_hint_messages_with_policy(
     profile_summary: &str,
     policy: EffortPolicy,
 ) -> Vec<ChatMessage> {
+    // Level 4 优先使用 rustc span 作证据；附近源码只保留小窗口，
+    // 避免同一文件中的无关函数成为模型的注意力干扰项。
+    let source_scope = if level == HintLevel::Direction {
+        SourceScope {
+            context_lines: policy.source.context_lines.min(15),
+            ..policy.source
+        }
+    } else {
+        policy.source
+    };
     let source_context = crate::agent::context::relevant_source_with_scope(
         source_context,
         diag.location.as_ref(),
-        policy.source,
+        source_scope,
     );
     let points = classified
         .knowledge_points
@@ -179,17 +189,25 @@ pub fn compile_hint_messages_with_policy(
         .map(|point| knowledge_point_text(*point))
         .collect::<Vec<_>>()
         .join("、");
+    let evidence = compile_diagnostic_evidence(diag, level);
+    let location_contract = if level == HintLevel::Direction && evidence.primary_id.is_some() {
+        "只输出一个 JSON 对象且首字符必须是 `{`，不要使用 Markdown 代码围栏或添加解释。格式：{\"anchor\":\"P0\",\"related_spans\":[],\"content\":\"Markdown 提示\"}。anchor 必须是证据中的主位置 ID；related_spans 只能包含已给出的关联位置 ID，可为空；content 必须在“错误锚点”中显式引用 [anchor]，其中换行使用 JSON 转义。"
+    } else {
+        ""
+    };
     vec![
         ChatMessage::system(format!(
-            "你是 Rust 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}",
+            "你是 Rust 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}\n{}",
             hint_level_instruction(level),
+            location_contract,
             profile_summary
         )),
         ChatMessage::user(format!(
-            "题目：{}\n题目描述：\n{}\n\n提交内容：\n```rust\n{}\n```\n\n错误类别：{}\n错误位置：{}\n错误码：{}\n错误消息：{}\n相关知识点：{}\nRust 基础提示：{}",
+            "题目：{}\n题目描述：\n{}\n\n提交内容：\n```rust\n{}\n```\n\n诊断证据（位置 ID 由 Rust 确定）：\n{}\n\n错误类别：{}\n错误位置：{}\n错误码：{}\n错误消息：{}\n相关知识点：{}\nRust 基础提示：{}{}",
             assignment.title,
             assignment.description,
             source_context,
+            evidence.text,
             error_category_text(classified.category),
             diag.location
                 .as_ref()
@@ -203,6 +221,11 @@ pub fn compile_hint_messages_with_policy(
                 &points
             },
             deterministic_hint,
+            if location_contract.is_empty() {
+                String::new()
+            } else {
+                format!("\n\n再次确认输出协议：{location_contract}")
+            },
         )),
     ]
 }
@@ -296,13 +319,121 @@ pub(crate) fn hint_level_instruction(level: HintLevel) -> &'static str {
             "当前是 Level 3（相关知识点）。严格使用 Markdown 的“### 知识点说明”“### 通用示例”“### 自检问题”三节。解释诊断中已有知识点，并给一个与本题变量、数据和业务场景不同的最小 Rust 示例。示例只演示概念，不分析用户代码的具体改法，不给本题答案。"
         }
         HintLevel::Direction => {
-            "当前是 Level 4（修改方向）。严格使用 Markdown 的“### 修改方向”“### 经典错误模式”“### 思考提示”三节。说明应检查的方向，并用一个与本题不同的经典错误写法及通用改进写法作对照。不得生成用户提交的完整修正版，不得直接给出本题答案。"
+            "当前是 Level 4（修改方向）。严格使用 Markdown 的“### 错误锚点”“### 位置与原因”“### 修改方向”“### 自检问题”四节。错误锚点应是编译器位置 ID 或失败用例；如果输入含位置 ID，先引用它，再区分该位置是根因还是症状。只能引用诊断或失败用例证据中已给出的位置、函数和表达式；没有证据时必须说明无法进一步定位，不得猜测其他函数。不得生成用户提交的完整修正版，不得直接给出本题答案。"
         }
         HintLevel::Solution => {
             "当前是 Level 5（参考方案）。严格使用 Markdown 的“### 问题原因”“### 修改步骤”“### 关键代码片段”“### 自检”四节。给出可操作的参考方案，但只展示与错误有关的最小代码片段，避免重写无关代码。"
         }
         _ => "只解释当前诊断信息，不提供完整答案。",
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CompileDiagnosticEvidence {
+    pub text: String,
+    pub primary_id: Option<String>,
+    pub span_ids: Vec<String>,
+}
+
+pub(crate) fn compile_diagnostic_evidence(
+    diag: &RustcDiagnostic,
+    level: HintLevel,
+) -> CompileDiagnosticEvidence {
+    let mut rows: Vec<(String, &DiagnosticSpan)> = Vec::new();
+    let mut primary_index = 0;
+    let mut secondary_index = 0;
+    for span in diag
+        .spans
+        .iter()
+        .chain(diag.children.iter().flat_map(|child| child.spans.iter()))
+    {
+        let id = if span.is_primary {
+            let id = format!("P{primary_index}");
+            primary_index += 1;
+            id
+        } else {
+            let id = format!("S{secondary_index}");
+            secondary_index += 1;
+            id
+        };
+        rows.push((id, span));
+    }
+
+    if rows.iter().all(|(id, _)| !id.starts_with('P'))
+        && let Some((id, _)) = rows.first_mut()
+    {
+        *id = "P0".into();
+    }
+
+    let mut lines = Vec::new();
+    if rows.is_empty() {
+        if let Some(location) = &diag.location {
+            lines.push(format!("P0 [编译器主位置] {}", format_location(location)));
+        }
+    } else {
+        for (id, span) in &rows {
+            lines.push(format_span(id, span, level));
+        }
+    }
+    if diag.children.is_empty() {
+        for note in &diag.notes {
+            lines.push(format!("编译器附注：{note}"));
+        }
+    } else {
+        for child in &diag.children {
+            lines.push(format!("编译器 {}：{}", child.level, child.message));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("编译器未提供可用位置或附注。".into());
+    }
+    let span_ids = if rows.is_empty() && diag.location.is_some() {
+        vec!["P0".into()]
+    } else {
+        rows.iter().map(|(id, _)| id.clone()).collect()
+    };
+    let primary_id = span_ids.iter().find(|id| id.starts_with('P')).cloned();
+    CompileDiagnosticEvidence {
+        text: lines.join("\n"),
+        primary_id,
+        span_ids,
+    }
+}
+
+fn format_span(id: &str, span: &DiagnosticSpan, level: HintLevel) -> String {
+    let kind = if id.starts_with('P') {
+        "编译器主位置"
+    } else {
+        "关联位置"
+    };
+    let mut output = format!(
+        "{id} [{kind}] {}:{}:{}-{}:{}",
+        span.file, span.line_start, span.column_start, span.line_end, span.column_end
+    );
+    if let Some(label) = &span.label {
+        output.push_str(&format!("\n  标签：{label}"));
+    }
+    for (offset, line) in span.text.iter().enumerate() {
+        output.push_str(&format!("\n  {}: {}", span.line_start + offset, line.text));
+        let marker_width = line
+            .highlight_end
+            .saturating_sub(line.highlight_start)
+            .max(1);
+        output.push_str(&format!(
+            "\n     {}{}",
+            " ".repeat(line.highlight_start.saturating_sub(1)),
+            "^".repeat(marker_width)
+        ));
+    }
+    if level == HintLevel::Solution
+        && let Some(replacement) = &span.suggested_replacement
+    {
+        output.push_str(&format!("\n  rustc 建议替换：{replacement}"));
+        if let Some(applicability) = &span.suggestion_applicability {
+            output.push_str(&format!("（{applicability}）"));
+        }
+    }
+    output
 }
 
 /// Level 3 只讲授已确定的知识点；相同知识点可共享通用示例，原始证据留在报告。
@@ -777,10 +908,13 @@ impl LlmClient {
 
     fn effective_output_limit(&self, task: ModelTaskKind) -> usize {
         let configured = self.config.output_limits.for_task(task);
+        // 至少一半上下文留给 system/user 输入。否则在 4K 等较小窗口中，
+        // Hint 5 的默认输出上限会挤掉几乎整条诊断 prompt。
+        let input_reserve = MIN_INPUT_TOKEN_RESERVE.max(self.config.context_length / 2);
         let available = self
             .config
             .context_length
-            .saturating_sub(REQUEST_TOKEN_RESERVE + MIN_INPUT_TOKEN_RESERVE)
+            .saturating_sub(REQUEST_TOKEN_RESERVE + input_reserve)
             .max(1);
         configured.min(available)
     }

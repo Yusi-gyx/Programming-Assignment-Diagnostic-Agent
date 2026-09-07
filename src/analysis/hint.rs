@@ -164,12 +164,9 @@ pub fn generate_compile_hint(
                 Some(dir) => Hint::new(level, format!("修改方向：{}", dir)),
                 None => Hint::new(level, "修改方向待分析".to_string()),
             },
-            None => Hint::new(level, "修改方向待分析（无错误码）".to_string()),
+            None => Hint::new(level, "修改方向待分析".to_string()),
         },
-        HintLevel::Solution => Hint::new(
-            level,
-            "尚未配置 LLM，无法生成参考方案。请在导师模式输入 config 配置模型。",
-        ),
+        HintLevel::Solution => Hint::new(level, "参考方案待生成。"),
     }
 }
 
@@ -201,7 +198,7 @@ pub fn generate_test_hint_with_points(
         HintLevel::Location => Hint::new(level, format!("失败的测试用例： {}", name)),
         HintLevel::Concept => {
             if points.is_empty() {
-                Hint::new(level, "知识点待分析（配置 LLM 后自动映射）")
+                Hint::new(level, "知识点待分析")
             } else {
                 Hint::new(
                     level,
@@ -224,10 +221,7 @@ pub fn generate_test_hint_with_points(
                 actual.trim()
             ),
         ),
-        HintLevel::Solution => Hint::new(
-            level,
-            "尚未配置 LLM，无法生成参考方案。请在导师模式输入 config 配置模型。",
-        ),
+        HintLevel::Solution => Hint::new(level, "参考方案待生成。"),
     }
 }
 
@@ -250,7 +244,7 @@ pub fn generate_test_result_hint(
         HintLevel::Location => Hint::new(level, format!("失败的测试用例：{}", result.name)),
         HintLevel::Concept => {
             if classified.knowledge_points.is_empty() {
-                Hint::new(level, "知识点待分析（配置 LLM 后自动映射）")
+                Hint::new(level, "知识点待分析")
             } else {
                 Hint::new(
                     level,
@@ -286,10 +280,7 @@ pub fn generate_test_result_hint(
                 )
             }
         }
-        HintLevel::Solution => Hint::new(
-            level,
-            "尚未配置 LLM，无法生成参考方案。请在导师模式输入 config 配置模型。",
-        ),
+        HintLevel::Solution => Hint::new(level, "参考方案待生成。"),
     }
 }
 

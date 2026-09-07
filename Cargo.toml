@@ -13,6 +13,7 @@ clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
 libc = "0.2"
 tempfile = "3"
+unicode-width = "0.2"
 
 [lib]
 name = "pada"

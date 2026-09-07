@@ -3,12 +3,12 @@
 mod batches;
 
 use crate::agent::llm::{
-    ChatModel, LlmClient, ModelTaskKind, compile_hint_messages_with_policy, concept_hint_messages,
-    test_hint_messages,
+    ChatModel, LlmClient, ModelTaskKind, compile_diagnostic_evidence,
+    compile_hint_messages_with_policy, concept_hint_messages, test_hint_messages,
 };
 use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
 use crate::analysis::hint::Hint;
-use crate::config::effort::{EffortMode, EffortPolicy, ModelCallBudget};
+use crate::config::effort::{EffortMode, EffortPolicy};
 use crate::config::model::ModelConfig;
 use crate::history::{AgentDecision, LlmExchange, Session, StepBuilder};
 use crate::memory::{KnowledgeProfile, now_timestamp};
@@ -30,6 +30,7 @@ pub struct SolutionHintService {
 pub struct StreamedReportEntries {
     pub compile: Vec<usize>,
     pub tests: Vec<usize>,
+    pub paginated: bool,
 }
 
 impl SolutionHintService {
@@ -78,8 +79,7 @@ impl SolutionHintService {
         session: &mut Session,
         interactive: bool,
     ) -> StreamedReportEntries {
-        let mut budget = ModelCallBudget::new(self.policy);
-        self.enrich_with_budget(
+        self.enrich_impl(
             report,
             assignment,
             source_context,
@@ -87,12 +87,11 @@ impl SolutionHintService {
             tracker,
             session,
             interactive,
-            &mut budget,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn enrich_with_budget(
+    fn enrich_impl(
         &mut self,
         report: &mut DiagnosticReport,
         assignment: &Assignment,
@@ -101,7 +100,6 @@ impl SolutionHintService {
         tracker: &mut UsageTracker,
         session: &mut Session,
         interactive: bool,
-        call_budget: &mut ModelCallBudget,
     ) -> StreamedReportEntries {
         let mut streamed = StreamedReportEntries::default();
         if self.cache.len() >= 128 {
@@ -121,6 +119,7 @@ impl SolutionHintService {
         let model_config = self.config.clone();
         let chat_model = self.model.clone();
         let (Some(config), Some(model)) = (model_config.as_ref(), chat_model.as_ref()) else {
+            set_unconfigured_solution_hints(report);
             return streamed;
         };
         let profile_summary = knowledge.prompt_summary_at(now_timestamp());
@@ -135,6 +134,7 @@ impl SolutionHintService {
                 .filter(|entry| model_enriches(entry.hint.level))
                 .count();
         let mut current = 0;
+        streamed.paginated = interactive && total > 1;
         let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
         let compile_prefixes = (0..report.compile_entries.len())
             .map(|index| report.compile_stream_prefix(index, colored))
@@ -176,14 +176,16 @@ impl SolutionHintService {
                 }
                 continue;
             }
-            if !call_budget.try_take() {
-                entry.hint = call_limit_hint(level, self.policy.max_model_calls);
-                continue;
-            }
             model_call_started(level, current, total, interactive);
-            print!("\n{}", compile_prefixes[index]);
-            let _ = io::stdout().flush();
-            streamed.compile.push(index);
+            let validate_anchor = level == HintLevel::Direction
+                && compile_diagnostic_evidence(&entry.diag, level)
+                    .primary_id
+                    .is_some();
+            if !validate_anchor && !streamed.paginated {
+                print!("\n{}", compile_prefixes[index]);
+                let _ = io::stdout().flush();
+                streamed.compile.push(index);
+            }
             match run_recorded_model_task(
                 Arc::clone(model),
                 &messages,
@@ -191,6 +193,9 @@ impl SolutionHintService {
                 ModelTaskKind::Hint(level),
                 session,
                 |chunk| {
+                    if validate_anchor || streamed.paginated {
+                        return;
+                    }
                     if colored {
                         print!("\x1b[34m{chunk}\x1b[0m");
                     } else {
@@ -208,27 +213,50 @@ impl SolutionHintService {
                         messages,
                         &response,
                         level,
-                        "使用已配置模型生成编译错误分层提示",
+                        "调用已配置模型生成编译错误分层提示；响应只有在完整性和位置校验通过后才应用",
                     );
                     if let Err(error) = response.ensure_complete() {
-                        println!("{error}；保留基础诊断。");
+                        println!("模型提示不可用：{error}");
                         streamed.compile.retain(|i| *i != index);
+                        if level == HintLevel::Solution {
+                            entry.hint = failed_hint(error);
+                        }
                         continue;
                     }
-                    let content = format_model_output(&response.content);
+                    let content = if validate_anchor {
+                        match parse_anchored_compile_hint(&response.content, &entry.diag) {
+                            Ok(content) => content,
+                            Err(error) => {
+                                println!("模型提示未通过位置校验：{error}");
+                                record_location_validation_rejection(session, &error);
+                                continue;
+                            }
+                        }
+                    } else {
+                        format_model_output(&response.content)
+                    };
+                    if validate_anchor && !streamed.paginated {
+                        print!("\n{}", compile_prefixes[index]);
+                        if colored {
+                            print!("\x1b[34m{content}\x1b[0m");
+                        } else {
+                            print!("{content}");
+                        }
+                        println!();
+                        let _ = io::stdout().flush();
+                        streamed.compile.push(index);
+                    }
                     self.cache.insert(key, content.clone());
                     entry.hint = Hint::new(level, content);
                     model_call_finished(current, total);
                 }
                 ModelTaskOutcome::Completed(Err(error)) => {
-                    println!("模型生成失败：{error}");
                     model_call_failed(current, total, &error);
                     if level == HintLevel::Solution {
                         entry.hint = failed_hint(error);
                     }
                 }
                 ModelTaskOutcome::Cancelled => {
-                    println!("模型生成已取消。");
                     model_call_cancelled(current, total);
                     if level == HintLevel::Solution {
                         entry.hint = cancelled_hint();
@@ -246,7 +274,6 @@ impl SolutionHintService {
             tracker,
             session,
             interactive,
-            call_budget,
         );
         if cancelled {
             return streamed;
@@ -288,14 +315,12 @@ impl SolutionHintService {
                 }
                 continue;
             }
-            if !call_budget.try_take() {
-                entry.hint = call_limit_hint(level, self.policy.max_model_calls);
-                continue;
-            }
             model_call_started(level, current, total, interactive);
-            print!("\n{}", test_prefixes[index]);
-            let _ = io::stdout().flush();
-            streamed.tests.push(index);
+            if !streamed.paginated {
+                print!("\n{}", test_prefixes[index]);
+                let _ = io::stdout().flush();
+                streamed.tests.push(index);
+            }
             match run_recorded_model_task(
                 Arc::clone(model),
                 &messages,
@@ -303,7 +328,9 @@ impl SolutionHintService {
                 ModelTaskKind::Hint(level),
                 session,
                 |chunk| {
-                    if colored {
+                    if streamed.paginated {
+                        return;
+                    } else if colored {
                         print!("\x1b[34m{chunk}\x1b[0m");
                     } else {
                         print!("{chunk}");
@@ -323,8 +350,11 @@ impl SolutionHintService {
                         "使用已配置模型生成测试失败分层提示",
                     );
                     if let Err(error) = response.ensure_complete() {
-                        println!("{error}；保留基础诊断。");
+                        println!("模型提示不可用：{error}");
                         streamed.tests.retain(|i| *i != index);
+                        if level == HintLevel::Solution {
+                            entry.hint = failed_hint(error);
+                        }
                         continue;
                     }
                     let content = format_model_output(&response.content);
@@ -333,14 +363,12 @@ impl SolutionHintService {
                     model_call_finished(current, total);
                 }
                 ModelTaskOutcome::Completed(Err(error)) => {
-                    println!("模型生成失败：{error}");
                     model_call_failed(current, total, &error);
                     if level == HintLevel::Solution {
                         entry.hint = failed_hint(error);
                     }
                 }
                 ModelTaskOutcome::Cancelled => {
-                    println!("模型生成已取消。");
                     model_call_cancelled(current, total);
                     if level == HintLevel::Solution {
                         entry.hint = cancelled_hint();
@@ -353,22 +381,26 @@ impl SolutionHintService {
     }
 }
 
-fn call_limit_hint(level: HintLevel, limit: usize) -> Hint {
-    Hint::new(
-        level,
-        format!("当前思考模式最多允许 {limit} 次模型调用；本轮其余问题保留 Rust 基础诊断。"),
-    )
-}
-
 fn record_cache_hit(session: &mut Session, level: HintLevel) {
     session.add_step(
         StepBuilder::new(session.step_count())
             .decision(AgentDecision::new(
                 "hint_cache",
                 format!(
-                    "复用 Level {} 已完成提示，不消耗模型调用预算；原始诊断证据保留在报告中",
+                    "复用 Level {} 已完成提示，无需再次调用模型或消耗 Token；原始诊断证据保留在报告中",
                     hint_level_number(level)
                 ),
+            ))
+            .build(),
+    );
+}
+
+fn record_location_validation_rejection(session: &mut Session, error: &crate::error::PadaError) {
+    session.add_step(
+        StepBuilder::new(session.step_count())
+            .decision(AgentDecision::new(
+                "hint_location_validation",
+                format!("模型 Level 4 输出未通过诊断位置校验，保留 Rust 基础提示：{error}"),
             ))
             .build(),
     );
@@ -419,12 +451,16 @@ fn hint_level_number(level: HintLevel) -> u8 {
 }
 
 fn model_call_started(level: HintLevel, current: usize, total: usize, interactive: bool) {
-    eprintln!(
-        "⏳ 正在调用模型生成 Level {} 提示（{current}/{total}），请稍候…",
-        hint_level_number(level)
-    );
     if interactive {
-        eprintln!("   输入 q 或 cancel 并回车，可停止本次模型生成。");
+        eprintln!(
+            "⏳ 正在生成 Level {} 提示（{current}/{total}）· q/cancel 可停止",
+            hint_level_number(level)
+        );
+    } else {
+        eprintln!(
+            "⏳ 正在生成 Level {} 提示（{current}/{total}）",
+            hint_level_number(level)
+        );
     }
 }
 
@@ -495,23 +531,206 @@ pub fn format_model_output(content: &str) -> String {
     }
 }
 
+fn parse_anchored_compile_hint(
+    response: &str,
+    diag: &crate::analysis::error_parser::RustcDiagnostic,
+) -> crate::error::Result<String> {
+    #[derive(serde::Deserialize)]
+    struct AnchoredHint {
+        #[serde(default)]
+        anchor: Option<String>,
+        #[serde(default)]
+        related_spans: Vec<String>,
+        content: String,
+    }
+
+    let cleaned = format_model_output(response);
+    let evidence = compile_diagnostic_evidence(diag, HintLevel::Direction);
+    let Some(primary_id) = evidence.primary_id else {
+        return Err(crate::error::PadaError::Parse(
+            "诊断没有可校验的主位置".into(),
+        ));
+    };
+    // 兼容会在 JSON 前后添加说明、只返回 Markdown，或省略可由 Rust
+    // 确定 anchor 的模型；实际主锚点始终来自编译器证据。
+    let parsed = cleaned.match_indices('{').find_map(|(index, _)| {
+        serde_json::Deserializer::from_str(&cleaned[index..])
+            .into_iter::<AnchoredHint>()
+            .next()
+            .and_then(std::result::Result::ok)
+    });
+    let (anchor, related_spans, content) = if let Some(hint) = parsed {
+        (
+            hint.anchor.unwrap_or_else(|| primary_id.clone()),
+            hint.related_spans,
+            hint.content,
+        )
+    } else {
+        (primary_id.clone(), Vec::new(), cleaned)
+    };
+    if anchor != primary_id {
+        return Err(crate::error::PadaError::Parse(format!(
+            "anchor 应为 {primary_id}，实际为 {}",
+            anchor
+        )));
+    }
+    if related_spans
+        .iter()
+        .any(|id| id == &anchor || !evidence.span_ids.contains(id))
+    {
+        return Err(crate::error::PadaError::Parse(
+            "related_spans 含未知位置或重复主位置".into(),
+        ));
+    }
+    let mut content = normalize_level_four_headings(&format_model_output(&content));
+    for heading in ["错误锚点", "位置与原因", "修改方向", "自检问题"] {
+        if !content.contains(&format!("### {heading}")) {
+            return Err(crate::error::PadaError::Parse(format!(
+                "content 缺少“### {heading}”"
+            )));
+        }
+    }
+    if !content.contains(&format!("[{anchor}]")) {
+        let evidence_line = evidence
+            .text
+            .lines()
+            .find(|line| line.starts_with(&anchor))
+            .unwrap_or("编译器标记的主位置");
+        let evidence_line = evidence_line
+            .strip_prefix(&anchor)
+            .map(str::trim_start)
+            .unwrap_or(evidence_line);
+        let heading = "### 错误锚点";
+        if let Some(index) = content.find(heading).map(|index| index + heading.len()) {
+            content.insert_str(index, &format!("\n[{anchor}] {evidence_line}"));
+        }
+    }
+    for marker in referenced_span_markers(&content) {
+        if !evidence.span_ids.contains(&marker) {
+            return Err(crate::error::PadaError::Parse(format!(
+                "content 引用了未提供的位置 [{marker}]"
+            )));
+        }
+    }
+    if let Some(symbol) = ungrounded_function_reference(&content, &evidence.text) {
+        return Err(crate::error::PadaError::Parse(format!(
+            "content 引用了诊断证据中不存在的函数 `{symbol}`"
+        )));
+    }
+    Ok(content)
+}
+
+fn normalize_level_four_headings(content: &str) -> String {
+    content
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            for heading in ["错误锚点", "位置与原因", "修改方向", "自检问题"] {
+                let without_hashes = trimmed.trim_start_matches('#').trim();
+                let without_bold = trimmed.trim_matches('*').trim();
+                if without_hashes == heading || without_bold == heading {
+                    return format!("### {heading}");
+                }
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn referenced_span_markers(content: &str) -> Vec<String> {
+    content
+        .split('[')
+        .skip(1)
+        .filter_map(|tail| tail.split_once(']').map(|(marker, _)| marker))
+        .filter(|marker| {
+            marker.len() >= 2
+                && matches!(marker.as_bytes()[0], b'P' | b'S')
+                && marker[1..]
+                    .chars()
+                    .all(|character| character.is_ascii_digit())
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn ungrounded_function_reference(content: &str, evidence: &str) -> Option<String> {
+    let mut rest = content;
+    while let Some(open) = rest.find('`') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('`') else {
+            break;
+        };
+        let symbol = &after_open[..close];
+        let suffix = after_open[close + 1..].trim_start();
+        if suffix.starts_with("函数") && is_rust_identifier(symbol) && !evidence.contains(symbol)
+        {
+            return Some(symbol.to_owned());
+        }
+        rest = &after_open[close + 1..];
+    }
+
+    for word in
+        content.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+    {
+        if is_rust_identifier(word)
+            && content.contains(&format!("{word}()"))
+            && !evidence.contains(word)
+        {
+            return Some(word.to_owned());
+        }
+    }
+    None
+}
+
+fn is_rust_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic())
+        && value
+            .bytes()
+            .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+}
+
 fn budget_hint() -> Hint {
     Hint::new(
         HintLevel::Solution,
-        "Token 预算已用尽，未调用 LLM。请提高 --budget 后重试。",
+        "Token 预算已用尽。请提高 --budget 后重试。",
     )
+}
+
+fn unconfigured_hint() -> Hint {
+    Hint::new(
+        HintLevel::Solution,
+        "尚未配置模型。请先在导师模式输入 config。",
+    )
+}
+
+fn set_unconfigured_solution_hints(report: &mut DiagnosticReport) {
+    for entry in &mut report.compile_entries {
+        if entry.hint.level == HintLevel::Solution {
+            entry.hint = unconfigured_hint();
+        }
+    }
+    for entry in &mut report.test_entries {
+        if entry.hint.level == HintLevel::Solution {
+            entry.hint = unconfigured_hint();
+        }
+    }
 }
 
 fn cancelled_hint() -> Hint {
     Hint::new(
         HintLevel::Solution,
-        "模型提示生成已取消。可以再次使用 show 或 hint 5 重试。",
+        "模型提示已取消，可使用 show 或 hint 5 重试。",
     )
 }
 
-fn failed_hint(error: crate::error::PadaError) -> Hint {
+fn failed_hint(error: impl std::fmt::Display) -> Hint {
     Hint::new(
         HintLevel::Solution,
-        format!("LLM 参考方案生成失败：{error}。请检查 endpoint、API key 和网络。"),
+        format!("LLM 参考方案生成失败：{error}"),
     )
 }

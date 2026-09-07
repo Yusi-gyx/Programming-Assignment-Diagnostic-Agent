@@ -11,12 +11,17 @@ use pada::agent::llm::{
     ChatMessage, LlmClient, LlmResponse, ModelTaskKind, compile_hint_messages,
     compile_solution_messages, parse_stream_response, test_hint_messages, test_solution_messages,
 };
-use pada::analysis::error_parser::{RustcDiagnostic, Severity};
+use pada::analysis::classifier::classify_compile_diagnostic;
+use pada::analysis::error_parser::{
+    DiagnosticChild, DiagnosticSpan, DiagnosticSpanLine, RustcDiagnostic, Severity,
+};
 use pada::config::effort::{EffortMode, EffortPolicy};
 use pada::config::model::{ModelConfig, ReasoningProtocol};
 use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestResult};
+use pada::tools::compiler::CompilerTool;
 use serde_json::json;
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 // ============================================================
@@ -469,7 +474,7 @@ fn task_output_caps_are_configurable_and_batches_are_bounded() {
                 level: HintLevel::Direction,
                 count: usize::MAX,
             },
-            4440,
+            4064,
         ),
     ] {
         assert_eq!(
@@ -497,6 +502,30 @@ fn context_length_caps_output_and_crops_messages_before_request() {
     assert_eq!(fitted[0], messages[0]);
     assert!(fitted[1].content.contains("上下文已裁剪"));
     assert!(fitted[1].content.len() < messages[1].content.len());
+}
+
+#[test]
+fn small_context_keeps_concrete_diagnostic_input_instead_of_spending_it_on_output() {
+    let mut config = ModelConfig::local("test-model", 4096);
+    config.output_limits.solution = 4096;
+    let client = LlmClient::new(config);
+    let messages = vec![
+        ChatMessage::system("SYSTEM: Rust 分层教学规则"),
+        ChatMessage::user(format!(
+            "题目：保留这个具体题目\n{}\n错误码：E0308\n错误消息：mismatched types",
+            "很长的源码上下文\n".repeat(1000)
+        )),
+    ];
+    let body =
+        client.build_request_body_for_task(&messages, ModelTaskKind::Hint(HintLevel::Solution));
+    let fitted: Vec<ChatMessage> = serde_json::from_value(body["messages"].clone()).unwrap();
+
+    assert_eq!(body["max_tokens"], 2016);
+    assert_eq!(fitted.len(), 2);
+    assert!(fitted[0].content.contains("SYSTEM"));
+    assert!(fitted[1].content.contains("保留这个具体题目"));
+    assert!(fitted[1].content.contains("E0308"));
+    assert!(fitted[1].content.contains("mismatched types"));
 }
 
 #[test]
@@ -578,6 +607,8 @@ fn level_five_prompts_include_real_diagnostic_context() {
         message: "borrow of moved value".into(),
         location: None,
         notes: vec![],
+        spans: vec![],
+        children: vec![],
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
@@ -620,6 +651,8 @@ fn level_three_prompt_requires_generic_example_without_answer() {
         message: "borrow of moved value".into(),
         location: None,
         notes: vec![],
+        spans: vec![],
+        children: vec![],
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
@@ -642,7 +675,7 @@ fn level_three_prompt_requires_generic_example_without_answer() {
 }
 
 #[test]
-fn level_four_test_prompt_requires_classic_error_pattern() {
+fn level_four_test_prompt_requires_evidence_anchored_direction() {
     let assignment = Assignment {
         title: "偶数求和".into(),
         description: "计算所有偶数之和".into(),
@@ -669,7 +702,154 @@ fn level_four_test_prompt_requires_classic_error_pattern() {
         "学习画像：暂无",
     );
     assert!(messages[0].content.contains("Level 4"));
-    assert!(messages[0].content.contains("经典错误写法"));
+    assert!(messages[0].content.contains("错误锚点"));
+    assert!(messages[0].content.contains("位置与原因"));
+    assert!(messages[0].content.contains("不得猜测其他函数"));
     assert!(messages[0].content.contains("不得生成用户提交的完整修正版"));
     assert!(messages[1].content.contains("迭代器 / Iterator"));
+}
+
+#[test]
+fn level_four_compile_prompt_includes_spans_notes_and_json_anchor_contract() {
+    let assignment = Assignment {
+        title: "返回类型".into(),
+        description: "返回一个整数".into(),
+    };
+    let diagnostic = RustcDiagnostic {
+        severity: Severity::Error,
+        code: Some("E0308".into()),
+        message: "mismatched types".into(),
+        location: None,
+        notes: vec!["expected i32, found &str".into()],
+        spans: vec![DiagnosticSpan {
+            file: "src/main.rs".into(),
+            line_start: 8,
+            line_end: 8,
+            column_start: 5,
+            column_end: 12,
+            is_primary: true,
+            label: Some("expected i32, found &str".into()),
+            text: vec![DiagnosticSpanLine {
+                text: "    \"wrong\"".into(),
+                highlight_start: 5,
+                highlight_end: 12,
+            }],
+            suggested_replacement: Some("0".into()),
+            suggestion_applicability: Some("MachineApplicable".into()),
+        }],
+        children: vec![DiagnosticChild {
+            level: "note".into(),
+            message: "expected type `i32`".into(),
+            spans: vec![],
+        }],
+    };
+    let classified = Diagnostic {
+        category: ErrorCategory::CompileError,
+        knowledge_points: vec![KnowledgePoint::TypeSystem],
+        confidence: 1.0,
+    };
+    let messages = compile_hint_messages(
+        &assignment,
+        "fn correct() -> i32 { 1 }\nfn broken() -> i32 { \"wrong\" }",
+        &diagnostic,
+        &classified,
+        HintLevel::Direction,
+        "检查期望类型和实际类型",
+        "学习画像：暂无",
+    );
+
+    assert!(messages[0].content.contains("\"anchor\":\"P0\""));
+    assert!(
+        messages[1]
+            .content
+            .contains("P0 [编译器主位置] src/main.rs:8:5-8:12")
+    );
+    assert!(messages[1].content.contains("expected type `i32`"));
+    assert!(!messages[1].content.contains("rustc 建议替换：0"));
+}
+
+#[test]
+fn compile_prompts_do_not_carry_previous_diagnostic_or_partial_output() {
+    let assignment = Assignment {
+        title: "类型练习".into(),
+        description: "修复当前编译错误".into(),
+    };
+    let classified = Diagnostic {
+        category: ErrorCategory::CompileError,
+        knowledge_points: vec![KnowledgePoint::TypeSystem],
+        confidence: 1.0,
+    };
+    let diagnostic = |code: &str, message: &str| RustcDiagnostic {
+        severity: Severity::Error,
+        code: Some(code.into()),
+        message: message.into(),
+        location: None,
+        notes: vec![],
+        spans: vec![],
+        children: vec![],
+    };
+
+    let first = compile_hint_messages(
+        &assignment,
+        "fn first() {}",
+        &diagnostic("E0001", "FIRST_INTERRUPTED_RESPONSE"),
+        &classified,
+        HintLevel::Solution,
+        "first base hint",
+        "学习画像：暂无",
+    );
+    let second = compile_hint_messages(
+        &assignment,
+        "fn second() {}",
+        &diagnostic("E0308", "SECOND_REQUEST_ONLY"),
+        &classified,
+        HintLevel::Solution,
+        "second base hint",
+        "学习画像：暂无",
+    );
+
+    assert!(
+        first
+            .iter()
+            .any(|message| message.content.contains("FIRST_INTERRUPTED_RESPONSE"))
+    );
+    let second_text = second
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(second_text.contains("E0308"));
+    assert!(second_text.contains("SECOND_REQUEST_ONLY"));
+    assert!(second_text.contains("fn second()"));
+    assert!(!second_text.contains("FIRST_INTERRUPTED_RESPONSE"));
+    assert!(!second_text.contains("fn first()"));
+}
+
+#[test]
+fn level_four_context_excludes_a_distant_correct_function_and_keeps_faulty_span() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/rust/type_system/distractor_function.rs");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let output = CompilerTool::new().compile_file(&path, None).unwrap();
+    let diagnostic = pada::analysis::error_parser::parse_diagnostics(&output.stderr)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E0308"))
+        .unwrap();
+    let classified = classify_compile_diagnostic(&diagnostic);
+    let messages = compile_hint_messages(
+        &Assignment {
+            title: "返回类型".into(),
+            description: "返回整数".into(),
+        },
+        &source,
+        &diagnostic,
+        &classified,
+        HintLevel::Direction,
+        "检查返回类型",
+        "学习画像：暂无",
+    );
+
+    assert!(messages[1].content.contains("\"wrong\""));
+    assert!(messages[1].content.contains("P0 [编译器主位置]"));
+    assert!(!messages[1].content.contains("fn correct_helper"));
 }

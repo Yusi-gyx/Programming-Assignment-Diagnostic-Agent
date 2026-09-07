@@ -39,15 +39,6 @@ pub fn run_recorded_model_task(
         cancelled: matches!(outcome, ModelTaskOutcome::Cancelled),
         error,
     };
-    eprintln!(
-        "模型调用{}，已等待 {:.2} 秒；未取得完整 API 用量。",
-        if failure.cancelled {
-            "已取消"
-        } else {
-            "失败"
-        },
-        failure.total_ms as f64 / 1000.0
-    );
     session.add_step(
         StepBuilder::new(session.step_count())
             .tool_call(ToolCall::new(
@@ -144,10 +135,10 @@ pub fn run_model_task_streaming_for_kind(
                 Ok(0) => input_available = false,
                 Ok(_) if is_cancel_command(&input) || matches!(input.trim(), "exit" | "quit") => {
                     cancelled.store(true, Ordering::Release);
-                    eprintln!("⏹ 已请求停止模型生成，正在返回导师模式…");
+                    eprintln!("⏹ 正在停止模型生成…");
                     return ModelTaskOutcome::Cancelled;
                 }
-                Ok(_) => eprintln!("模型仍在生成；输入 q 或 cancel 并回车可停止。"),
+                Ok(_) => eprintln!("模型仍在生成，输入 q 或 cancel 可停止。"),
                 Err(_) => input_available = false,
             }
         } else if !input_available {

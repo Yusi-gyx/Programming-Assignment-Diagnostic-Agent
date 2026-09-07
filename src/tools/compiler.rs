@@ -35,6 +35,19 @@ pub struct CompileOutput {
     pub exit_code: Option<i32>,
 }
 
+impl CompileOutput {
+    /// 合并 rustc stderr 和 Cargo stdout JSON，供诊断解析器统一处理。
+    pub fn diagnostic_output(&self) -> String {
+        if self.stdout.is_empty() {
+            return self.stderr.clone();
+        }
+        if self.stderr.is_empty() {
+            return self.stdout.clone();
+        }
+        format!("{}\n{}", self.stdout, self.stderr)
+    }
+}
+
 /// `cargo build` 产生的可执行目标。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CargoBinary {
@@ -155,7 +168,10 @@ impl CompilerTool {
         });
 
         let mut cmd = Command::new(&self.rustc_path);
-        cmd.arg("--edition").arg(&self.edition).arg(source);
+        cmd.arg("--edition")
+            .arg(&self.edition)
+            .arg("--error-format=json")
+            .arg(source);
         if let Some(output) = &output_path {
             cmd.arg("-o").arg(output);
         }
@@ -201,7 +217,7 @@ impl CompilerTool {
         let mut cmd = Command::new(&self.cargo_path);
 
         cmd.arg("check")
-            .args(["--color", "never"])
+            .args(["--color", "never", "--message-format", "json"])
             .current_dir(project_dir);
 
         let output = super::process::run_command(
@@ -211,11 +227,14 @@ impl CompilerTool {
             || self.interactive && super::process::terminal_cancelled(),
         )?;
 
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let command_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let (_, rendered) = parse_cargo_build_messages(&stdout);
         Ok(CompileOutput {
             success: output.status.success(),
             exit_code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: combine_rendered_diagnostics(&rendered, &command_stderr),
+            stdout,
         })
     }
 
@@ -228,14 +247,8 @@ impl CompilerTool {
         self.validate_cargo_project(project_dir)?;
         use std::process::Command;
         let mut cmd = Command::new(&self.cargo_path);
-        cmd.args([
-            "build",
-            "--color",
-            "never",
-            "--message-format",
-            "json-render-diagnostics",
-        ])
-        .current_dir(project_dir);
+        cmd.args(["build", "--color", "never", "--message-format", "json"])
+            .current_dir(project_dir);
         if let Some(name) = selected_bin {
             cmd.args(["--bin", name]);
         }
@@ -248,13 +261,7 @@ impl CompilerTool {
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let command_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let (binaries, rendered) = parse_cargo_build_messages(&stdout);
-        let stderr = if rendered.is_empty() {
-            command_stderr
-        } else if command_stderr.is_empty() {
-            rendered
-        } else {
-            format!("{rendered}\n{command_stderr}")
-        };
+        let stderr = combine_rendered_diagnostics(&rendered, &command_stderr);
         Ok(CargoBuildOutput {
             compile: CompileOutput {
                 success: output.status.success(),
@@ -361,6 +368,16 @@ fn parse_cargo_build_messages(output: &str) -> (Vec<CargoBinary>, String) {
         }
     }
     (binaries, rendered.join("\n"))
+}
+
+fn combine_rendered_diagnostics(rendered: &str, command_stderr: &str) -> String {
+    if rendered.is_empty() {
+        command_stderr.to_owned()
+    } else if command_stderr.is_empty() {
+        rendered.to_owned()
+    } else {
+        format!("{rendered}\n{command_stderr}")
+    }
 }
 
 /// 解析 Rust test harness 的稳定文本行；ignored 用例不计入已执行结果。

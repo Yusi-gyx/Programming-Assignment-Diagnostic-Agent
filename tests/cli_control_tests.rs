@@ -473,7 +473,7 @@ fn tutor_effort_command_defers_policy_without_reprinting_report() {
     assert!(child.wait().unwrap().success());
     let output = reader.join().unwrap();
     assert!(output.contains("思考模式已切换为 low"), "{output}");
-    assert!(output.contains("将在下一次诊断时生效"), "{output}");
+    assert!(output.contains("下次诊断生效"), "{output}");
     assert_eq!(output.matches("诊断结果").count(), 1, "{output}");
     let store = DataStore::new(temp.path().to_path_buf());
     let saved = store.recent_sessions().unwrap();
@@ -488,6 +488,74 @@ fn tutor_effort_command_defers_policy_without_reprinting_report() {
             .iter()
             .any(|step| step.user_input.as_deref() == Some("effort low"))
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_model_profile_returns_to_tutor_without_reprinting_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = DataStore::new(temp.path().to_path_buf());
+    let mut config = Config::new();
+    config.set_profile("only", ModelConfig::local("mock", 8192));
+    config.active_profile = "only".into();
+    config.save(&store.config_path()).unwrap();
+    let problem = temp.path().join("problem.md");
+    let code = temp.path().join("main.rs");
+    std::fs::write(&problem, "输出 42").unwrap();
+    std::fs::write(&code, "fn main() { println!(\"42\"); }").unwrap();
+
+    let command = format!(
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\"",
+        env!("CARGO_BIN_EXE_pada"),
+        temp.path().display(),
+        problem.display(),
+        code.display()
+    );
+    let mut child = Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (prompt_sender, prompts) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        let mut announced = 0;
+        loop {
+            let count = stdout.read(&mut chunk).unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+            let prompt_count = String::from_utf8_lossy(&bytes)
+                .match_indices("pada[1]>")
+                .count();
+            while announced < prompt_count {
+                announced += 1;
+                let _ = prompt_sender.send(announced);
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+
+    assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+    let mut stdin = child.stdin.take().unwrap();
+    write!(stdin, "config\n3\n1\ny\n").unwrap();
+    stdin.flush().unwrap();
+    assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 2);
+    writeln!(stdin, "exit").unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    let output = reader.join().unwrap();
+    assert!(output.contains("已删除 profile「only」"), "{output}");
+    assert_eq!(output.matches("诊断结果").count(), 1, "{output}");
+    let saved = Config::load(&store.config_path()).unwrap();
+    assert!(saved.profiles.is_empty());
+    assert!(saved.active_profile.is_empty());
 }
 
 #[test]

@@ -17,8 +17,8 @@ use pada::analysis::hint::{
     generate_compile_hint, generate_test_result_hint, hint_level_as_number, hint_level_from_number,
     next_hint_level,
 };
-use pada::config::effort::{EffortMode, EffortPolicy, EffortSignals, ModelCallBudget};
-use pada::config::wizard::WizardResult;
+use pada::config::effort::{EffortMode, EffortPolicy, EffortSignals};
+use pada::config::wizard::WizardOutcome;
 use pada::history::{
     AgentDecision, LlmExchange, Session, SessionContext, SessionStep, StepBuilder, ToolCall,
 };
@@ -28,6 +28,8 @@ use pada::storage::{DataStore, StoredSession};
 use pada::telemetry::UsageTracker;
 use pada::tools::compiler::{CompileOutput, CompilerTool};
 use pada::tools::runner::{TestCase, TestRunner};
+#[cfg(unix)]
+use std::io::Read;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -239,9 +241,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         options.generate_tests = false;
         eprintln!("恢复会话从 hint 1 开始；需要模型提示时请主动输入 hint 3/4/5 或 case。");
     }
-    if io::stdin().is_terminal() {
-        eprintln!("诊断期间输入 q / cancel / exit 并回车可停止当前任务。");
-    }
     options.problem = absolute_path(&options.problem)?;
     options.code = options.code.as_deref().map(absolute_path).transpose()?;
     options.project = options.project.as_deref().map(absolute_path).transpose()?;
@@ -352,10 +351,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         Some(path) if path.exists() => pada::memory::KnowledgeProfile::load(path)?,
         _ => pada::memory::KnowledgeProfile::default(),
     };
-    eprintln!(
-        "学习画像: {}（自动记录练习证据；在导师模式输入 progress 查看用途与掌握度）",
-        memory_path.display()
-    );
+    eprintln!("学习画像: {}", memory_path.display());
     let mut solution_hints = SolutionHintService::with_effort(
         model_config.as_ref().map(|(_, config)| config.clone()),
         effective_policy,
@@ -381,7 +377,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
     store.save_auto_session(&session)?;
     let input_ms = reading_started.elapsed().as_millis();
     let mut llm_step_start = session.step_count();
-    let mut carried_model_calls = 0;
     if options.generate_tests {
         let (_, config) = model_config.as_ref().ok_or_else(|| {
             pada::error::PadaError::Config(
@@ -440,13 +435,12 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         store.save_auto_session(&session)?;
         response.ensure_complete()?;
         tests.extend(pada::tools::test_gen::parse_test_cases(&response.content)?);
-        carried_model_calls = 1;
         eprintln!("已生成 {} 个边界测试。", tests.len());
     }
 
     let mut first_round = true;
     let mut persistence_announced = false;
-    loop {
+    'diagnosis: loop {
         if first_round {
             first_round = false;
         } else {
@@ -662,11 +656,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                 effective_policy,
             );
         }
-        let mut model_call_budget = ModelCallBudget::new(effective_policy);
-        for _ in 0..std::mem::take(&mut carried_model_calls) {
-            let _ = model_call_budget.try_take();
-        }
-
         if let Some(results) = test_results.as_ref() {
             let failures = results
                 .iter()
@@ -676,13 +665,12 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             let mapping = if matches!(level, HintLevel::Category | HintLevel::Location) {
                 Ok(failures.iter().map(classify_test_result).collect())
             } else {
-                test_mapper.map_failures_with_budget(
+                test_mapper.map_failures(
                     &assignment,
                     &source_context,
                     &failures,
                     &mut tracker,
                     &mut session,
-                    &mut model_call_budget,
                 )
             };
             let mapped = match mapping {
@@ -762,7 +750,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         // 模型调用使用独立的静态状态标志，避免与动态进度条相互覆盖。
         progress.finish("基础诊断完成");
         print_report_heading(level);
-        let streamed = solution_hints.enrich_with_budget(
+        let streamed = solution_hints.enrich(
             &mut report,
             &assignment,
             &source_context,
@@ -770,7 +758,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             &mut tracker,
             &mut session,
             io::stdin().is_terminal(),
-            &mut model_call_budget,
         );
         let report_started = Instant::now();
         output_report(&report, options.report.as_deref(), store, &streamed)?;
@@ -805,77 +792,100 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         let auto_path = store.save_auto_session(&session)?;
         print_diagnostic_statistics(&timings, &session.steps[llm_step_start..]);
         if !persistence_announced {
-            eprintln!("会话已自动保存：{}", auto_path.display());
+            eprintln!("会话已保存：{}", auto_path.display());
             persistence_announced = true;
         }
         if !options.interactive {
-            break;
+            break 'diagnosis;
         }
-        println!("\n导师模式（{}）", help_text());
-        let action = interaction(
-            &mut level,
-            &mut report,
-            &mut session,
-            &mut tracker,
-            options.save.as_deref(),
-            &mut knowledge,
-            &memory_path,
-            store,
-            options.config.as_deref(),
-            &options.problem,
-            &assignment,
-            &source_context,
-            &mut solution_hints,
-            &test_mapper,
-            model_config.as_ref().map(|(_, config)| config),
-            true,
-            &mut requested_effort,
-            effective_policy,
-            &usage_history_path,
-        );
-        tracker.persist(&usage_history_path)?;
-        store.save_auto_session(&session)?;
-        let action = action?;
-        // Interactive hint/case calls print their own trailing statistics.
-        llm_step_start = session.step_count();
-        if let Some(context) = &mut session.context {
-            context.hint = hint_level_as_number(level);
-        }
-        knowledge.save(&memory_path)?;
-        store.save_auto_session(&session)?;
-        match action {
-            LoopAction::Recheck => continue,
-            LoopAction::UseTests { path, cases } => {
-                reset_hint_for_new_tests(&mut level);
-                tests = cases;
-                options.tests = Some(path.clone());
-                if let Some(context) = &mut session.context {
-                    context.tests = Some(path);
-                    context.hint = 1;
-                }
-                store.save_auto_session(&session)?;
-                println!("测试文件已应用；将从 Hint 1 输出本轮测试结果和诊断。");
-                continue;
+        println!("\n导师模式。输入 help 查看命令。");
+        'tutor: loop {
+            let action = interaction(
+                &mut level,
+                &mut report,
+                &mut session,
+                &mut tracker,
+                options.save.as_deref(),
+                &mut knowledge,
+                &memory_path,
+                store,
+                options.config.as_deref(),
+                &options.problem,
+                &assignment,
+                &source_context,
+                &mut solution_hints,
+                &test_mapper,
+                model_config.as_ref().map(|(_, config)| config),
+                true,
+                &mut requested_effort,
+                effective_policy,
+                &usage_history_path,
+            );
+            tracker.persist(&usage_history_path)?;
+            store.save_auto_session(&session)?;
+            let action = action?;
+            // Interactive hint/case calls print their own trailing statistics.
+            llm_step_start = session.step_count();
+            if let Some(context) = &mut session.context {
+                context.hint = hint_level_as_number(level);
             }
-            LoopAction::Reconfigure(configured) => {
-                options.config = Some(configured.path.clone());
-                options.profile = Some(configured.profile_name.clone());
-                model_config = Some((configured.profile_name, configured.model.clone()));
-                solution_hints = SolutionHintService::with_effort(
-                    Some(configured.model.clone()),
-                    effective_policy,
-                );
-                test_mapper =
-                    TestKnowledgeMapper::with_effort(Some(configured.model), effective_policy);
-                if let Some(context) = &mut session.context {
-                    context.config = options.config.clone();
-                    context.profile = options.profile.clone();
+            knowledge.save(&memory_path)?;
+            store.save_auto_session(&session)?;
+            match action {
+                LoopAction::Recheck => continue 'diagnosis,
+                LoopAction::UseTests { path, cases } => {
+                    reset_hint_for_new_tests(&mut level);
+                    tests = cases;
+                    options.tests = Some(path.clone());
+                    if let Some(context) = &mut session.context {
+                        context.tests = Some(path);
+                        context.hint = 1;
+                    }
+                    store.save_auto_session(&session)?;
+                    println!("测试文件已应用，将从 Hint 1 重新诊断。");
+                    continue 'diagnosis;
                 }
-                store.save_auto_session(&session)?;
-                println!("模型配置已生效，正在重新诊断以更新知识点映射。");
-                continue;
+                LoopAction::ConfigurationChanged(outcome) => {
+                    let (configured, should_rediagnose) = match outcome {
+                        WizardOutcome::Activated(configured) => (Some(configured), true),
+                        WizardOutcome::Deleted { active, .. } => (active, false),
+                    };
+                    if let Some(configured) = configured {
+                        options.config = Some(configured.path.clone());
+                        options.profile = Some(configured.profile_name.clone());
+                        model_config = Some((configured.profile_name, configured.model.clone()));
+                        solution_hints = SolutionHintService::with_effort(
+                            Some(configured.model.clone()),
+                            effective_policy,
+                        );
+                        test_mapper = TestKnowledgeMapper::with_effort(
+                            Some(configured.model),
+                            effective_policy,
+                        );
+                    } else {
+                        options.config = Some(
+                            options
+                                .config
+                                .clone()
+                                .unwrap_or_else(|| store.config_path()),
+                        );
+                        options.profile = None;
+                        model_config = None;
+                        solution_hints = SolutionHintService::with_effort(None, effective_policy);
+                        test_mapper = TestKnowledgeMapper::with_effort(None, effective_policy);
+                    }
+                    if let Some(context) = &mut session.context {
+                        context.config = options.config.clone();
+                        context.profile = options.profile.clone();
+                    }
+                    store.save_auto_session(&session)?;
+                    if should_rediagnose {
+                        continue 'diagnosis;
+                    }
+                    continue 'tutor;
+                }
+                LoopAction::Exit => break 'diagnosis,
             }
-            LoopAction::Exit => break,
         }
     }
     tracker.persist(&usage_history_path)?;
@@ -972,7 +982,7 @@ fn compile_diagnostics(output: &CompileOutput) -> (Vec<RustcDiagnostic>, Vec<Dia
     if output.success {
         return (Vec::new(), Vec::new());
     }
-    let diags = parse_diagnostics(&output.stderr);
+    let diags = parse_diagnostics(&output.diagnostic_output());
     let classified = classify_compile_diagnostics(&diags);
     (diags, classified)
 }
@@ -1038,7 +1048,7 @@ fn compile_result_signature(output: &CompileOutput) -> Vec<String> {
     if output.success {
         return vec!["success".into()];
     }
-    parse_diagnostics(&output.stderr)
+    parse_diagnostics(&output.diagnostic_output())
         .into_iter()
         .map(|diagnostic| {
             format!(
@@ -1089,7 +1099,7 @@ fn build_compile_report(
 enum LoopAction {
     Recheck,
     UseTests { path: PathBuf, cases: Vec<TestCase> },
-    Reconfigure(WizardResult),
+    ConfigurationChanged(WizardOutcome),
     Exit,
 }
 
@@ -1136,21 +1146,20 @@ fn interaction(
             InteractiveCommand::Next => {
                 if let Some(next) = next_hint_level(*level) {
                     *level = next;
+                    show_report_at_level(
+                        report_template,
+                        *level,
+                        assignment,
+                        source_context,
+                        knowledge,
+                        tracker,
+                        session,
+                        solution_hints,
+                        test_mapper,
+                    )?;
                 } else {
                     println!("已经是最高提示等级。");
                 }
-                show_report_at_level(
-                    report_template,
-                    *level,
-                    assignment,
-                    source_context,
-                    knowledge,
-                    tracker,
-                    session,
-                    solution_hints,
-                    test_mapper,
-                    current_policy,
-                )?;
             }
             InteractiveCommand::Hint(Some(n)) => match hint_level_from_number(n) {
                 Some(next) => {
@@ -1165,7 +1174,6 @@ fn interaction(
                         session,
                         solution_hints,
                         test_mapper,
-                        current_policy,
                     )?;
                 }
                 None => println!("提示等级必须是 1 到 5。"),
@@ -1183,7 +1191,6 @@ fn interaction(
                 session,
                 solution_hints,
                 test_mapper,
-                current_policy,
             )?,
             InteractiveCommand::Recheck => return Ok(LoopAction::Recheck),
             InteractiveCommand::Usage => println!("{}", tracker.summary()),
@@ -1200,9 +1207,7 @@ fn interaction(
                             context.effort = mode;
                         }
                         store.save_auto_session(session)?;
-                        println!(
-                            "思考模式已切换为 {mode}；将在下一次诊断时生效，当前报告不会重新输出。"
-                        );
+                        println!("思考模式已切换为 {mode}，下次诊断生效。");
                     }
                     Err(error) => println!("{error}"),
                 },
@@ -1256,7 +1261,7 @@ fn interaction(
             }
             InteractiveCommand::Tests(path) => {
                 if !supports_external_tests {
-                    println!("Cargo 项目模式暂不支持 stdin/stdout JSON 测试；当前未执行任何测试。");
+                    println!("Cargo 项目暂不支持 stdin/stdout JSON 测试。");
                     continue;
                 }
                 let Some(path) = path else {
@@ -1305,7 +1310,7 @@ fn interaction(
                 let stdout = io::stdout();
                 let mut writer = stdout.lock();
                 match pada::config::wizard::run_config_wizard(&mut reader, &mut writer, &target) {
-                    Ok(Some(configured)) => return Ok(LoopAction::Reconfigure(configured)),
+                    Ok(Some(outcome)) => return Ok(LoopAction::ConfigurationChanged(outcome)),
                     Ok(None) => {}
                     Err(error) => println!("配置未保存: {error}"),
                 }
@@ -1356,7 +1361,6 @@ fn generate_case_file(
     ) {
         ModelTaskOutcome::Completed(Ok(response)) => response,
         ModelTaskOutcome::Completed(Err(error)) => {
-            eprintln!("✗ 模型生成失败");
             session.add_step(
                 StepBuilder::new(session.step_count())
                     .tool_call(ToolCall::new(
@@ -1373,7 +1377,7 @@ fn generate_case_file(
             return Err(error);
         }
         ModelTaskOutcome::Cancelled => {
-            eprintln!("■ 已取消测试用例生成，没有写入文件。");
+            eprintln!("■ 已取消测试用例生成。");
             return Ok(());
         }
     };
@@ -1426,7 +1430,7 @@ fn step_gate(
         io::stdout().flush()?;
         let mut input = String::new();
         if io::stdin().read_line(&mut input)? == 0 {
-            println!("\n输入已结束，安全取消诊断。");
+            println!("\n输入结束，诊断已取消。");
             return Ok(false);
         }
         let choice = parse_step_choice(&input);
@@ -1447,16 +1451,16 @@ fn step_gate(
             StepChoice::Continue => return Ok(true),
             StepChoice::RunRemaining => {
                 controller.run_remaining();
-                println!("本轮剩余步骤将连续执行；下次 recheck 会恢复逐步确认。");
+                println!("将连续执行本轮剩余步骤。");
                 return Ok(true);
             }
             StepChoice::Cancel => {
-                println!("已安全取消，当前源文件不会被修改。");
+                println!("诊断已取消。");
                 return Ok(false);
             }
-            StepChoice::Help => println!(
-                "  逐步模式只控制何时开始阶段，不修改诊断逻辑。可在执行前阅读说明并决定继续或取消。"
-            ),
+            StepChoice::Help => {
+                println!("  Enter/c 执行当前阶段，a 执行剩余阶段，q 取消。")
+            }
             StepChoice::Invalid => println!("  无法识别该输入，请使用 Enter、c、a、h 或 q。"),
         }
     }
@@ -1482,6 +1486,9 @@ fn load_profile(
         return Ok(None);
     };
     let config = pada::config::model::Config::load(path)?;
+    if requested.is_none() && config.profiles.is_empty() {
+        return Ok(None);
+    }
     let name = requested.unwrap_or(&config.active_profile);
     let model = config
         .profiles
@@ -1496,7 +1503,7 @@ fn output_report(
     store: &DataStore,
     streamed: &StreamedReportEntries,
 ) -> pada::error::Result<()> {
-    print_report_excluding(report, streamed);
+    print_report_excluding(report, streamed)?;
     if let Some(name) = path {
         let saved = store.save_report(name, &report.to_markdown())?;
         eprintln!("诊断报告已导出: {}", saved.display());
@@ -1514,7 +1521,13 @@ fn maybe_export(session: &Session, path: Option<&Path>, store: &DataStore, annou
     }
 }
 
-fn print_report_excluding(report: &DiagnosticReport, streamed: &StreamedReportEntries) {
+fn print_report_excluding(
+    report: &DiagnosticReport,
+    streamed: &StreamedReportEntries,
+) -> pada::error::Result<()> {
+    if streamed.paginated && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return print_report_pages(report);
+    }
     if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
         print!(
             "{}",
@@ -1525,6 +1538,132 @@ fn print_report_excluding(report: &DiagnosticReport, streamed: &StreamedReportEn
             "{}",
             report.to_text_excluding(&streamed.compile, &streamed.tests)
         );
+    }
+    Ok(())
+}
+
+fn print_report_pages(report: &DiagnosticReport) -> pada::error::Result<()> {
+    let colored = std::env::var_os("NO_COLOR").is_none();
+    let pages = report.terminal_pages(colored);
+    let mut page = 0;
+    #[cfg(unix)]
+    let _raw_mode = RawTerminalMode::enable()?;
+    render_report_page(&pages, page);
+    loop {
+        if pages.len() == 1 {
+            break;
+        }
+        match pager_destination(page, pages.len(), read_pager_key()?) {
+            None => break,
+            Some(destination) if destination != page => {
+                page = destination;
+                render_report_page(&pages, page);
+            }
+            Some(_) => {}
+        }
+    }
+    println!();
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PagerKey {
+    Next,
+    Previous,
+    Quit,
+    Ignore,
+}
+
+fn pager_destination(page: usize, total: usize, key: PagerKey) -> Option<usize> {
+    match key {
+        PagerKey::Next => Some((page + 1).min(total.saturating_sub(1))),
+        PagerKey::Previous => Some(page.saturating_sub(1)),
+        PagerKey::Quit => None,
+        PagerKey::Ignore => Some(page),
+    }
+}
+
+fn render_report_page(pages: &[String], page: usize) {
+    print!("\x1b[2J\x1b[H");
+    println!(
+        "━━ 诊断结果 · {}/{} ━━━━━━━━━━━━━━━━━━━━━━━",
+        page + 1,
+        pages.len()
+    );
+    print!("{}", pages[page]);
+    println!(
+        "\n────────────── {}/{} ──────────────",
+        page + 1,
+        pages.len()
+    );
+    if page + 1 == pages.len() {
+        println!("[p] 上一页  [q] 结束浏览  · 已到最后一页");
+    } else if page == 0 {
+        println!("[Enter/n] 下一页  [q] 结束浏览");
+    } else {
+        println!("[Enter/n] 下一页  [p] 上一页  [q] 结束浏览");
+    }
+    let _ = io::stdout().flush();
+}
+
+#[cfg(unix)]
+fn read_pager_key() -> io::Result<PagerKey> {
+    let mut byte = [0_u8; 1];
+    io::stdin().read_exact(&mut byte)?;
+    Ok(match byte[0].to_ascii_lowercase() {
+        b'\n' | b'\r' | b'n' => PagerKey::Next,
+        b'p' => PagerKey::Previous,
+        b'q' => PagerKey::Quit,
+        _ => PagerKey::Ignore,
+    })
+}
+
+#[cfg(not(unix))]
+fn read_pager_key() -> io::Result<PagerKey> {
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input)? == 0 {
+        return Ok(PagerKey::Quit);
+    }
+    Ok(match input.trim().to_ascii_lowercase().as_str() {
+        "" | "n" | "next" => PagerKey::Next,
+        "p" | "prev" | "previous" => PagerKey::Previous,
+        "q" | "quit" | "exit" => PagerKey::Quit,
+        _ => PagerKey::Ignore,
+    })
+}
+
+#[cfg(unix)]
+struct RawTerminalMode {
+    original: libc::termios,
+}
+
+#[cfg(unix)]
+impl RawTerminalMode {
+    fn enable() -> io::Result<Self> {
+        let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: 调用处已确认标准输入是终端，指针指向一个 termios 的可写空间。
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: tcgetattr 成功后已经初始化该值。
+        let original = unsafe { original.assume_init() };
+        let mut raw = original;
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        // SAFETY: raw 是基于当前终端属性修改得到的有效 termios。
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { original })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RawTerminalMode {
+    fn drop(&mut self) {
+        // SAFETY: original 是从同一标准输入描述符读取的终端属性。
+        let _ = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.original) };
     }
 }
 
@@ -1562,62 +1701,42 @@ fn print_diagnostic_statistics(timings: &DiagnosticTimings, steps: &[SessionStep
     let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let title = style("本轮诊断统计", "1;36", colored);
     println!("\n┌─ {title} ─────────────────────────────");
-    println!("│ {:<16} {:>10}", "读取输入", format_ms(timings.input_ms));
-    println!("│ {:<16} {:>10}", "编译检查", format_ms(timings.compile_ms));
     println!(
-        "│ {:<16} {:>10}",
-        "分析与测试",
-        format_ms(timings.analysis_ms)
+        "│ 耗时  读取输入 {} / 编译检查 {}",
+        format_ms(timings.input_ms),
+        format_ms(timings.compile_ms)
     );
     println!(
-        "│ {:<16} {:>10}",
-        "二次验证",
-        format_ms(timings.verification_ms)
+        "│       分析与测试 {} / 二次验证 {} / 报告渲染 {}",
+        format_ms(timings.analysis_ms),
+        format_ms(timings.verification_ms),
+        format_ms(timings.report_ms)
     );
-    println!("│ {:<16} {:>10}", "报告渲染", format_ms(timings.report_ms));
     for (index, exchange) in exchanges.iter().enumerate() {
         let timings = &exchange.response.timings;
-        println!("│");
         println!(
-            "│ {} #{}  {}",
+            "│ {} #{} {} · Prompt 构建 {} / API TTFT {} / LLM 总耗时 {}",
             style("模型调用", "1;35", colored),
             index + 1,
             if exchange.response.model.is_empty() {
                 "未知模型"
             } else {
                 &exchange.response.model
-            }
-        );
-        println!(
-            "│   {:<14} {:>10}",
-            "Prompt 构建",
-            format_ms(u128::from(timings.prompt_build_ms))
-        );
-        println!(
-            "│   {:<14} {:>10}",
-            "API TTFT",
+            },
+            format_ms(u128::from(timings.prompt_build_ms)),
             timings
                 .api_ttft_ms
                 .map(|ms| format_ms(u128::from(ms)))
-                .unwrap_or_else(|| "未返回".into())
-        );
-        println!(
-            "│   {:<14} {:>10}",
-            "LLM 总耗时",
+                .unwrap_or_else(|| "未返回".into()),
             format_ms(u128::from(timings.total_ms))
         );
         println!(
-            "│   {:<14} {:>10}",
-            "Input Token", exchange.response.input_tokens
-        );
-        println!(
-            "│   {:<14} {:>10}",
-            "Output Token", exchange.response.output_tokens
+            "│   Input Token {} / Output Token {}",
+            exchange.response.input_tokens, exchange.response.output_tokens
         );
         print_response_details(&exchange.response);
     }
     print_failed_model_statistics(steps);
-    println!("│");
     println!(
         "│ {}  输入 {} / 输出 {} / 合计 {} / 成本 {:.6}",
         style("Token 合计", "1;33", colored),
@@ -1702,12 +1821,9 @@ fn print_response_details(response: &pada::agent::llm::LlmResponse) {
             .unwrap_or_else(|| "未记录".into())
     };
     println!(
-        "│   首个响应事件 {} / 首个推理块 {}",
+        "│   首个响应事件 {} / 首个推理块 {} / 推理 Token {} / 结束原因 {}{}",
         time(response.timings.api_first_event_ms),
-        time(response.timings.api_first_reasoning_ms)
-    );
-    println!(
-        "│   推理 Token {}（属于 Output，不重复计费）/ 结束原因 {}",
+        time(response.timings.api_first_reasoning_ms),
         response
             .details
             .reasoning_tokens
@@ -1717,11 +1833,13 @@ fn print_response_details(response: &pada::agent::llm::LlmResponse) {
             .details
             .finish_reason
             .as_deref()
-            .unwrap_or("未提供")
+            .unwrap_or("未提供"),
+        if response.timings.json_fallback {
+            " / JSON 响应"
+        } else {
+            ""
+        }
     );
-    if response.timings.json_fallback {
-        println!("│   服务返回完整 JSON，首段时间包含完整生成等待。");
-    }
 }
 
 fn print_failed_model_statistics(steps: &[SessionStep]) {
@@ -1775,10 +1893,8 @@ fn show_report_at_level(
     session: &mut Session,
     solution_hints: &mut SolutionHintService,
     test_mapper: &TestKnowledgeMapper,
-    policy: EffortPolicy,
 ) -> pada::error::Result<()> {
     let llm_step_start = session.step_count();
-    let mut model_call_budget = ModelCallBudget::new(policy);
     if matches!(
         level,
         HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
@@ -1792,14 +1908,7 @@ fn show_report_at_level(
             .iter()
             .map(|entry| entry.result.clone())
             .collect::<Vec<_>>();
-        match test_mapper.map_failures_with_budget(
-            assignment,
-            source_context,
-            &failures,
-            tracker,
-            session,
-            &mut model_call_budget,
-        ) {
+        match test_mapper.map_failures(assignment, source_context, &failures, tracker, session) {
             Ok(mapped) => {
                 let timestamp = pada::memory::now_timestamp();
                 let evidence_key = stable_evidence_key(&format!(
@@ -1836,7 +1945,7 @@ fn show_report_at_level(
         entry.hint = generate_test_result_hint(&entry.result, &entry.classified, level);
     }
     print_report_heading(level);
-    let streamed = solution_hints.enrich_with_budget(
+    let streamed = solution_hints.enrich(
         &mut report,
         assignment,
         source_context,
@@ -1844,9 +1953,8 @@ fn show_report_at_level(
         tracker,
         session,
         true,
-        &mut model_call_budget,
     );
-    print_report_excluding(&report, &streamed);
+    print_report_excluding(&report, &streamed)?;
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     print_model_statistics(&session.steps[llm_step_start..]);
     Ok(())
@@ -2068,10 +2176,28 @@ fn stable_evidence_key(value: &str) -> String {
 mod tests {
     use super::*;
     use pada::agent::llm::{ChatMessage, ChatModel, LlmResponse};
-    use pada::config::model::ModelConfig;
+    use pada::config::model::{Config, ModelConfig};
     use pada::models::KnowledgePoint;
 
     struct MappingModel;
+
+    #[test]
+    fn pager_stays_on_boundaries_until_user_quits() {
+        assert_eq!(pager_destination(0, 6, PagerKey::Previous), Some(0));
+        assert_eq!(pager_destination(0, 6, PagerKey::Next), Some(1));
+        assert_eq!(pager_destination(5, 6, PagerKey::Next), Some(5));
+        assert_eq!(pager_destination(5, 6, PagerKey::Quit), None);
+    }
+
+    #[test]
+    fn empty_profile_file_loads_as_unconfigured_after_last_profile_is_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        Config::new().save(&path).unwrap();
+
+        assert!(load_profile(Some(&path), None).unwrap().is_none());
+        assert!(load_profile(Some(&path), Some("missing")).is_err());
+    }
 
     impl ChatModel for MappingModel {
         fn chat(&self, _messages: &[ChatMessage]) -> pada::error::Result<LlmResponse> {
@@ -2128,7 +2254,6 @@ mod tests {
             &mut session,
             &mut hints,
             &mapper,
-            EffortPolicy::for_mode(EffortMode::Medium),
         )
         .unwrap();
 

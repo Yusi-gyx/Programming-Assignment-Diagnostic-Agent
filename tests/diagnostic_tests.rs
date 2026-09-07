@@ -207,6 +207,61 @@ fn test_parse_diagnostics_notes_collected() {
     );
 }
 
+#[test]
+fn parses_rustc_json_spans_children_and_suggestions() {
+    let output = r#"{"$message_type":"diagnostic","message":"mismatched types","code":{"code":"E0308","explanation":null},"level":"error","spans":[{"file_name":"src/main.rs","byte_start":10,"byte_end":17,"line_start":3,"line_end":3,"column_start":5,"column_end":12,"is_primary":true,"text":[{"text":"    \"wrong\"","highlight_start":5,"highlight_end":12}],"label":"expected i32, found &str","suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[{"message":"expected type `i32`","code":null,"level":"note","spans":[],"children":[],"rendered":null}],"rendered":null}"#;
+    let diagnostics = parse_diagnostics(output);
+
+    assert_eq!(diagnostics.len(), 1);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.code.as_deref(), Some("E0308"));
+    assert_eq!(diagnostic.location.as_ref().unwrap().line, 3);
+    assert_eq!(diagnostic.spans.len(), 1);
+    assert!(diagnostic.spans[0].is_primary);
+    assert_eq!(
+        diagnostic.spans[0].label.as_deref(),
+        Some("expected i32, found &str")
+    );
+    assert_eq!(diagnostic.spans[0].text[0].highlight_start, 5);
+    assert_eq!(diagnostic.children[0].level, "note");
+    assert!(diagnostic.notes[0].contains("expected type `i32`"));
+}
+
+#[test]
+fn parses_cargo_compiler_message_wrapper() {
+    let output = r#"{"reason":"compiler-message","package_id":"path+file:///tmp/demo#0.1.0","target":{},"message":{"$message_type":"diagnostic","message":"cannot find value `missing`","code":{"code":"E0425","explanation":null},"level":"error","spans":[{"file_name":"src/main.rs","byte_start":0,"byte_end":7,"line_start":1,"line_end":1,"column_start":1,"column_end":8,"is_primary":true,"text":[],"label":"not found in this scope","suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}}"#;
+    let diagnostics = parse_diagnostics(output);
+
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code.as_deref(), Some("E0425"));
+    assert_eq!(diagnostics[0].spans[0].file, "src/main.rs");
+}
+
+#[test]
+fn rustc_json_summary_is_not_returned_as_a_separate_error() {
+    let output = concat!(
+        r#"{"$message_type":"diagnostic","message":"mismatched types","code":{"code":"E0308","explanation":null},"level":"error","spans":[{"file_name":"student.rs","line_start":13,"line_end":13,"column_start":10,"column_end":15,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null}],"children":[]}"#,
+        "\n",
+        r#"{"$message_type":"diagnostic","message":"aborting due to 1 previous error","code":null,"level":"error","spans":[],"children":[]}"#,
+    );
+    let diagnostics = parse_diagnostics(output);
+
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code.as_deref(), Some("E0308"));
+    assert!(diagnostics[0].location.is_some());
+}
+
+#[test]
+fn old_serialized_diagnostic_defaults_new_evidence_fields_to_empty() {
+    let diagnostic: pada::analysis::error_parser::RustcDiagnostic = serde_json::from_str(
+        r#"{"severity":"Error","code":"E0308","message":"mismatched types","location":null,"notes":[]}"#,
+    )
+    .unwrap();
+
+    assert!(diagnostic.spans.is_empty());
+    assert!(diagnostic.children.is_empty());
+}
+
 /// 仅一条 error 无 warning 的输出
 const SAMPLE_E0499: &str = "\
 error[E0499]: cannot borrow `s` as mutable more than once at a time
@@ -259,6 +314,9 @@ fn test_parse_real_e0382_output() {
         .expect("应解析出 E0382 错误");
     assert_eq!(e0382.severity, Severity::Error);
     assert!(e0382.location.is_some(), "E0382 应有位置信息");
+    assert!(!e0382.spans.is_empty(), "JSON 诊断应保留精确 span");
+    assert!(e0382.spans.iter().any(|span| span.is_primary));
+    assert!(!e0382.children.is_empty(), "JSON 诊断应保留 note/help");
     // 位置文件路径应包含 fixture 文件名
     let loc = e0382.location.as_ref().unwrap();
     assert!(

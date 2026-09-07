@@ -32,6 +32,8 @@ fn make_diag(code: Option<&str>, loc: Option<SourceLocation>) -> RustcDiagnostic
         message: "test error".into(),
         location: loc,
         notes: vec![],
+        spans: vec![],
+        children: vec![],
     }
 }
 
@@ -234,8 +236,8 @@ fn test_compile_hint_solution() {
 
     assert_eq!(hint.level, HintLevel::Solution);
     assert!(
-        hint.content.contains("config"),
-        "未配置模型时应说明配置方式"
+        hint.content.contains("待生成"),
+        "基础提示层不应猜测模型配置状态"
     );
 }
 
@@ -288,8 +290,8 @@ fn test_test_hint_solution() {
     let hint = generate_test_hint("case_1", "9", "6", HintLevel::Solution);
     assert_eq!(hint.level, HintLevel::Solution);
     assert!(
-        hint.content.contains("config"),
-        "未配置模型时应说明配置方式"
+        hint.content.contains("待生成"),
+        "基础提示层不应猜测模型配置状态"
     );
 }
 

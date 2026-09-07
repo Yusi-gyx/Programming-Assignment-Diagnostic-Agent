@@ -344,6 +344,21 @@ impl Config {
         self.profiles.insert(name.into(), config);
     }
 
+    /// 删除指定 profile。
+    ///
+    /// 删除当前 profile 时，按名称排序选择剩余的第一个 profile；删除
+    /// 最后一个 profile 后，`active_profile` 置空，表示模型未配置。
+    pub fn remove_profile(&mut self, name: &str) -> Result<ModelConfig> {
+        let removed = self
+            .profiles
+            .remove(name)
+            .ok_or_else(|| PadaError::Config(format!("profile '{name}' 不存在")))?;
+        if self.active_profile == name {
+            self.active_profile = self.profile_names().into_iter().next().unwrap_or_default();
+        }
+        Ok(removed)
+    }
+
     /// 列出所有 profile 名称。
     pub fn profile_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.profiles.keys().cloned().collect();

@@ -10,6 +10,7 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+use unicode_width::UnicodeWidthStr;
 
 pub const DEFAULT_DECAY_SECS: f64 = 30.0 * 86_400.0;
 
@@ -142,15 +143,22 @@ impl KnowledgeProfile {
         }
         let mut rows: Vec<_> = self.mastery.values().collect();
         rows.sort_by_key(|m| format!("{:?}", m.point));
+        let label_width = rows
+            .iter()
+            .map(|mastery| UnicodeWidthStr::width(knowledge_point_text(mastery.point)))
+            .max()
+            .unwrap_or(0);
         let mut out = String::from(
             "学习画像会根据诊断结果和 understood/notyet 反馈记录练习，并用遗忘曲线展示当前掌握度。\n知识点掌握度：\n",
         );
         for m in rows {
             let score = m.effective_score_at(timestamp, DEFAULT_DECAY_SECS);
             let n = ((score * 20.).round() as usize).min(20);
+            let label = knowledge_point_text(m.point);
+            let padding = label_width.saturating_sub(UnicodeWidthStr::width(label));
             out.push_str(&format!(
-                "  {:<18}: [{}{}] {:>3}% (上次练习: {})\n",
-                knowledge_point_text(m.point),
+                "  {label}{}: [{}{}] {:>3}% (上次练习: {})\n",
+                " ".repeat(padding),
                 "#".repeat(n),
                 "-".repeat(20 - n),
                 (score * 100.).round() as u8,

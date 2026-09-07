@@ -22,6 +22,8 @@ fn make_diag(code: Option<&str>, loc: Option<SourceLocation>) -> RustcDiagnostic
         message: "borrow of moved value: `s`".into(),
         location: loc,
         notes: vec![],
+        spans: vec![],
+        children: vec![],
     }
 }
 
@@ -77,7 +79,7 @@ fn test_empty_report_markdown() {
 #[test]
 fn test_empty_report_does_not_claim_unexecuted_tests_passed() {
     let report = DiagnosticReport::new();
-    assert!(report.to_text_excluding(&[], &[]).contains("没有执行测试"));
+    assert_eq!(report.to_text_excluding(&[], &[]), "✓ 编译通过。\n");
 
     let mut tested = DiagnosticReport::new();
     tested.set_test_run(3, 3);
@@ -487,4 +489,31 @@ fn streamed_test_hint_starts_on_the_line_after_its_label() {
 
     assert!(report.test_stream_prefix(0, false).ends_with("提示：\n"));
     assert!(report.test_stream_prefix(0, true).ends_with("\x1b[0m\n"));
+}
+
+#[test]
+fn terminal_pages_keep_one_complete_diagnostic_per_page() {
+    let mut report = DiagnosticReport::new();
+    for line in [7, 18] {
+        let diag = make_diag(
+            Some("E0382"),
+            Some(SourceLocation {
+                file: "main.rs".into(),
+                line,
+                column: 5,
+            }),
+        );
+        let classified = make_classified(vec![KnowledgePoint::Ownership]);
+        report.add_compile(CompileReportEntry {
+            hint: generate_compile_hint(&diag, &classified, HintLevel::Direction),
+            diag,
+            classified,
+        });
+    }
+
+    let pages = report.terminal_pages(false);
+    assert_eq!(pages.len(), 2);
+    assert!(pages[0].contains("main.rs:7:5"));
+    assert!(!pages[0].contains("main.rs:18:5"));
+    assert!(pages[1].contains("main.rs:18:5"));
 }

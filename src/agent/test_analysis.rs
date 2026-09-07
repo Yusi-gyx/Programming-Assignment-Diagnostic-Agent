@@ -3,7 +3,7 @@
 use crate::agent::llm::{ChatMessage, ChatModel, LlmClient, LlmResponse, ModelTaskKind};
 use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
 use crate::analysis::classifier::classify_test_result;
-use crate::config::effort::{EffortMode, EffortPolicy, ModelCallBudget};
+use crate::config::effort::{EffortMode, EffortPolicy};
 use crate::config::model::ModelConfig;
 use crate::error::{PadaError, Result};
 use crate::history::{AgentDecision, LlmExchange, Session, StepBuilder};
@@ -54,27 +54,6 @@ impl TestKnowledgeMapper {
         tracker: &mut UsageTracker,
         session: &mut Session,
     ) -> Result<Vec<Diagnostic>> {
-        let mut budget = ModelCallBudget::new(self.policy);
-        self.map_failures_with_budget(
-            assignment,
-            source_context,
-            failures,
-            tracker,
-            session,
-            &mut budget,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn map_failures_with_budget(
-        &self,
-        assignment: &Assignment,
-        source_context: &str,
-        failures: &[TestResult],
-        tracker: &mut UsageTracker,
-        session: &mut Session,
-        call_budget: &mut ModelCallBudget,
-    ) -> Result<Vec<Diagnostic>> {
         let fallback = || {
             failures
                 .iter()
@@ -97,7 +76,7 @@ impl TestKnowledgeMapper {
                 StepBuilder::new(session.step_count())
                     .decision(AgentDecision::new(
                         "test_mapping_cache",
-                        "题目、源码和失败结果未变化，复用已校验知识点映射，不消耗模型调用预算",
+                        "题目、源码和失败结果未变化，复用已校验知识点映射，无需再次调用模型或消耗 Token",
                     ))
                     .build(),
             );
@@ -106,10 +85,6 @@ impl TestKnowledgeMapper {
         if !tracker.check_budget() {
             return Ok(fallback());
         }
-        if !call_budget.try_take() {
-            return Ok(fallback());
-        }
-
         eprintln!("正在调用模型映射测试知识点（输入 q / cancel 并回车可停止）");
         let response = match run_recorded_model_task(
             Arc::clone(model),

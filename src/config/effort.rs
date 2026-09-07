@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// 调用用途只影响模型推理强度和输出上限，不改变测试、源码范围或调用预算。
+/// 调用用途只影响模型推理强度和输出上限，不改变测试或源码范围。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ModelTaskKind {
     #[default]
@@ -128,7 +128,6 @@ pub struct SourceScope {
 pub struct EffortPolicy {
     pub mode: EffortMode,
     pub reasoning_effort: &'static str,
-    pub max_model_calls: usize,
     pub source: SourceScope,
     pub run_tests: bool,
     pub verification_passes: u8,
@@ -138,14 +137,13 @@ impl EffortPolicy {
     pub fn for_mode(mode: EffortMode) -> Self {
         match mode {
             EffortMode::Auto => EffortMode::Medium.initial_policy(),
-            EffortMode::Low => Self::new(mode, "low", 1, 2, 21, 16 * 1024, false, 0),
-            EffortMode::Medium => Self::new(mode, "medium", 4, 12, 41, 64 * 1024, true, 0),
-            EffortMode::High => Self::new(mode, "high", 8, 32, 81, 192 * 1024, true, 1),
-            EffortMode::Xhigh => Self::new(mode, "xhigh", 16, 96, 161, 512 * 1024, true, 1),
+            EffortMode::Low => Self::new(mode, "low", 2, 21, 16 * 1024, false, 0),
+            EffortMode::Medium => Self::new(mode, "medium", 12, 41, 64 * 1024, true, 0),
+            EffortMode::High => Self::new(mode, "high", 32, 81, 192 * 1024, true, 1),
+            EffortMode::Xhigh => Self::new(mode, "xhigh", 96, 161, 512 * 1024, true, 1),
             EffortMode::Max => Self::new(
                 mode,
                 "xhigh",
-                32,
                 usize::MAX,
                 usize::MAX,
                 2 * 1024 * 1024,
@@ -155,11 +153,9 @@ impl EffortPolicy {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     const fn new(
         mode: EffortMode,
         reasoning_effort: &'static str,
-        max_model_calls: usize,
         max_files: usize,
         context_lines: usize,
         max_bytes: usize,
@@ -169,7 +165,6 @@ impl EffortPolicy {
         Self {
             mode,
             reasoning_effort,
-            max_model_calls,
             source: SourceScope {
                 max_files,
                 context_lines,
@@ -182,10 +177,9 @@ impl EffortPolicy {
 
     pub fn summary(self) -> String {
         format!(
-            "{}：推理基准={}（按接口/任务适配），模型调用≤{}，源码≤{} 文件/{}，测试={}，二次验证={} 次",
+            "{}：推理基准={}（按接口/任务适配），模型调用=按需（仅受 Token/成本预算），源码≤{} 文件/{}，测试={}，二次验证={} 次",
             self.mode,
             self.reasoning_effort,
-            self.max_model_calls,
             if self.source.max_files == usize::MAX {
                 "全部".into()
             } else {
@@ -209,35 +203,4 @@ pub struct EffortSignals {
     pub failed_tests: usize,
     pub has_runtime_error: bool,
     pub source_bytes: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct ModelCallBudget {
-    limit: usize,
-    used: usize,
-}
-
-impl ModelCallBudget {
-    pub fn new(policy: EffortPolicy) -> Self {
-        Self {
-            limit: policy.max_model_calls,
-            used: 0,
-        }
-    }
-
-    pub fn try_take(&mut self) -> bool {
-        if self.used >= self.limit {
-            return false;
-        }
-        self.used += 1;
-        true
-    }
-
-    pub fn used(&self) -> usize {
-        self.used
-    }
-
-    pub fn remaining(&self) -> usize {
-        self.limit.saturating_sub(self.used)
-    }
 }

@@ -3,7 +3,7 @@ use pada::agent::llm::{ChatMessage, ChatModel, LlmResponse};
 use pada::agent::solution::SolutionHintService;
 use pada::analysis::error_parser::{RustcDiagnostic, Severity, SourceLocation};
 use pada::analysis::hint::generate_compile_hint;
-use pada::config::effort::{EffortMode, EffortPolicy, EffortSignals, ModelCallBudget};
+use pada::config::effort::{EffortMode, EffortPolicy, EffortSignals};
 use pada::config::model::ModelConfig;
 use pada::history::Session;
 use pada::memory::KnowledgeProfile;
@@ -25,7 +25,6 @@ fn modes_have_monotonic_depth_and_medium_is_default() {
     ]
     .map(EffortPolicy::for_mode);
     for pair in policies.windows(2) {
-        assert!(pair[0].max_model_calls < pair[1].max_model_calls);
         assert!(pair[0].source.max_bytes < pair[1].source.max_bytes);
         assert!(pair[0].source.context_lines < pair[1].source.context_lines);
         assert!(pair[0].verification_passes <= pair[1].verification_passes);
@@ -79,12 +78,12 @@ fn source_scope_limits_files_and_keeps_diagnosed_file() {
 }
 
 #[test]
-fn shared_model_budget_enforces_limit() {
-    let mut budget = ModelCallBudget::new(EffortPolicy::for_mode(EffortMode::Low));
-    assert!(budget.try_take());
-    assert!(!budget.try_take());
-    assert_eq!(budget.used(), 1);
-    assert_eq!(budget.remaining(), 0);
+fn effort_summary_keeps_reasoning_separate_from_call_count() {
+    for mode in EffortMode::ALL {
+        let summary = mode.initial_policy().summary();
+        assert!(summary.contains("模型调用=按需"));
+        assert!(!summary.contains("模型调用≤"));
+    }
 }
 
 struct CountingModel {
@@ -106,7 +105,7 @@ impl ChatModel for CountingModel {
 }
 
 #[test]
-fn low_service_calls_model_at_most_once_for_multiple_issues() {
+fn low_effort_still_calls_model_for_every_distinct_issue() {
     let policy = EffortPolicy::for_mode(EffortMode::Low);
     let calls = Arc::new(AtomicUsize::new(0));
     let mut service = SolutionHintService::with_model_and_effort(
@@ -127,6 +126,8 @@ fn low_service_calls_model_at_most_once_for_multiple_issues() {
             message: "error".into(),
             location: None,
             notes: vec![],
+            spans: vec![],
+            children: vec![],
         };
         let classified = Diagnostic {
             category: ErrorCategory::CompileError,
@@ -152,11 +153,11 @@ fn low_service_calls_model_at_most_once_for_multiple_issues() {
         &mut Session::new("test"),
         false,
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(
-        report.compile_entries[1]
-            .hint
-            .content
-            .contains("最多允许 1 次")
+        report
+            .compile_entries
+            .iter()
+            .all(|entry| entry.hint.content == "诊断")
     );
 }

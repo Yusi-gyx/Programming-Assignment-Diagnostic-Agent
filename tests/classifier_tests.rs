@@ -30,6 +30,8 @@ fn make_diag(code: Option<&str>, severity: Severity) -> RustcDiagnostic {
         message: "test message".into(),
         location: None,
         notes: vec![],
+        spans: vec![],
+        children: vec![],
     }
 }
 
@@ -206,6 +208,8 @@ fn method_diagnostics_can_add_container_specific_knowledge() {
         message: "no method named `map` found for struct `Vec<i32>`; Vec is not an iterator".into(),
         location: None,
         notes: vec![],
+        spans: vec![],
+        children: vec![],
     };
     let result = classify_compile_diagnostic(&diag);
     assert_eq!(

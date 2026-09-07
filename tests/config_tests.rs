@@ -165,6 +165,22 @@ fn test_set_profile() {
 }
 
 #[test]
+fn removing_profiles_updates_or_clears_the_active_profile() {
+    let mut config = Config::new();
+    config.set_profile("z-last", ModelConfig::local("z", 1));
+    config.set_profile("a-first", ModelConfig::local("a", 1));
+    config.active_profile = "z-last".into();
+
+    config.remove_profile("z-last").unwrap();
+    assert_eq!(config.active_profile, "a-first");
+    assert!(config.remove_profile("missing").is_err());
+
+    config.remove_profile("a-first").unwrap();
+    assert!(config.profiles.is_empty());
+    assert!(config.active_profile.is_empty());
+}
+
+#[test]
 fn test_profile_names_sorted() {
     let mut config = Config::new();
     config.set_profile("zebra", ModelConfig::local("z", 1));

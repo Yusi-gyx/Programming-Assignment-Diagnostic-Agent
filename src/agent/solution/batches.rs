@@ -15,7 +15,6 @@ impl SolutionHintService {
         tracker: &mut UsageTracker,
         session: &mut Session,
         interactive: bool,
-        budget: &mut ModelCallBudget,
     ) -> (Vec<usize>, bool) {
         let mut handled = Vec::new();
         let (Some(config), Some(model)) = (&self.config, &self.model) else {
@@ -33,7 +32,6 @@ impl SolutionHintService {
             if indices.len() < 2 {
                 continue;
             }
-            handled.extend(&indices);
             let mut pending = Vec::new();
             for index in indices {
                 let entry = &mut report.test_entries[index];
@@ -55,13 +53,15 @@ impl SolutionHintService {
                 if let Some(content) = self.cache.get(&key) {
                     entry.hint = Hint::new(level, content.clone());
                     record_cache_hit(session, level);
+                    handled.push(index);
                 } else {
                     pending.push((index, key));
                 }
             }
             for chunk in pending.chunks(8) {
-                if !tracker.check_budget() || !budget.try_take() {
-                    break;
+                if !tracker.check_budget() {
+                    mark_batch_fallback(report, chunk, &mut handled, level, budget_hint);
+                    continue;
                 }
                 let items = chunk
                     .iter()
@@ -69,7 +69,7 @@ impl SolutionHintService {
                     .collect::<Vec<_>>();
                 let messages = batch_messages(assignment, &source, profile, level, &items);
                 eprintln!(
-                    "正在批量生成 Level {} 提示：本批 {} 个失败用例。",
+                    "正在生成 Level {} 提示（{} 个失败用例）",
                     hint_level_number(level),
                     chunk.len()
                 );
@@ -103,19 +103,48 @@ impl SolutionHintService {
                                 for ((index, key), content) in chunk.iter().zip(hints) {
                                     self.cache.insert(key.clone(), content.clone());
                                     report.test_entries[*index].hint = Hint::new(level, content);
+                                    handled.push(*index);
                                 }
                             }
-                            Err(error) => eprintln!("批量提示无效，保留基础诊断：{error}"),
+                            Err(error) => {
+                                eprintln!("批量提示无效：{error}");
+                                mark_batch_fallback(report, chunk, &mut handled, level, || {
+                                    failed_hint(&error)
+                                });
+                            }
                         }
                     }
                     ModelTaskOutcome::Completed(Err(error)) => {
-                        eprintln!("批量提示失败，保留基础诊断：{error}")
+                        eprintln!("批量提示失败：{error}");
+                        mark_batch_fallback(report, chunk, &mut handled, level, || {
+                            failed_hint(&error)
+                        });
                     }
-                    ModelTaskOutcome::Cancelled => return (handled, true),
+                    ModelTaskOutcome::Cancelled => {
+                        mark_batch_fallback(report, chunk, &mut handled, level, cancelled_hint);
+                        return (handled, true);
+                    }
                 }
             }
         }
         (handled, false)
+    }
+}
+
+fn mark_batch_fallback<F>(
+    report: &mut DiagnosticReport,
+    chunk: &[(usize, String)],
+    handled: &mut Vec<usize>,
+    level: HintLevel,
+    mut solution_hint: F,
+) where
+    F: FnMut() -> Hint,
+{
+    for (index, _) in chunk {
+        if level == HintLevel::Solution {
+            report.test_entries[*index].hint = solution_hint();
+        }
+        handled.push(*index);
     }
 }
 
