@@ -221,9 +221,9 @@ profile 的 `context_length` 参与每次真实请求。客户端至少为输入
 
 ### R3 模型配置
 
-配置统一位于数据目录 `config.toml`，支持多个命名 profile 和活动 profile。CLI `--profile` 可覆盖活动项；导师命令 `config` 负责创建、更新、选择、删除并立即应用配置。删除当前 profile 时按名称顺序启用剩余的第一个 profile；删除最后一个 profile 后保留空配置文件并停用模型能力。删除操作必须二次确认，完成后只刷新后续命令使用的模型服务并返回导师提示符，不重新诊断或输出当前报告；新建、更新和切换 profile 仍立即重新诊断。思考模式属于会话级运行策略，通过 `--effort` 或导师命令 `effort` 设置并保存在恢复上下文中，不复制到各个模型 profile。导师模式切换 `effort` 只更新下一轮配置，不重新输出或重新诊断当前报告；新策略在随后执行 `recheck`、加载测试等下一次诊断时解析并生效。
+配置统一位于数据目录 `config.toml`，支持多个命名 profile 和活动 profile。CLI `--profile` 可覆盖活动项；导师命令 `config` 负责创建、编辑当前项、更新、选择、删除并立即应用配置。编辑当前项时以原配置为默认值，并允许修改各类任务的 `output_limits`；API Key 输入留空表示保留原值，避免在终端回显已有密钥。删除当前 profile 时按名称顺序启用剩余的第一个 profile；删除最后一个 profile 后保留空配置文件并停用模型能力。删除操作必须二次确认，完成后只刷新后续命令使用的模型服务并返回导师提示符，不重新诊断或输出当前报告；新建、更新、编辑和切换 profile 仍立即重新诊断。思考模式属于会话级运行策略，通过 `--effort` 或导师命令 `effort` 设置并保存在恢复上下文中，不复制到各个模型 profile。导师模式切换 `effort` 只更新下一轮配置，不重新输出或重新诊断当前报告；新策略在随后执行 `recheck`、加载测试等下一次诊断时解析并生效。
 
-每个 profile 包含 endpoint、API key、模型名、上下文长度、reasoning 开关以及每百万输入/输出 Token 价格。reasoning 默认 false，旧配置省略该字段也按 false 加载；已有显式 true 不被覆盖。可选 reasoning_protocol 默认 auto，旧配置无需迁移。向导选择 reasoning 前提醒开启会增加等待时间和 Token 费用，配置摘要、切换 profile 和启动时说明实际控制方式及已知限制。DeepSeek/Ollama 预设保存对应协议，自定义预设可选择协议。endpoint 可为服务根地址、`/v1` 根地址或完整 Chat Completions 地址。
+每个 profile 包含 endpoint、API key、模型名、上下文长度、reasoning 开关、各任务输出 Token 上限以及每百万输入/输出 Token 价格。reasoning 默认 false，旧配置省略该字段也按 false 加载；已有显式 true 不被覆盖。可选 reasoning_protocol 默认 auto，旧配置无需迁移。向导选择 reasoning 前提醒开启会增加等待时间和 Token 费用，配置摘要、切换 profile 和启动时说明实际控制方式及已知限制。DeepSeek/Ollama 预设保存对应协议，自定义预设可选择协议。endpoint 可为服务根地址、`/v1` 根地址或完整 Chat Completions 地址。
 
 ### R4 进度与取消
 

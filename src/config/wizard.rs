@@ -1,6 +1,8 @@
 //! 导师模式中的交互式模型配置向导。
 
-use crate::config::model::{Config, ModelConfig, ReasoningProtocol, normalize_chat_endpoint};
+use crate::config::model::{
+    Config, ModelConfig, OutputLimits, ReasoningProtocol, normalize_chat_endpoint,
+};
 use crate::error::{PadaError, Result};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -67,11 +69,23 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
     writer: &mut W,
     path: &Path,
 ) -> Result<Option<WizardOutcome>> {
+    run_config_wizard_for_profile(reader, writer, path, None)
+}
+
+pub fn run_config_wizard_for_profile<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    path: &Path,
+    current_profile: Option<&str>,
+) -> Result<Option<WizardOutcome>> {
     let mut config = if path.exists() {
         Config::load(path)?
     } else {
         Config::new()
     };
+    if let Some(name) = current_profile {
+        config.switch(name)?;
+    }
     writeln!(writer, "\n┌──────────────────────────────┐")?;
     writeln!(writer, "│       PADA 模型配置向导      │")?;
     writeln!(writer, "└──────────────────────────────┘")?;
@@ -86,7 +100,18 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
         };
         writeln!(writer, "  {}) 切换到 {}{}", index + 2, name, active)?;
     }
-    let delete_action = profiles.len() + 2;
+    let edit_action = if config.active().is_ok() {
+        let action = profiles.len() + 2;
+        writeln!(
+            writer,
+            "  {action}) 编辑当前 profile（{}）",
+            config.active_profile
+        )?;
+        Some(action)
+    } else {
+        None
+    };
+    let delete_action = profiles.len() + 2 + usize::from(edit_action.is_some());
     if !profiles.is_empty() {
         writeln!(writer, "  {delete_action}) 删除 profile")?;
     }
@@ -99,6 +124,9 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
         }
         if action == "1" {
             break;
+        }
+        if edit_action.is_some_and(|edit_action| action == edit_action.to_string()) {
+            return edit_active_profile(reader, writer, path, config);
         }
         if let Ok(index) = action.parse::<usize>()
             && index >= 2
@@ -178,7 +206,7 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
     let reasoning_protocol = match preset_number {
         1 => ReasoningProtocol::Deepseek,
         2 => ReasoningProtocol::Ollama,
-        _ => prompt_reasoning_protocol(writer, reader)?,
+        _ => prompt_reasoning_protocol(writer, reader, ReasoningProtocol::Auto)?,
     };
     let input_price = prompt_parse(writer, reader, "输入价格/百万 Token", preset.input_price)?;
     let output_price = prompt_parse(writer, reader, "输出价格/百万 Token", preset.output_price)?;
@@ -198,14 +226,7 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
         output_price,
     };
 
-    writeln!(writer, "\n配置摘要：")?;
-    writeln!(writer, "  Profile   : {profile_name}")?;
-    writeln!(writer, "  Endpoint  : {}", model.endpoint)?;
-    writeln!(writer, "  Model     : {}", model.model_name)?;
-    writeln!(writer, "  API Key   : {}", mask_key(&model.api_key))?;
-    writeln!(writer, "  Context   : {}", model.context_length)?;
-    writeln!(writer, "  Reasoning : {}", model.reasoning)?;
-    writeln!(writer, "  {}", model.reasoning_notice())?;
+    write_model_summary(writer, &profile_name, &model)?;
     if !prompt_bool(writer, reader, "保存并立即启用", true)? {
         writeln!(writer, "已取消配置。")?;
         return Ok(None);
@@ -220,6 +241,136 @@ pub fn run_config_wizard<R: BufRead, W: Write>(
         profile_name,
         model,
     })))
+}
+
+fn edit_active_profile<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    path: &Path,
+    mut config: Config,
+) -> Result<Option<WizardOutcome>> {
+    let profile_name = config.active_profile.clone();
+    let current = config.active()?.clone();
+    writeln!(
+        writer,
+        "\n编辑当前 profile「{profile_name}」；直接回车保留原值。"
+    )?;
+
+    let endpoint = normalize_chat_endpoint(&prompt(
+        writer,
+        reader,
+        "API Endpoint（可填写服务根地址）",
+        &current.endpoint,
+    )?);
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+        return Err(PadaError::Config(
+            "API Endpoint 必须以 http:// 或 https:// 开头".into(),
+        ));
+    }
+    let entered_key = prompt(
+        writer,
+        reader,
+        "API Key（回车保留原值，输入 - 清空，输入内容会显示）",
+        "",
+    )?;
+    let api_key = match entered_key.as_str() {
+        "" => current.api_key.clone(),
+        "-" => String::new(),
+        _ => entered_key,
+    };
+    let model_name = prompt(writer, reader, "模型名称", &current.model_name)?;
+    if model_name.trim().is_empty() {
+        return Err(PadaError::Config("模型名称不能为空".into()));
+    }
+    let context_length = prompt_parse(writer, reader, "上下文长度", current.context_length)?;
+    writeln!(
+        writer,
+        "Reasoning 开启后可能增加等待时间和 Token 费用，建议仅在复杂分析时开启。"
+    )?;
+    let reasoning = prompt_bool(writer, reader, "启用 reasoning", current.reasoning)?;
+    let reasoning_protocol = prompt_reasoning_protocol(writer, reader, current.reasoning_protocol)?;
+    writeln!(
+        writer,
+        "输出上限会作为请求的 max_tokens；推理模型需要为推理 Token 留出余量。"
+    )?;
+    let output_limits = prompt_output_limits(writer, reader, &current.output_limits)?;
+    let input_price = prompt_parse(writer, reader, "输入价格/百万 Token", current.input_price)?;
+    let output_price = prompt_parse(writer, reader, "输出价格/百万 Token", current.output_price)?;
+    let model = ModelConfig {
+        endpoint,
+        api_key,
+        model_name,
+        context_length,
+        reasoning,
+        reasoning_protocol,
+        output_limits,
+        input_price,
+        output_price,
+    };
+
+    write_model_summary(writer, &profile_name, &model)?;
+    if !prompt_bool(writer, reader, "保存并立即启用", true)? {
+        writeln!(writer, "已取消配置。")?;
+        return Ok(None);
+    }
+
+    config.set_profile(&profile_name, model.clone());
+    config.save(path)?;
+    writeln!(writer, "✓ 当前 profile 已更新并启用: {}", path.display())?;
+    Ok(Some(WizardOutcome::Activated(WizardResult {
+        path: path.to_owned(),
+        profile_name,
+        model,
+    })))
+}
+
+fn prompt_output_limits<R: BufRead, W: Write>(
+    writer: &mut W,
+    reader: &mut R,
+    current: &OutputLimits,
+) -> Result<OutputLimits> {
+    Ok(OutputLimits {
+        mapping: prompt_parse(writer, reader, "知识点映射输出上限", current.mapping)?,
+        concept: prompt_parse(writer, reader, "Hint 3 知识点输出上限", current.concept)?,
+        direction: prompt_parse(writer, reader, "Hint 4 修改方向输出上限", current.direction)?,
+        solution: prompt_parse(
+            writer,
+            reader,
+            "Hint 5 / 通用提示输出上限",
+            current.solution,
+        )?,
+        test_generation: prompt_parse(
+            writer,
+            reader,
+            "自动生成测试输出上限",
+            current.test_generation,
+        )?,
+    })
+}
+
+fn write_model_summary<W: Write>(
+    writer: &mut W,
+    profile_name: &str,
+    model: &ModelConfig,
+) -> Result<()> {
+    writeln!(writer, "\n配置摘要：")?;
+    writeln!(writer, "  Profile   : {profile_name}")?;
+    writeln!(writer, "  Endpoint  : {}", model.endpoint)?;
+    writeln!(writer, "  Model     : {}", model.model_name)?;
+    writeln!(writer, "  API Key   : {}", mask_key(&model.api_key))?;
+    writeln!(writer, "  Context   : {}", model.context_length)?;
+    writeln!(writer, "  Reasoning : {}", model.reasoning)?;
+    writeln!(
+        writer,
+        "  Output    : mapping={} / concept={} / direction={} / solution={} / tests={}",
+        model.output_limits.mapping,
+        model.output_limits.concept,
+        model.output_limits.direction,
+        model.output_limits.solution,
+        model.output_limits.test_generation
+    )?;
+    writeln!(writer, "  {}", model.reasoning_notice())?;
+    Ok(())
 }
 
 fn delete_profile<R: BufRead, W: Write>(
@@ -291,13 +442,21 @@ fn delete_profile<R: BufRead, W: Write>(
 fn prompt_reasoning_protocol<R: BufRead, W: Write>(
     writer: &mut W,
     reader: &mut R,
+    default: ReasoningProtocol,
 ) -> Result<ReasoningProtocol> {
     writeln!(
         writer,
         "思考控制协议：auto 自动识别；deepseek；ollama；enable_thinking（百炼等支持此开关的模型）；compatible（旧兼容行为）。"
     )?;
+    let default = match default {
+        ReasoningProtocol::Auto => "auto",
+        ReasoningProtocol::Deepseek => "deepseek",
+        ReasoningProtocol::Ollama => "ollama",
+        ReasoningProtocol::EnableThinking => "enable_thinking",
+        ReasoningProtocol::Compatible => "compatible",
+    };
     loop {
-        match prompt(writer, reader, "思考控制协议", "auto")?
+        match prompt(writer, reader, "思考控制协议", default)?
             .to_ascii_lowercase()
             .as_str()
         {

@@ -543,7 +543,7 @@ fn deleting_model_profile_returns_to_tutor_without_reprinting_report() {
 
     assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
     let mut stdin = child.stdin.take().unwrap();
-    write!(stdin, "config\n3\n1\ny\n").unwrap();
+    write!(stdin, "config\n4\n1\ny\n").unwrap();
     stdin.flush().unwrap();
     assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 2);
     writeln!(stdin, "exit").unwrap();

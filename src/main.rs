@@ -810,6 +810,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                 &memory_path,
                 store,
                 options.config.as_deref(),
+                model_config.as_ref().map(|(name, _)| name.as_str()),
                 &options.problem,
                 &assignment,
                 &source_context,
@@ -1114,6 +1115,7 @@ fn interaction(
     memory_path: &Path,
     store: &DataStore,
     config_path: Option<&Path>,
+    active_profile_name: Option<&str>,
     problem_path: &Path,
     assignment: &Assignment,
     source_context: &str,
@@ -1309,7 +1311,12 @@ fn interaction(
                 let mut reader = stdin.lock();
                 let stdout = io::stdout();
                 let mut writer = stdout.lock();
-                match pada::config::wizard::run_config_wizard(&mut reader, &mut writer, &target) {
+                match pada::config::wizard::run_config_wizard_for_profile(
+                    &mut reader,
+                    &mut writer,
+                    &target,
+                    active_profile_name,
+                ) {
                     Ok(Some(outcome)) => return Ok(LoopAction::ConfigurationChanged(outcome)),
                     Ok(None) => {}
                     Err(error) => println!("配置未保存: {error}"),
