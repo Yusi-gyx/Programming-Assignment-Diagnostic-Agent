@@ -67,10 +67,12 @@ pada diagnose \
 - 对错误分类并映射相关 Rust 知识点
 - 运行 Cargo 原生测试和 stdin/stdout JSON 测试
 - 提供五级教学提示，支持修改后的多轮重新诊断
+- `recheck` 展示已解决、新出现、仍存在的问题及测试状态变化
 - 可选接入 OpenAI Chat Completions 兼容模型，增强提示并生成边界测试
 - 导出 Markdown 报告，保存、恢复和回放诊断会话
 - 记录 Token 与成本，支持会话预算和跨会话预算
 - 为长任务显示阶段进度，并支持协作式取消
+- 隔离学生代码并限制内存、进程数、运行时间和输出大小
 
 基础编译、测试、分类和提示不依赖模型；未配置模型时仍可正常使用。
 
@@ -132,7 +134,7 @@ pada diagnose --problem problem.md --code main.rs --hint 3
 | 命令 | 作用 |
 |---|---|
 | `next` / `hint [1-5]` | 升级提示或切换提示等级 |
-| `recheck` | 重新读取修改后的代码并诊断 |
+| `recheck` | 重新读取修改后的代码，诊断并展示与上一轮的差异 |
 | `show` | 再次显示当前报告 |
 | `test <文件.json>` | 更换外部测试并重新诊断 |
 | `case` | 使用模型生成边界测试 |
@@ -203,7 +205,7 @@ pada replay 1
 
 `replay` 只展示保存的报告，不会重新编译、运行测试或调用模型。
 
-### 预算、超时与取消
+### 执行安全、预算、超时与取消
 
 可以限制当前会话或跨会话累计的模型 Token 用量：
 
@@ -213,6 +215,14 @@ pada diagnose --problem problem.md --code main.rs --period-budget 100000
 ```
 
 `--compile-timeout` 设置每个 rustc/Cargo 子进程的超时秒数，默认 120 秒；`--run-timeout` 设置每个外部测试的超时秒数，默认 10 秒。
+
+学生代码默认使用 `--sandbox auto` 执行。在 Linux/WSL2 且 bubblewrap 可用时，PADA 会隐藏本机用户主目录、将提交目录设为只读、使用临时 Cargo target、隔离网络和进程命名空间；系统不支持时会明确警告，并保留资源限制后继续。需要保证绝不降级时使用：
+
+```bash
+pada diagnose --problem problem.md --code main.rs --sandbox required
+```
+
+`--sandbox off` 会关闭文件系统与网络隔离，适合明确可信且依赖特殊构建环境的代码；超时、内存和输出限制仍然生效，学生程序也保留新增进程/线程额度。默认边界为：编译内存 2048 MiB、学生程序内存 256 MiB、学生程序最多新增 64 个任务、stdout/stderr 每个流最多保留 1024 KiB。可以分别通过 `--compile-memory-mib`、`--run-memory-mib`、`--process-limit` 和 `--max-output-kib` 调整。沙箱内不允许联网，使用第三方依赖前应由用户在可信环境预先获取依赖。
 
 长任务运行时，在终端输入 `q`、`cancel` 或 `exit` 并回车即可请求取消。使用 `--step` 可以在编译、测试和生成报告前逐阶段确认。
 
@@ -244,8 +254,8 @@ pada history --help
 
 ```text
 src/
-├── agent/       # 交互、模型任务、提示增强、导出与进度
-├── analysis/    # rustc 解析、分类、知识点映射和基础提示
+├── agent/       # DiagnosticEngine、交互、模型任务、提示增强、导出与进度
+├── analysis/    # rustc 解析、分类、知识点映射、轮次差异和基础提示
 ├── config/      # 模型 profile 与配置向导
 ├── history/     # 会话、轨迹和序列化
 ├── memory/      # 学习画像与反馈

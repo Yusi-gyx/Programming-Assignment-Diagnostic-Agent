@@ -6,5 +6,6 @@
 //! - [`hint`]:         分层提示生成（第 7 步）
 
 pub mod classifier;
+pub mod diff;
 pub mod error_parser;
 pub mod hint;

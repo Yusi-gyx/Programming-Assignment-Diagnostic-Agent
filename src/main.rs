@@ -11,8 +11,11 @@ use pada::agent::progress::{
 };
 use pada::agent::solution::{SolutionHintService, StreamedReportEntries};
 use pada::agent::test_analysis::TestKnowledgeMapper;
-use pada::analysis::classifier::{classify_compile_diagnostics, classify_test_result};
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, parse_diagnostics};
+use pada::agent::workflow::{
+    DiagnosisRequest, DiagnosticEngine, ExecutionLimits, SubmissionTarget,
+};
+use pada::analysis::classifier::classify_test_result;
+use pada::analysis::diff::DiagnosisSnapshot;
 use pada::analysis::hint::{
     generate_compile_hint, generate_test_result_hint, hint_level_as_number, hint_level_from_number,
     next_hint_level,
@@ -22,12 +25,12 @@ use pada::config::wizard::WizardOutcome;
 use pada::history::{
     AgentDecision, LlmExchange, Session, SessionContext, SessionStep, StepBuilder, ToolCall,
 };
-use pada::models::{Assignment, Diagnostic, HintLevel, TestResult};
-use pada::report::{CompileReportEntry, DiagnosticReport, TestReportEntry, format_test_run};
+use pada::models::{Assignment, HintLevel};
+use pada::report::{DiagnosticReport, TestReportEntry, format_test_run};
 use pada::storage::{DataStore, StoredSession};
 use pada::telemetry::UsageTracker;
-use pada::tools::compiler::{CompileOutput, CompilerTool};
-use pada::tools::runner::{TestCase, TestRunner};
+use pada::tools::process::SandboxMode;
+use pada::tools::runner::TestCase;
 #[cfg(unix)]
 use std::io::Read;
 use std::io::{self, IsTerminal, Write};
@@ -37,6 +40,10 @@ use std::time::Instant;
 
 const DEFAULT_COMPILE_TIMEOUT_SECS: u64 = 120;
 const DEFAULT_RUN_TIMEOUT_SECS: u64 = 10;
+const DEFAULT_COMPILE_MEMORY_MIB: u64 = 2048;
+const DEFAULT_RUN_MEMORY_MIB: u64 = 256;
+const DEFAULT_PROCESS_LIMIT: u64 = 64;
+const DEFAULT_MAX_OUTPUT_KIB: usize = 1024;
 
 #[derive(Default)]
 struct DiagnosticTimings {
@@ -78,6 +85,21 @@ enum Commands {
         /// 每个外部 stdin/stdout 测试用例的超时秒数
         #[arg(long, default_value_t = DEFAULT_RUN_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
         run_timeout: u64,
+        /// 学生代码沙箱：auto/required/off；auto 在不支持时警告并回退
+        #[arg(long, default_value_t = SandboxMode::Auto)]
+        sandbox: SandboxMode,
+        /// rustc/cargo 子进程内存上限（MiB）
+        #[arg(long, default_value_t = DEFAULT_COMPILE_MEMORY_MIB, value_parser = clap::value_parser!(u64).range(64..))]
+        compile_memory_mib: u64,
+        /// 学生程序内存上限（MiB）
+        #[arg(long, default_value_t = DEFAULT_RUN_MEMORY_MIB, value_parser = clap::value_parser!(u64).range(16..))]
+        run_memory_mib: u64,
+        /// 单个学生程序可使用的最大进程数
+        #[arg(long, default_value_t = DEFAULT_PROCESS_LIMIT, value_parser = clap::value_parser!(u64).range(1..))]
+        process_limit: u64,
+        /// stdout/stderr 每个流最多保留的 KiB
+        #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_KIB, value_parser = clap::value_parser!(usize))]
+        max_output_kib: usize,
         /// JSON 测试用例文件（name/input/expected_output 数组）
         #[arg(long, visible_alias = "test")]
         tests: Option<PathBuf>,
@@ -163,6 +185,11 @@ fn run(cli: Cli) -> pada::error::Result<()> {
             bin,
             compile_timeout,
             run_timeout,
+            sandbox,
+            compile_memory_mib,
+            run_memory_mib,
+            process_limit,
+            max_output_kib,
             tests,
             hint,
             profile,
@@ -184,6 +211,11 @@ fn run(cli: Cli) -> pada::error::Result<()> {
                 bin,
                 compile_timeout,
                 run_timeout,
+                sandbox,
+                compile_memory_mib,
+                run_memory_mib,
+                process_limit,
+                max_output_kib,
                 tests,
                 generate_tests,
                 hint,
@@ -218,6 +250,11 @@ struct DiagnoseOptions {
     bin: Option<String>,
     compile_timeout: u64,
     run_timeout: u64,
+    sandbox: SandboxMode,
+    compile_memory_mib: u64,
+    run_memory_mib: u64,
+    process_limit: u64,
+    max_output_kib: usize,
     tests: Option<PathBuf>,
     generate_tests: bool,
     hint: u8,
@@ -236,6 +273,11 @@ struct DiagnoseOptions {
 
 fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error::Result<()> {
     let reading_started = std::time::Instant::now();
+    if options.max_output_kib == 0 {
+        return Err(pada::error::PadaError::Config(
+            "--max-output-kib 必须大于 0".into(),
+        ));
+    }
     if options.history.is_some() {
         options.hint = 1;
         options.generate_tests = false;
@@ -308,6 +350,11 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         bin: options.bin.clone(),
         compile_timeout_secs: Some(options.compile_timeout),
         run_timeout_secs: Some(options.run_timeout),
+        sandbox: options.sandbox,
+        compile_memory_mib: Some(options.compile_memory_mib),
+        run_memory_mib: Some(options.run_memory_mib),
+        process_limit: Some(options.process_limit),
+        max_output_kib: Some(options.max_output_kib),
         tests: options.tests.clone(),
         config: options.config.clone(),
         profile: options.profile.clone(),
@@ -438,8 +485,35 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         eprintln!("已生成 {} 个边界测试。", tests.len());
     }
 
+    let engine = DiagnosticEngine::new(DiagnosisRequest {
+        target: SubmissionTarget::from_paths(
+            options.code.as_deref(),
+            options.project.as_deref(),
+            options.bin.as_deref(),
+        )?,
+        limits: ExecutionLimits {
+            sandbox: options.sandbox,
+            compile_timeout_secs: options.compile_timeout,
+            run_timeout_secs: options.run_timeout,
+            compile_memory_bytes: Some(options.compile_memory_mib.saturating_mul(1024 * 1024)),
+            run_memory_bytes: Some(options.run_memory_mib.saturating_mul(1024 * 1024)),
+            process_limit: Some(options.process_limit),
+            max_output_bytes: options.max_output_kib.saturating_mul(1024),
+        },
+    });
+    eprintln!(
+        "执行保护：sandbox={}，编译内存={} MiB，运行内存={} MiB，进程≤{}，单流输出≤{} KiB",
+        options.sandbox,
+        options.compile_memory_mib,
+        options.run_memory_mib,
+        options.process_limit,
+        options.max_output_kib
+    );
+
     let mut first_round = true;
     let mut persistence_announced = false;
+    let mut previous_snapshot: Option<DiagnosisSnapshot> = None;
+    let mut compare_next_round = false;
     'diagnosis: loop {
         if first_round {
             first_round = false;
@@ -479,13 +553,8 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         progress.start(3, "诊断");
         progress.tick(1, "正在编译");
         let compile_started = std::time::Instant::now();
-        let (output, binary) = compile_submission(
-            options.code.as_deref(),
-            options.project.as_deref(),
-            options.bin.as_deref(),
-            !tests.is_empty(),
-            options.compile_timeout,
-        )?;
+        let compiled = engine.compile(!tests.is_empty())?;
+        let output = &compiled.output;
         timings.compile_ms = compile_started.elapsed().as_millis();
         session.add_step(
             StepBuilder::new(session.step_count())
@@ -555,7 +624,9 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         progress.tick(2, "正在分析错误与测试");
         eprintln!("{}", stage_line(2, "分析错误与测试", "正在收集确定性证据"));
         let analysis_started = std::time::Instant::now();
-        let (diags, classified) = compile_diagnostics(&output);
+        let compile_analysis = engine.analyze_compile(output)?;
+        let diags = &compile_analysis.diagnostics;
+        let classified = &compile_analysis.classified;
         let timestamp = pada::memory::now_timestamp();
         for point in classified
             .iter()
@@ -569,7 +640,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                 timestamp,
             );
         }
-        let mut report = build_compile_report(&diags, &classified, level);
+        let mut report = engine.build_compile_report(&compile_analysis, level);
         let mut test_results = None;
         if output.success
             && (!tests.is_empty() || options.project.is_some())
@@ -592,7 +663,19 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             && discovery_policy.run_tests
             && (!tests.is_empty() || options.project.is_some())
         {
-            let results = run_submission_tests(&options, binary.as_deref(), &tests)?;
+            if options.project.is_some() {
+                eprintln!("正在运行 Cargo 原生测试…");
+            }
+            let execution = engine.run_tests(&compiled, &tests, |current, total, test| {
+                eprintln!("正在运行外部测试 {current}/{total}：{}", test.name);
+            })?;
+            if options.project.is_some() {
+                eprintln!(
+                    "Cargo 原生测试完成：{}/{} 通过。",
+                    execution.native_passed, execution.native_total
+                );
+            }
+            let results = execution.results;
             session.add_step(
                 StepBuilder::new(session.step_count())
                     .tool_call(ToolCall::new(
@@ -704,20 +787,62 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                 );
             }
         }
+        let snapshot = DiagnosisSnapshot::capture(&report, test_results.as_deref());
+        if compare_next_round && let Some(previous) = previous_snapshot.as_ref() {
+            let changes = previous.compare(&snapshot);
+            session.add_step(
+                StepBuilder::new(session.step_count())
+                    .tool_call(ToolCall::new(
+                        "diagnostic_diff",
+                        "previous_round -> current_round",
+                        changes.to_text(),
+                    ))
+                    .decision(AgentDecision::new(
+                        "recheck_diff",
+                        "使用错误码、消息、文件和测试名称比较前后两轮确定性证据",
+                    ))
+                    .build(),
+            );
+            report.set_changes(changes);
+        }
+        previous_snapshot = Some(snapshot);
+        compare_next_round = false;
         timings.analysis_ms = analysis_started.elapsed().as_millis();
         let verification_started = Instant::now();
-        run_secondary_verification(
-            &options,
+        let verification = engine.verify(
             &tests,
-            &output,
+            output,
             test_results.as_deref(),
             effective_policy,
-            &mut session,
+            |pass, total| eprintln!("正在进行二次验证 {pass}/{total}…"),
         )?;
-        timings.verification_ms = verification_started.elapsed().as_millis();
-        if let Some(program) = binary {
-            let _ = std::fs::remove_file(program);
+        for outcome in verification {
+            let consistent = outcome.compile_consistent && outcome.tests_consistent;
+            session.add_step(
+                StepBuilder::new(session.step_count())
+                    .tool_call(ToolCall::new(
+                        "secondary_verification",
+                        format!("effort={}, pass={}", effective_policy.mode, outcome.pass),
+                        format!(
+                            "compile_consistent={}, tests_consistent={}",
+                            outcome.compile_consistent, outcome.tests_consistent
+                        ),
+                    ))
+                    .decision(AgentDecision::new(
+                        "verification",
+                        if consistent {
+                            "重复编译与测试结果一致"
+                        } else {
+                            "重复执行结果不一致，提示用户检查非确定性行为"
+                        },
+                    ))
+                    .build(),
+            );
+            if !consistent {
+                eprintln!("⚠ 二次验证结果不一致；程序可能依赖时间、随机数或外部状态。");
+            }
         }
+        timings.verification_ms = verification_started.elapsed().as_millis();
         let issue_count = report.compile_entries.len() + report.test_entries.len();
         if stepper.is_active() {
             println!(
@@ -833,7 +958,10 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             knowledge.save(&memory_path)?;
             store.save_auto_session(&session)?;
             match action {
-                LoopAction::Recheck => continue 'diagnosis,
+                LoopAction::Recheck => {
+                    compare_next_round = true;
+                    continue 'diagnosis;
+                }
                 LoopAction::UseTests { path, cases } => {
                     reset_hint_for_new_tests(&mut level);
                     tests = cases;
@@ -891,210 +1019,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
     }
     tracker.persist(&usage_history_path)?;
     Ok(())
-}
-
-fn compile_submission(
-    code: Option<&Path>,
-    project: Option<&Path>,
-    selected_bin: Option<&str>,
-    needs_binary: bool,
-    compile_timeout: u64,
-) -> pada::error::Result<(CompileOutput, Option<PathBuf>)> {
-    let compiler = CompilerTool::new()
-        .with_interactive(io::stdin().is_terminal())
-        .with_timeout(compile_timeout);
-    if let Some(source) = code {
-        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-        let binary = std::env::temp_dir().join(format!("pada-{}-{stem}", std::process::id()));
-        Ok((compiler.compile_file(source, Some(&binary))?, Some(binary)))
-    } else if let Some(dir) = project {
-        if !needs_binary {
-            return Ok((compiler.cargo_check(dir)?, None));
-        }
-        let built = compiler.cargo_build(dir, selected_bin)?;
-        if !built.compile.success {
-            return Ok((built.compile, None));
-        }
-        let binary = match built.binaries.as_slice() {
-            [binary] => binary.path.clone(),
-            [] => {
-                return Err(pada::error::PadaError::Config(
-                    "Cargo 项目没有可运行的二进制目标，无法执行 stdin/stdout 测试".into(),
-                ));
-            }
-            binaries => {
-                let names = binaries
-                    .iter()
-                    .map(|binary| binary.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(pada::error::PadaError::Config(format!(
-                    "Cargo 项目包含多个二进制目标（{names}）；请使用 --bin <名称> 选择"
-                )));
-            }
-        };
-        Ok((built.compile, Some(binary)))
-    } else {
-        unreachable!()
-    }
-}
-
-fn run_submission_tests(
-    options: &DiagnoseOptions,
-    binary: Option<&Path>,
-    tests: &[TestCase],
-) -> pada::error::Result<Vec<TestResult>> {
-    let mut results = Vec::new();
-    if let Some(project) = options.project.as_deref() {
-        eprintln!("正在运行 Cargo 原生测试…");
-        let cargo = CompilerTool::new()
-            .with_interactive(io::stdin().is_terminal())
-            .with_timeout(options.compile_timeout)
-            .cargo_test(project)?;
-        let passed = cargo.results.iter().filter(|result| result.passed).count();
-        eprintln!(
-            "Cargo 原生测试完成：{passed}/{} 通过。",
-            cargo.results.len()
-        );
-        results.extend(cargo.results);
-    }
-    if !tests.is_empty() {
-        let program = binary.ok_or_else(|| {
-            pada::error::PadaError::Config("没有可运行程序，无法执行 stdin/stdout 测试".into())
-        })?;
-        let mut runner = pada::tools::runner::Runner::new()
-            .with_interactive(io::stdin().is_terminal())
-            .with_timeout(options.run_timeout);
-        if let Some(project) = options.project.as_ref() {
-            runner = runner.with_workdir(project);
-        }
-        results.extend(TestRunner::with_runner(runner).run_tests_with_progress(
-            program,
-            tests,
-            |current, total, test| {
-                eprintln!("正在运行外部测试 {current}/{total}：{}", test.name);
-            },
-        )?);
-    }
-    Ok(results)
-}
-
-fn compile_diagnostics(output: &CompileOutput) -> (Vec<RustcDiagnostic>, Vec<Diagnostic>) {
-    if output.success {
-        return (Vec::new(), Vec::new());
-    }
-    let diags = parse_diagnostics(&output.diagnostic_output());
-    let classified = classify_compile_diagnostics(&diags);
-    (diags, classified)
-}
-
-fn run_secondary_verification(
-    options: &DiagnoseOptions,
-    tests: &[TestCase],
-    baseline_compile: &CompileOutput,
-    baseline_tests: Option<&[TestResult]>,
-    policy: EffortPolicy,
-    session: &mut Session,
-) -> pada::error::Result<()> {
-    for pass in 1..=policy.verification_passes {
-        eprintln!("正在进行二次验证 {pass}/{}…", policy.verification_passes);
-        let (verified_compile, binary) = compile_submission(
-            options.code.as_deref(),
-            options.project.as_deref(),
-            options.bin.as_deref(),
-            !tests.is_empty(),
-            options.compile_timeout,
-        )?;
-        let compile_consistent = compile_result_signature(&verified_compile)
-            == compile_result_signature(baseline_compile);
-        let mut tests_consistent = true;
-        if verified_compile.success
-            && let Some(expected) = baseline_tests
-        {
-            let actual = run_submission_tests(options, binary.as_deref(), tests)?;
-            tests_consistent = test_result_signature(&actual) == test_result_signature(expected);
-        }
-        if let Some(program) = binary {
-            let _ = std::fs::remove_file(program);
-        }
-        let consistent = compile_consistent && tests_consistent;
-        session.add_step(
-            StepBuilder::new(session.step_count())
-                .tool_call(ToolCall::new(
-                    "secondary_verification",
-                    format!("effort={}, pass={pass}", policy.mode),
-                    format!(
-                        "compile_consistent={compile_consistent}, tests_consistent={tests_consistent}"
-                    ),
-                ))
-                .decision(AgentDecision::new(
-                    "verification",
-                    if consistent {
-                        "重复编译与测试结果一致"
-                    } else {
-                        "重复执行结果不一致，提示用户检查非确定性行为"
-                    },
-                ))
-                .build(),
-        );
-        if !consistent {
-            eprintln!("⚠ 二次验证结果不一致；程序可能依赖时间、随机数或外部状态。");
-            break;
-        }
-    }
-    Ok(())
-}
-
-fn compile_result_signature(output: &CompileOutput) -> Vec<String> {
-    if output.success {
-        return vec!["success".into()];
-    }
-    parse_diagnostics(&output.diagnostic_output())
-        .into_iter()
-        .map(|diagnostic| {
-            format!(
-                "{}:{}:{:?}",
-                diagnostic.code.as_deref().unwrap_or(""),
-                diagnostic.message,
-                diagnostic.location
-            )
-        })
-        .collect()
-}
-
-fn test_result_signature(results: &[TestResult]) -> Vec<(&str, bool, &str, &str, Option<&str>)> {
-    results
-        .iter()
-        .map(|result| {
-            (
-                result.name.as_str(),
-                result.passed,
-                result.actual_output.as_str(),
-                result.expected_output.as_str(),
-                result.runtime_error.as_deref(),
-            )
-        })
-        .collect()
-}
-
-fn build_compile_report(
-    diags: &[RustcDiagnostic],
-    classified: &[Diagnostic],
-    level: HintLevel,
-) -> DiagnosticReport {
-    let mut report = DiagnosticReport::new();
-    for (diag, class) in diags
-        .iter()
-        .filter(|d| d.severity != Severity::Warning)
-        .zip(classified)
-    {
-        report.add_compile(CompileReportEntry {
-            diag: diag.clone(),
-            classified: class.clone(),
-            hint: generate_compile_hint(diag, class, level),
-        });
-    }
-    report
 }
 
 enum LoopAction {
@@ -2125,6 +2049,13 @@ fn run_resume(
                 .compile_timeout_secs
                 .unwrap_or(DEFAULT_COMPILE_TIMEOUT_SECS),
             run_timeout: context.run_timeout_secs.unwrap_or(DEFAULT_RUN_TIMEOUT_SECS),
+            sandbox: context.sandbox,
+            compile_memory_mib: context
+                .compile_memory_mib
+                .unwrap_or(DEFAULT_COMPILE_MEMORY_MIB),
+            run_memory_mib: context.run_memory_mib.unwrap_or(DEFAULT_RUN_MEMORY_MIB),
+            process_limit: context.process_limit.unwrap_or(DEFAULT_PROCESS_LIMIT),
+            max_output_kib: context.max_output_kib.unwrap_or(DEFAULT_MAX_OUTPUT_KIB),
             tests: context.tests,
             generate_tests: false,
             hint: 1,
@@ -2221,7 +2152,7 @@ mod tests {
 
     #[test]
     fn upgrading_to_concept_maps_pending_test_knowledge() {
-        let result = TestResult {
+        let result = pada::models::TestResult {
             name: "reverse".into(),
             passed: false,
             actual_output: "1 2 3".into(),

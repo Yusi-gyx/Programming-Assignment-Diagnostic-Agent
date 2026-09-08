@@ -28,6 +28,8 @@ V2 再考虑用户知识模型完善、多语言等扩展。当前仓库已有�
 | R4 进度与取消 | 已实现 | 阶段/逐测试进度、逐步确认、协作取消，以及编译和单用例运行超时均已接入 CLI |
 | R5 历史与轨迹 | 已实现 | 自动保存、导出、恢复、完整工具/导师轨迹、独立查看和非重执行报告回放已接入 |
 | R6 Token 与成本 | 已实现 | 单次、会话和历史累计用量、成本、会话/周期预算及跨进程持久化已接入 |
+| 安全执行边界 | 已实现 | Linux/WSL2 优先使用 bubblewrap；支持 required/off、资源限制、输出截断、安全环境和临时 Cargo target |
+| 多轮诊断差异 | 已实现 | `recheck` 确定性展示已解决、新出现、仍存在的编译问题及测试状态变化 |
 | 学习画像 | 实验实现 | 已有证据去重、反馈、EMA、30 天遗忘衰减和薄弱点提示，仍按 V2 实验能力管理 |
 
 ## 2. 核心原则
@@ -84,6 +86,7 @@ Level 1–2 完全由 Rust 生成。Level 3–4 可由模型增强，但不得�
 CLI
  ├─ 输入/配置/存储
  ├─ 诊断编排
+ │   ├─ DiagnosticEngine
  │   ├─ CompilerTool
  │   ├─ rustc Parser + Classifier
  │   ├─ Runner/TestRunner
@@ -105,10 +108,11 @@ CLI
 | 模块 | 职责 |
 |---|---|
 | `main.rs` | CLI 初始化、配置装配、工作流编排和结果输出 |
+| `agent::workflow` | `DiagnosticEngine`、提交目标、执行限制、编译产物生命周期、测试和二次验证 |
 | `models` | `Assignment`、`Diagnostic`、分类、知识点和提示等级 |
 | `tools::compiler` | `rustc` 单文件编译、Cargo 检查/构建/原生测试及产物解析 |
 | `tools::runner` | 执行程序、输入测试、收集输出并判定结果 |
-| `analysis` | rustc 解析、错误分类、知识点映射和基础提示 |
+| `analysis` | rustc 解析、错误分类、知识点映射、多轮差异和基础提示 |
 | `agent` | 导师交互、模型任务、测试语义分析和提示增强 |
 | `config` | 命名 profile、TOML 配置和交互向导 |
 | `config::effort` | 思考模式、源码范围、测试及验证次数的统一策略 |
@@ -134,6 +138,8 @@ CLI
 - `Session` / `SessionStep`：恢复上下文和可审计执行轨迹。
 - `ModelConfig`：endpoint、key、模型名、上下文长度、reasoning 和价格。
 - `EffortMode` / `EffortPolicy`：用户选择的诊断深度及解析后的执行策略。
+- `DiagnosisRequest` / `DiagnosticEngine`：提交目标、执行边界及确定性编译/测试入口。
+- `DiagnosisSnapshot` / `DiagnosisDiff`：前后轮编译证据与测试状态的稳定比较结果。
 - `UsageRecord` / `UsageTracker`：调用用量、成本和预算。
 - `KnowledgeProfile` / `Mastery`：按知识点保存学习证据和有效掌握度。
 
@@ -152,6 +158,10 @@ CLI
 7. 按当前等级生成提示。Level 3–5 在模型可用且预算允许时增强，否则保留确定性提示。
 8. 输出报告，写入学习证据、会话步骤和自动续聊记录。
 9. 导师模式等待升级提示、反馈、替换测试、重新配置或 `recheck`。
+
+执行 `recheck` 时，在构造本轮报告后保存确定性快照，并与上一轮比较。编译问题使用错误码、消息和文件作为稳定指纹，不把行列号纳入指纹，因此仅因插入代码造成的位置移动不会被误报为“已解决后又新出现”。测试仅在前后两轮都实际执行时按名称比较通过状态；编译失败导致测试未执行时不推测测试变化。差异进入终端、Markdown 报告和会话工具轨迹。
+
+确定性编译、测试及二次验证统一通过 `DiagnosticEngine`。引擎持有临时单文件二进制或 Cargo 构建目录直到本轮测试结束，CLI 不直接管理产物路径；`main.rs` 只负责编排阶段、持久化、模型增强和终端展示。
 
 Cargo JSON 构建消息只接受可执行的 `bin` 目标。项目没有可执行目标时仍可运行原生测试，但不能运行 stdin/stdout JSON 测试；存在多个二进制时要求用户通过 `--bin` 选择，避免猜测目标。
 
@@ -233,6 +243,15 @@ CLI 使用带编号和样式的持久阶段文本展示编译、分析/测试、
 
 CLI 的 `--compile-timeout` 默认 120 秒，约束每次 `rustc`、`cargo check`、`cargo build` 和 `cargo test`；`--run-timeout` 默认 10 秒，约束每个 stdin/stdout 用例。外部测试逐项显示当前编号和总数，Cargo 原生测试结束后显示通过数与总数。超时、取消和异常退出均回收子进程并进入可审计结果或错误路径。
 
+所有 CLI 发起的学生代码编译与运行还经过统一执行安全策略：
+
+- `--sandbox auto` 为默认值。Linux/WSL2 上探测 bubblewrap，成功时隐藏 `/home`、`/root` 及用户主目录、只读挂载提交与 Rust 工具目录、使用私有 `/tmp`、隔离网络/PID/IPC/UTS 命名空间并丢弃 capabilities；环境不支持时只警告一次并回退到资源限制。
+- `--sandbox required` 禁止降级，无法创建隔离环境时在执行学生代码前失败；`off` 显式关闭文件系统和网络隔离。
+- Cargo target 和单文件二进制放在随机临时目录，由 `DiagnosticEngine` 生命周期管理，不再写入学生项目或使用可预测的 `/tmp` 文件名。
+- Linux 上通过 `setrlimit` 限制地址空间、CPU、文件大小、打开文件数并禁用 core dump；学生程序额外限制可创建的进程/线程额度。默认编译内存 2048 MiB、运行内存 256 MiB、学生程序新增任务额度 64；编译阶段不使用用户级 `RLIMIT_NPROC`，避免多个并行诊断互相占用全局用户额度。所有平台仍使用墙钟超时。
+- stdout 与 stderr 在持续排空管道的同时分别限制保留大小，默认学生程序每流 1024 KiB；超出后继续排空并追加明确截断标记，避免输出型内存耗尽或子进程阻塞。
+- 沙箱模式清理继承环境，只保留 Rust 工具链运行所需的最小变量，防止学生程序或构建脚本读取模型密钥等环境变量。沙箱内不联网，第三方依赖应预先缓存；特殊可信构建环境可由用户显式选择 `off`。
+
 ### R5 历史与轨迹
 
 `Session` 数据结构可保存：
@@ -306,6 +325,8 @@ effective_score = score × exp(-elapsed / decay_constant)
 - 配置 profile、endpoint 归一化和向导
 - 会话兼容、自动存储、导出冲突和恢复上下文
 - 模型 JSON 解析、Level 4 位置锚定/干扰函数校验、取消和降级路径
+- 沙箱模式解析与拒绝降级、临时产物生命周期、资源/输出上限
+- `recheck` 中问题解决/新增/保留、位置移动和测试状态变化
 - Token、成本和预算边界
 - 学习证据去重、EMA、衰减和薄弱点排序
 

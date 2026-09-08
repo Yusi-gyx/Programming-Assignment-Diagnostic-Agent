@@ -16,3 +16,4 @@ pub mod model_task;
 pub mod progress;
 pub mod solution;
 pub mod test_analysis;
+pub mod workflow;

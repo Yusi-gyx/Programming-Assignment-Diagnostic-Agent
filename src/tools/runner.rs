@@ -11,6 +11,7 @@
 
 use crate::error::{PadaError, Result};
 use crate::models::TestResult;
+use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
 use std::path::{Path, PathBuf};
 
 // ============================================================
@@ -78,6 +79,10 @@ pub struct Runner {
     timeout_secs: Option<u64>,
     /// 工作目录，None 表示继承当前进程
     workdir: Option<PathBuf>,
+    sandbox: SandboxMode,
+    max_output_bytes: usize,
+    memory_limit_bytes: Option<u64>,
+    process_limit: Option<u64>,
 }
 
 impl Default for Runner {
@@ -93,6 +98,10 @@ impl Runner {
             interactive: false,
             timeout_secs: None,
             workdir: None,
+            sandbox: SandboxMode::Off,
+            max_output_bytes: DEFAULT_OUTPUT_LIMIT_BYTES,
+            memory_limit_bytes: None,
+            process_limit: None,
         }
     }
 
@@ -114,6 +123,21 @@ impl Runner {
         self
     }
 
+    /// 为不可信程序设置隔离、输出及资源限制。
+    pub fn with_security(
+        mut self,
+        sandbox: SandboxMode,
+        max_output_bytes: usize,
+        memory_limit_bytes: Option<u64>,
+        process_limit: Option<u64>,
+    ) -> Self {
+        self.sandbox = sandbox;
+        self.max_output_bytes = max_output_bytes.max(1);
+        self.memory_limit_bytes = memory_limit_bytes;
+        self.process_limit = process_limit;
+        self
+    }
+
     /// 运行 `program`，将 `input` 写入其标准输入
     ///
     /// 返回程序的完整输出；超时或取消时终止并回收子进程。
@@ -131,10 +155,24 @@ impl Runner {
             cmd.current_dir(dir);
         } //如果有工作目录就设置
 
-        let output = super::process::run_command(
+        let output = super::process::run_command_with_policy(
             &mut cmd,
             input.as_bytes(),
-            self.timeout_secs.map(std::time::Duration::from_secs),
+            CommandPolicy {
+                timeout: self.timeout_secs.map(std::time::Duration::from_secs),
+                max_output_bytes: self.max_output_bytes,
+                memory_limit_bytes: self.memory_limit_bytes,
+                process_limit: self.process_limit,
+                sandbox: self.sandbox,
+                read_only_paths: self
+                    .workdir
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(program.to_path_buf()))
+                    .collect(),
+                writable_paths: Vec::new(),
+                clear_environment: self.sandbox != SandboxMode::Off,
+            },
             || self.interactive && super::process::terminal_cancelled(),
         )?;
 

@@ -182,6 +182,70 @@ fn resume_starts_at_one_without_any_model_request() {
 
 #[test]
 #[cfg(unix)]
+fn recheck_prints_deterministic_round_diff() {
+    let temp = tempfile::tempdir().unwrap();
+    let problem = temp.path().join("problem.md");
+    std::fs::write(&problem, "检查所有权错误").unwrap();
+    let code = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/rust/ownership/e0382.rs");
+    let command = format!(
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --sandbox off",
+        env!("CARGO_BIN_EXE_pada"),
+        temp.path().display(),
+        problem.display(),
+        code.display()
+    );
+    let mut child = Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let (prompt, ready) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 1024];
+        let mut prompts = 0;
+        loop {
+            let count = output.read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..count]);
+            let current = String::from_utf8_lossy(&bytes).matches("pada[1]>").count();
+            while prompts < current {
+                prompts += 1;
+                prompt.send(()).unwrap();
+            }
+        }
+        bytes
+    });
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    writeln!(child.stdin.as_mut().unwrap(), "recheck").unwrap();
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    writeln!(child.stdin.as_mut().unwrap(), "exit").unwrap();
+    assert!(child.wait().unwrap().success());
+    let bytes = reader.join().unwrap();
+    let stdout = String::from_utf8_lossy(&bytes);
+    assert!(stdout.contains("本轮变化"), "{stdout}");
+    assert!(stdout.contains("未检测到诊断变化"), "{stdout}");
+
+    let sessions = DataStore::new(temp.path().to_path_buf())
+        .recent_sessions()
+        .unwrap();
+    assert!(
+        sessions[0]
+            .session
+            .steps
+            .iter()
+            .flat_map(|step| &step.tool_calls)
+            .any(|call| call.tool == "diagnostic_diff")
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
     let temp = tempfile::tempdir().unwrap();
     let problem = temp.path().join("problem.md");

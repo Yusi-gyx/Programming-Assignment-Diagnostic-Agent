@@ -26,6 +26,7 @@
 //!
 //! Markdown 格式类似，使用代码块和列表语法。
 
+use crate::analysis::diff::DiagnosisDiff;
 use crate::analysis::error_parser::RustcDiagnostic;
 use crate::analysis::hint::{Hint, format_location, knowledge_point_text};
 use crate::models::{Diagnostic, TestResult};
@@ -69,6 +70,8 @@ pub struct DiagnosticReport {
     pub test_entries: Vec<TestReportEntry>,
     /// 本轮实际执行的测试总数与通过数；None 表示没有执行测试。
     pub test_run: Option<(usize, usize)>,
+    /// 仅在用户执行 recheck 后出现的前后轮确定性差异。
+    pub changes: Option<DiagnosisDiff>,
 }
 
 impl DiagnosticReport {
@@ -91,6 +94,10 @@ impl DiagnosticReport {
         self.test_run = Some((total, passed));
     }
 
+    pub fn set_changes(&mut self, changes: DiagnosisDiff) {
+        self.changes = Some(changes);
+    }
+
     /// 报告是否为空（无任何诊断）。
     pub fn is_empty(&self) -> bool {
         self.compile_entries.is_empty() && self.test_entries.is_empty()
@@ -99,6 +106,11 @@ impl DiagnosticReport {
     /// 格式化为控制台文本（DESIGN.md §4.1 格式）。
     pub fn to_text(&self) -> String {
         let mut out = String::new();
+
+        if let Some(changes) = &self.changes {
+            out.push_str(&changes.to_text());
+            out.push('\n');
+        }
 
         for entry in &self.compile_entries {
             out.push_str(&format_compile_entry_text(entry));
@@ -129,6 +141,10 @@ impl DiagnosticReport {
 
     pub fn to_text_excluding(&self, compile: &[usize], tests: &[usize]) -> String {
         let mut out = String::new();
+        if let Some(changes) = &self.changes {
+            out.push_str(&changes.to_text());
+            out.push('\n');
+        }
         for (index, entry) in self.compile_entries.iter().enumerate() {
             if !compile.contains(&index) {
                 out.push_str(&format_compile_entry_text(entry));
@@ -165,6 +181,11 @@ impl DiagnosticReport {
             .chain(self.test_entries.iter().map(format_test_entry_text))
             .map(|page| format!("{page}\n"))
             .collect::<Vec<_>>();
+        if let Some(changes) = &self.changes
+            && let Some(first) = pages.first_mut()
+        {
+            first.insert_str(0, &format!("{}\n", changes.to_text()));
+        }
         if pages.is_empty() {
             pages.push(self.to_text());
         }
@@ -191,6 +212,10 @@ impl DiagnosticReport {
         let mut out = String::new();
 
         out.push_str("# 诊断报告\n\n");
+
+        if let Some(changes) = &self.changes {
+            out.push_str(&changes.to_markdown());
+        }
 
         if self.is_empty() {
             match self.test_run {

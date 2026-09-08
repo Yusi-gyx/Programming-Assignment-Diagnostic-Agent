@@ -150,6 +150,16 @@ pub struct SessionContext {
     pub compile_timeout_secs: Option<u64>,
     #[serde(default)]
     pub run_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub sandbox: crate::tools::process::SandboxMode,
+    #[serde(default)]
+    pub compile_memory_mib: Option<u64>,
+    #[serde(default)]
+    pub run_memory_mib: Option<u64>,
+    #[serde(default)]
+    pub process_limit: Option<u64>,
+    #[serde(default)]
+    pub max_output_kib: Option<usize>,
     pub tests: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub profile: Option<String>,

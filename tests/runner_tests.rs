@@ -8,6 +8,7 @@
 //! ```
 
 use pada::tools::compiler::CompilerTool;
+use pada::tools::process::SandboxMode;
 use pada::tools::runner::{Runner, TestCase, TestRunner};
 use std::path::PathBuf;
 
@@ -62,6 +63,29 @@ fn test_run_program_empty_input() {
     let output = runner.run(&program, "").unwrap();
     assert!(output.success);
     assert_eq!(output.stdout.trim(), "0");
+}
+
+#[test]
+fn runner_caps_output_without_blocking_the_child() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("large_output.rs");
+    let program = temp.path().join("large_output");
+    std::fs::write(
+        &source,
+        "fn main() { for _ in 0..10_000 { print!(\"x\"); } }",
+    )
+    .unwrap();
+    CompilerTool::new()
+        .compile_file(&source, Some(&program))
+        .unwrap();
+
+    let output = Runner::new()
+        .with_security(SandboxMode::Off, 128, Some(128 * 1024 * 1024), Some(16))
+        .run(&program, "")
+        .unwrap();
+    assert!(output.success);
+    assert!(output.stdout.contains("PADA: 输出已截断"));
+    assert!(output.stdout.len() < 256);
 }
 
 #[test]

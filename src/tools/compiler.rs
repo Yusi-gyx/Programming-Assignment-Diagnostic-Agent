@@ -13,6 +13,7 @@
 
 use crate::error::{PadaError, Result};
 use crate::models::TestResult;
+use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
 use std::path::{Path, PathBuf};
 
 // ============================================================
@@ -56,10 +57,12 @@ pub struct CargoBinary {
 }
 
 /// Cargo 构建结果及可供 stdin/stdout 用例运行的二进制。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CargoBuildOutput {
     pub compile: CompileOutput,
     pub binaries: Vec<CargoBinary>,
+    /// 未显式设置 target dir 时，保证临时构建产物在调用方使用期间仍存在。
+    _target_dir: Option<tempfile::TempDir>,
 }
 
 /// `cargo test` 的确定性执行结果。
@@ -88,6 +91,11 @@ pub struct CompilerTool {
     cargo_path: PathBuf,
     /// 编译使用的 edition，默认 "2021"
     edition: String,
+    sandbox: SandboxMode,
+    max_output_bytes: usize,
+    memory_limit_bytes: Option<u64>,
+    process_limit: Option<u64>,
+    target_dir: Option<PathBuf>,
 }
 
 impl Default for CompilerTool {
@@ -105,6 +113,11 @@ impl CompilerTool {
             rustc_path: PathBuf::from("rustc"),
             cargo_path: PathBuf::from("cargo"),
             edition: String::from("2021"),
+            sandbox: SandboxMode::Off,
+            max_output_bytes: 8 * DEFAULT_OUTPUT_LIMIT_BYTES,
+            memory_limit_bytes: None,
+            process_limit: None,
+            target_dir: None,
         }
     }
 
@@ -134,6 +147,27 @@ impl CompilerTool {
     /// 自定义 edition（如 "2021" / "2024"）
     pub fn with_edition(mut self, edition: impl Into<String>) -> Self {
         self.edition = edition.into();
+        self
+    }
+
+    /// 为不可信提交启用文件系统/网络隔离及资源边界。
+    pub fn with_security(
+        mut self,
+        sandbox: SandboxMode,
+        max_output_bytes: usize,
+        memory_limit_bytes: Option<u64>,
+        process_limit: Option<u64>,
+    ) -> Self {
+        self.sandbox = sandbox;
+        self.max_output_bytes = max_output_bytes.max(1);
+        self.memory_limit_bytes = memory_limit_bytes;
+        self.process_limit = process_limit;
+        self
+    }
+
+    /// 将 Cargo 构建产物放到隔离目录，避免污染学生项目。
+    pub fn with_target_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.target_dir = Some(path.into());
         self
     }
 
@@ -176,10 +210,13 @@ impl CompilerTool {
             cmd.arg("-o").arg(output);
         }
 
-        let output = super::process::run_command(
+        let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.timeout_secs.map(std::time::Duration::from_secs),
+            self.command_policy(
+                source.parent(),
+                output_path.as_deref().and_then(Path::parent),
+            ),
             || self.interactive && super::process::terminal_cancelled(),
         )?;
 
@@ -214,16 +251,22 @@ impl CompilerTool {
         }
 
         use std::process::Command;
+        let temporary_target = self.temporary_target_dir()?;
+        let target_dir = self
+            .target_dir
+            .as_deref()
+            .unwrap_or(temporary_target.path());
         let mut cmd = Command::new(&self.cargo_path);
 
         cmd.arg("check")
             .args(["--color", "never", "--message-format", "json"])
+            .env("CARGO_TARGET_DIR", target_dir)
             .current_dir(project_dir);
 
-        let output = super::process::run_command(
+        let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.timeout_secs.map(std::time::Duration::from_secs),
+            self.command_policy(Some(project_dir), Some(target_dir)),
             || self.interactive && super::process::terminal_cancelled(),
         )?;
 
@@ -246,16 +289,27 @@ impl CompilerTool {
     ) -> Result<CargoBuildOutput> {
         self.validate_cargo_project(project_dir)?;
         use std::process::Command;
+        let temporary_target = if self.target_dir.is_none() {
+            Some(tempfile::tempdir()?)
+        } else {
+            None
+        };
+        let target_dir = self
+            .target_dir
+            .as_deref()
+            .or_else(|| temporary_target.as_ref().map(|dir| dir.path()))
+            .ok_or_else(|| PadaError::Run("无法创建 Cargo 临时构建目录".into()))?;
         let mut cmd = Command::new(&self.cargo_path);
         cmd.args(["build", "--color", "never", "--message-format", "json"])
+            .env("CARGO_TARGET_DIR", target_dir)
             .current_dir(project_dir);
         if let Some(name) = selected_bin {
             cmd.args(["--bin", name]);
         }
-        let output = super::process::run_command(
+        let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.timeout_secs.map(std::time::Duration::from_secs),
+            self.command_policy(Some(project_dir), Some(target_dir)),
             || self.interactive && super::process::terminal_cancelled(),
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -270,6 +324,7 @@ impl CompilerTool {
                 exit_code: output.status.code(),
             },
             binaries,
+            _target_dir: temporary_target,
         })
     }
 
@@ -277,13 +332,19 @@ impl CompilerTool {
     pub fn cargo_test(&self, project_dir: &Path) -> Result<CargoTestOutput> {
         self.validate_cargo_project(project_dir)?;
         use std::process::Command;
+        let temporary_target = self.temporary_target_dir()?;
+        let target_dir = self
+            .target_dir
+            .as_deref()
+            .unwrap_or(temporary_target.path());
         let mut cmd = Command::new(&self.cargo_path);
         cmd.args(["test", "--no-fail-fast", "--color", "never"])
+            .env("CARGO_TARGET_DIR", target_dir)
             .current_dir(project_dir);
-        let output = super::process::run_command(
+        let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.timeout_secs.map(std::time::Duration::from_secs),
+            self.command_policy(Some(project_dir), Some(target_dir)),
             || self.interactive && super::process::terminal_cancelled(),
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -320,6 +381,23 @@ impl CompilerTool {
             return Err(PadaError::FileNotFound(manifest.display().to_string()));
         }
         Ok(())
+    }
+
+    fn temporary_target_dir(&self) -> Result<tempfile::TempDir> {
+        tempfile::tempdir().map_err(Into::into)
+    }
+
+    fn command_policy(&self, read_only: Option<&Path>, writable: Option<&Path>) -> CommandPolicy {
+        CommandPolicy {
+            timeout: self.timeout_secs.map(std::time::Duration::from_secs),
+            max_output_bytes: self.max_output_bytes,
+            memory_limit_bytes: self.memory_limit_bytes,
+            process_limit: self.process_limit,
+            sandbox: self.sandbox,
+            read_only_paths: read_only.into_iter().map(Path::to_path_buf).collect(),
+            writable_paths: writable.into_iter().map(Path::to_path_buf).collect(),
+            clear_environment: self.sandbox != SandboxMode::Off,
+        }
     }
 }
 
