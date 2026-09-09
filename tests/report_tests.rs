@@ -113,7 +113,7 @@ fn test_compile_entry_text_format() {
     r.add_compile(entry);
     let text = r.to_text();
 
-    // 应包含 DESIGN.md §4.1 格式的各部分
+    // 应包含 DESIGN.md §5.3 格式的各部分
     assert!(text.contains("[编译错误]"), "应有编译错误标签");
     assert!(text.contains("main.rs:7:5"), "应有位置信息");
     assert!(text.contains("E0382"), "应有错误码");

@@ -5,7 +5,7 @@
 //! - 支持协作式取消（cooperative cancellation）
 //! - CLI 端使用 [`indicatif`](https://docs.rs/indicatif) 渲染进度条
 //!
-//! 设计原则（AGENTS.md R4 / DESIGN.md §3.2）：
+//! 设计原则（AGENTS.md R4 / DESIGN.md §8.7）：
 //! - 执行时间可能超过 3 秒的任务应展示具体进度，而非笼统的「处理中」
 //! - 进度应体现阶段与计数，如「正在运行第 3/8 组测试」
 //! - 打断后需安全释放子进程、文件句柄等资源

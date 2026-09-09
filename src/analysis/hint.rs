@@ -10,7 +10,7 @@
 //! - Level 3-4 先由程序给出确定性基础提示，配置模型后在上层进行教学增强
 //! - Level 5（参考方案）在上层配置模型后由 LLM 生成；未配置时给出配置指引
 //!
-//! # 提示级别（DESIGN.md §4.3）
+//! # 提示级别（DESIGN.md §3.3）
 //!
 //! | 级别 | 名称     | 数据来源            |
 //! |------|----------|---------------------|
@@ -31,7 +31,7 @@ use crate::models::{Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestRe
 ///
 /// `Solution` 已是最高级，返回 `None`。
 ///
-/// 对应交互命令 `\next`（DESIGN.md §5）。
+/// 对应交互命令 `\next`（DESIGN.md §5.4）。
 pub fn next_hint_level(level: HintLevel) -> Option<HintLevel> {
     match level {
         HintLevel::Category => Some(HintLevel::Location),

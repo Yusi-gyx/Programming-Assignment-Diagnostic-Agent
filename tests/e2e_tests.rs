@@ -1,6 +1,6 @@
 //! 端到端集成测试：完整 Agent 工作流
 //!
-//! 覆盖 DESIGN.md §5 的核心流程：
+//! 覆盖 DESIGN.md §5.2 的核心流程：
 //! 读取题目 → 编译 → 解析错误 → 分类 → 知识点映射 →
 //! 分层提示 → 诊断报告 → Token 用量 → 会话轨迹持久化
 //!
@@ -404,7 +404,7 @@ fn test_full_workflow_profile_switch() {
 }
 
 // ============================================================
-// 场景 7：完整诊断报告格式验证（DESIGN.md §4.1 格式）
+// 场景 7：完整诊断报告格式验证（DESIGN.md §5.3 格式）
 // ============================================================
 
 #[test]
@@ -428,7 +428,7 @@ fn test_report_follows_design_format() {
 
     let text = report.to_text();
 
-    // 验证 DESIGN.md §4.1 格式
+    // 验证 DESIGN.md §5.3 格式
     assert!(text.contains("[编译错误]"), "应有 [编译错误] 标签");
     assert!(text.contains("E0499"), "应有错误码 E0499");
     assert!(text.contains("知识点"), "应有知识点行");

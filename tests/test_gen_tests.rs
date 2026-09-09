@@ -28,7 +28,7 @@ fn test_boundary_case_types_not_empty() {
 fn test_boundary_case_types_covers_key_scenarios() {
     let types = boundary_case_types();
     let combined: String = types.join(" ");
-    // DESIGN.md §4.2 要求覆盖的场景
+    // DESIGN.md §3.5 要求覆盖的场景
     assert!(combined.contains("空"), "应包含空输入");
     assert!(combined.contains("单元素"), "应包含单元素");
     assert!(combined.contains("重复"), "应包含重复元素");

@@ -66,7 +66,7 @@ impl OutputLimits {
 
 /// 单个模型的配置。
 ///
-/// 对应 DESIGN.md §3.1 的 R3 要求：
+/// 对应 DESIGN.md §8.7 的 R3 要求：
 /// endpoint、API key、上下文长度、reasoning、价格。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelConfig {

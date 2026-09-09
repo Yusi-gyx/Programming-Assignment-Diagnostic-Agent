@@ -225,7 +225,7 @@ impl UsageTracker {
 
     /// 设置会话 token 预算（总 token = 输入 + 输出）。
     ///
-    /// 对应 CLI 参数 `--budget <n>`（DESIGN.md §5）。
+    /// 对应 CLI 参数 `--budget <n>`（DESIGN.md §8.7）。
     pub fn set_session_budget(&mut self, tokens: usize) {
         self.session_budget = Some(tokens);
     }
@@ -336,7 +336,7 @@ impl UsageTracker {
             .sum()
     }
 
-    /// 生成人类可读的用量摘要（对应 CLI 命令 `\usage`，DESIGN.md §5）。
+    /// 生成人类可读的用量摘要（对应 CLI 命令 `\usage`，DESIGN.md §5.4）。
     pub fn summary(&self) -> String {
         let mut s = String::new();
         s.push_str("┌─ Token 用量 ──────────────────────────\n");

@@ -1,6 +1,6 @@
 //! 核心数据结构
 //!
-//! 对应 DESIGN.md §7。这些类型贯穿整个诊断流程，
+//! 对应 DESIGN.md §8.4。这些类型贯穿整个诊断流程，
 //! 是各模块之间交换信息的基础。
 //!
 //! 本模块只定义数据形状，不含业务逻辑。
@@ -36,7 +36,7 @@ pub struct Submission {
 
 /// 单个测试用例的执行结果
 ///
-/// 在 DESIGN.md §7 基础上增加 `expected_output`，
+/// 在 DESIGN.md §8.4 基础上增加 `expected_output`，
 /// 以支持 §4.1 中「期望输出 / 实际输出」对照展示。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestResult {
@@ -115,7 +115,7 @@ pub enum KnowledgePoint {
 
 /// 分层提示级别（由低到高）
 ///
-/// 对应 DESIGN.md §4.3。默认从低级别开始，
+/// 对应 DESIGN.md §3.3。默认从低级别开始，
 /// 用户逐步请求更详细的提示，直至参考方案。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HintLevel {

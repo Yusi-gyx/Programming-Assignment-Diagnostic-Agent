@@ -3,13 +3,13 @@
 //! 职责：
 //! - 将编译诊断与测试失败格式化为人类可读的文本报告
 //! - 支持控制台文本与 Markdown 两种格式
-//! - 格式对应 DESIGN.md §4.1 的输出规范
+//! - 格式对应 DESIGN.md §5.3 的输出规范
 //!
 //! 设计原则：
 //! - 报告格式化是确定性逻辑，由 Rust 完成
 //! - LLM 仅在后续步骤负责自然语言化提示内容
 //!
-//! # 输出格式（DESIGN.md §4.1）
+//! # 输出格式（DESIGN.md §5.3）
 //!
 //! 控制台文本：
 //! ```text
@@ -103,7 +103,7 @@ impl DiagnosticReport {
         self.compile_entries.is_empty() && self.test_entries.is_empty()
     }
 
-    /// 格式化为控制台文本（DESIGN.md §4.1 格式）。
+    /// 格式化为控制台文本（DESIGN.md §5.3 格式）。
     pub fn to_text(&self) -> String {
         let mut out = String::new();
 
