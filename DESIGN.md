@@ -1,551 +1,462 @@
-# PADA 产品与技术设计
+# PADA 设计文档
 
-## 0. 文档目的与范围
+PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust 编程学习的 CLI 诊断 Agent。它的目标不是尽快替学习者改好代码，而是把题目、编译器诊断、测试结果和可选的模型分析组织成一条可复查的教学证据链，帮助学习者回答两个问题：
 
-本文档定义 PADA 的产品定位、V1 范围、核心交互、数据来源和技术边界，重点回答两个问题：
-
-1. PADA 为什么不是一个通用代码 Agent；
-2. 为了帮助学习者真正理解错误，系统应如何收集证据、做出诊断并控制提示深度。
-
-V1 是一个只支持 Rust 的 CLI 产品。V2 才考虑正式的用户知识模型、遗忘衰减、薄弱点识别和多语言支持。仓库中已有的学习画像代码属于实验能力，不得成为 V1 核心流程的依赖。
+> 代码为什么错？我还没有掌握什么知识？
 
 ---
 
-## 1. 产品定位
+## 1. 痛点分析
 
-### 1.1 给谁用
+### 1.1 真正的痛点不是“有错误”，而是证据与知识之间有断层
 
-PADA 的主要用户是正在学习 Rust、能够写出代码但还不能独立解释编译错误或测试失败的学习者，包括：
+Rust 已经拥有高质量编译器，测试框架也能准确报告成功或失败。对有经验的开发者，这些信息通常足够；对学习者，困难却发生在工具输出之后：他可能看到了错误码、文件位置和失败用例，但不知道哪个现象是根因、它对应什么语言规则，以及下一步应该验证什么。
 
-- 高校或培训课程中的 Rust 初学者；
-- 使用习题、OJ 或小型项目自学 Rust 的开发者；
-- 需要在作业反馈中兼顾效率和教学性的助教、教师。
-
-学习者是直接用户。教师和助教是次要用户，他们可以通过报告和执行轨迹了解学生遇到的问题，但项目目前不建设班级、账号或教学管理系统。
-
-### 1.2 解决什么问题
-
-编译器能说明“哪里不合法”，测试能说明“结果不正确”，但它们通常不能帮助初学者建立以下联系：
+编程作业诊断需要建立以下链路：
 
 ```text
-当前证据 → 错误类型 → Rust 知识点 → 可尝试的修改方向
+题目约束 + 学生提交
+        ↓
+可复现证据（编译器 / 测试）
+        ↓
+错误类别与 Rust 知识点
+        ↓
+符合当前学习阶段的修改方向
+        ↓
+学生自行修改并重新验证
 ```
 
-PADA 将题目、学生代码、编译器诊断和测试结果整理为可追溯的教学诊断，并按学习者主动选择的深度逐步给出提示。产品默认帮助用户自己修正代码，而不是替用户提交一份正确答案。
+链路中任一环缺失，反馈都容易退化成“看不懂的报错”或“可以复制但没有学会的答案”。
 
-### 1.3 产品承诺
+### 1.2 现有工具为什么解决不好
 
-一次有效诊断应让用户明确知道：
-
-- 代码当前是否能编译、测试是否通过；
-- 问题发生在哪里，依据是什么；
-- 问题与哪个 Rust 知识点相关；
-- 下一步应该检查什么，而不是立即复制哪段答案；
-- 修改后哪些问题已解决、仍存在或新出现。
-
-### 1.4 V1 边界
-
-V1 支持 Rust 单文件和 Cargo 项目，交互形式为 CLI。V1 不主动建设 Web UI、IDE 插件、多语言后端、用户账户、云端执行平台或正式学习测评系统。
-
-PADA 不修改学生源文件。只有用户明确请求最高级提示时，系统才提供与当前错误相关的最小参考方案。
-
----
-
-## 2. 目标用户与痛点
-
-| 用户任务 | 真实痛点 | 现有工具的缺口 |
+| 工具类型 | 擅长解决的问题 | 在编程学习场景中的缺口 |
 |---|---|---|
-| 看懂编译错误 | rustc 信息准确但密集，初学者难以判断首要原因和关联概念 | 编译器面向语言规则，不负责按学习阶段解释 |
-| 找到逻辑错误 | “期望值与实际值不同”不能说明为什么不同 | 测试框架给结果，不给知识点和排查路径 |
-| 在提示下自行完成作业 | 一次看到完整答案会跳过思考过程 | 搜索和聊天工具往往直接生成修复代码 |
-| 修改后继续诊断 | 用户不知道原问题是否真正解决，或是否引入新问题 | 单轮回答缺少稳定的问题身份和前后差异 |
-| 获得可信反馈 | 模型可能误读代码、虚构位置或遗漏编译器约束 | 通用 Agent 常把语言模型判断当作事实来源 |
-| 控制时间、风险和费用 | 编译、运行未知代码以及联网调用都有不可控成本 | 通用 Agent 通常不同时提供执行隔离、取消、轨迹和预算 |
+| `rustc` / Cargo | 精确判断程序是否合法，给出错误码、span、note 和 help | 面向语言规则而非课程进度；同一条诊断可能同时出现根因、受影响位置和修复建议，初学者难以确定阅读顺序 |
+| `cargo test` / OJ | 可靠执行用例并判断通过或失败 | 通常只说明哪个用例失败、期望与实际结果是什么，不解释失败对应的算法边界或 Rust 知识点 |
+| IDE 诊断与 Quick Fix | 就地展示错误、执行局部机械修改 | 关注当前文件和当前错误；不了解题目约束，也不会控制提示深度。自动 `clone`、改类型等操作可能消除报错，却掩盖应学习的所有权或建模问题 |
+| 搜索引擎与错误码文档 | 提供完整的通用知识 | 内容与当前提交脱节；学习者仍需自己判断哪一段解释适用于当前代码，以及编译错误修复后是否满足题目 |
+| 通用代码 Agent | 理解自然语言、解释代码、生成修复 | 默认目标通常是完成任务，容易直接给出整段正确代码；如果没有实际调用本地编译器和测试，还可能虚构位置、误判工具链行为或把猜测当成事实 |
 
-### 2.1 为什么通用 Agent 解决不好
+这些工具本身并不差，它们只是分别优化了“语言实现”“自动化验证”“编辑效率”或“任务完成”，没有共同优化“让学习者在适量提示下完成推理”。
 
-通用代码 Agent 的默认目标通常是“完成任务”或“修好代码”，而 PADA 的目标是“让学习者通过证据和适量提示自己完成任务”。两者在关键策略上不同：
+### 1.3 具体例子
 
-- **目标不同**：通用 Agent 优化完成速度；PADA 优化理解、参与和可复查性。
-- **证据约束不同**：通用 Agent 可以根据文本直接推测；PADA 必须优先引用 rustc、Cargo 和测试的实际结果。
-- **输出节奏不同**：通用 Agent 往往一次给出完整修改；PADA 从错误类别开始，只有用户升级提示才逐步暴露更多信息。
-- **领域模型不同**：通用 Agent 没有稳定的 Rust 错误码、知识点和提示等级映射，跨轮回答容易漂移。
-- **状态要求不同**：教学需要记录用户修改、提示升级、反馈和问题变化，而不只是保存聊天文本。
-- **运行边界不同**：学生代码是不可信输入，需要超时、资源限制、输出限制、取消和尽可能的沙箱隔离。
+#### 例 1：知道是 E0382，不等于理解了所有权
 
-因此，LLM 在 PADA 中只是受约束的语义组件，不是事实裁判，也不是工作流控制器。
+```rust
+fn main() {
+    let names = vec!["Ada", "Linus"];
+    for name in names {
+        println!("{name}");
+    }
+    println!("{}", names.len());
+}
+```
+
+`rustc` 会准确指出 `names` 在循环中被移动、随后又被借用。初学者仍可能不理解：`for name in names` 隐式调用了按值的 `IntoIterator`，为什么改成遍历 `&names` 能保留容器，以及什么时候 `clone` 才合理。IDE 若直接应用一个能通过编译的修改，只解决了“红线”，没有建立“所有权转移—借用—后续使用”的知识联系。
+
+PADA 需要先保留 E0382、主次 span 和编译器附注，再把它确定性映射到 `Ownership`，随后按提示级别逐步展示位置、概念和修改方向。
+
+#### 例 2：测试失败只说明结果错，不说明边界错在哪里
+
+```rust
+fn count_positive(values: &[i32]) -> usize {
+    values.iter().filter(|value| **value >= 0).count()
+}
+```
+
+普通正数用例会通过；含 `0` 的边界用例可能暴露题目把“正数”定义为严格大于零，而实现使用了 `>= 0`。测试框架能给出输入、期望值和实际值，却不能仅凭退出码证明问题属于比较边界、题意理解还是测试数据错误。
+
+PADA 先把失败记录为确定的 `TestResult`，顶层分类保持为 `LogicError`；只有需要语义判断时，才把题目、受限源码上下文和失败证据交给模型映射到 `AlgorithmLogic` 等受限知识点。模型的判断不能覆盖实际测试结果。
+
+#### 例 3：一次性给完整答案会破坏学习过程
+
+学生遇到可变借用冲突时，通用 Agent 往往直接返回一份可以编译的重写版本。作业虽然“完成”了，但学生没有经历定位冲突借用、判断引用存活范围、选择缩短作用域或调整数据流的过程，下次遇到 E0499/E0502 仍然无法独立解决。
+
+PADA 将信息拆为五级：错误类别、错误位置、相关知识点、修改方向、参考方案。完整度更高的参考方案只在 Level 5 提供，而且只展示与错误有关的最小片段，不默认重写整个提交。
+
+#### 例 4：修改后缺少连续反馈，学习者无法判断自己是否真的进步
+
+学生可能修复 E0308，却新引入 E0382；也可能只是移动了代码行，使同一个错误的位置变化。若每轮反馈都是一段独立聊天文本，用户很难知道哪些问题已解决、仍存在或新出现。
+
+PADA 的 `recheck` 使用不依赖行列号的编译问题指纹，并比较前后测试状态，显式生成“已解决 / 仍存在 / 新出现 / 测试转为通过 / 测试退化”的差异报告。
+
+### 1.4 痛点带来的产品要求
+
+因此，本项目的核心约束是：
+
+1. 编译和测试事实必须来自真实工具执行，不能由模型推测。
+2. 能由 Rust 稳定计算的解析、分类、状态和预算逻辑，不交给模型决定。
+3. 默认逐级提示，不自动修改学生源文件。
+4. 模型是可选增强；未配置模型、调用失败或预算耗尽时，基础诊断仍可工作。
+5. 每轮诊断必须可追溯、可恢复，并能与下一轮确定性比较。
+6. 学生代码是不可信输入，执行必须有超时、资源、输出和取消边界。
 
 ---
 
-## 3. 场景定制：PADA 要做的专用能力
+## 2. 场景定制方案
 
-### 3.1 证据驱动的诊断
+### 2.1 Rust 专用的证据优先诊断管线
 
-PADA 先编译、再测试，先收集证据、再生成解释。每条结论都应能回到以下至少一种来源：
+PADA 没有让模型“阅读代码后猜错误”，而是先运行 Rust 工具链：
 
-- rustc/Cargo 的结构化诊断；
-- 测试的输入、期望输出、实际输出、退出状态；
-- PADA 内置且可测试的错误码与知识点映射；
-- 在上述证据约束下生成并经 Rust 校验的模型结果。
+- 单文件通过 `rustc --error-format=json` 编译；
+- Cargo 项目通过 `cargo check/build --message-format json` 检查，并从 artifact 消息中定位可执行目标；
+- Cargo 项目测试通过 `cargo test --no-fail-fast` 执行；
+- 外部作业用例使用 stdin/stdout 契约逐项运行。
 
-证据优先级为：
+`analysis::error_parser` 将 JSON 诊断解析为 `RustcDiagnostic`，保留错误码、主位置、精确 span、源码高亮、note/help、建议替换及适用性。解析器也保留文本诊断回退路径，避免部分工具输出缺失 JSON 时完全失去诊断。
+
+随后，`analysis::classifier` 使用 Rust 代码中的静态规则完成错误码到 `KnowledgePoint` 的映射。例如 E0382 映射为 `Ownership`，E0499/E0502 映射为 `Borrowing`，E0004 映射为 `PatternMatching`。未知错误允许保持“待分析”，而不是伪造高置信度标签。
+
+证据优先级固定为：
 
 ```text
-编译器与构建结果 > 可复现的测试结果 > 内置静态映射 > LLM 语义判断
+rustc / Cargo 结果 > 实际测试结果 > 内置映射 > LLM 语义判断
 ```
 
-低优先级来源不得覆盖高优先级事实。
+低优先级信息只能增强解释，不能改写高优先级事实。
 
-### 3.2 Rust 知识点映射
+### 2.2 五级提示控制，而不是一次性答案生成
 
-系统把诊断映射到有限的 `KnowledgePoint` 集合，例如所有权、借用、生命周期、Trait、泛型、迭代器、`Option`、`Result`、模式匹配、集合、错误处理、类型系统、语法、名称解析和算法逻辑。
+提示等级由 `HintLevel` 枚举表示，并由 Rust 控制状态转换：
 
-编译问题优先由 rustc 错误码和明确消息进行静态映射。测试失败只有在需要语义理解时才交给模型辅助判断；Rust 端只接受预定义枚举，证据不足时允许保持未知。
-
-### 3.3 五级教学提示
-
-| 等级 | 用户看到的内容 | 教学目的 |
-|---|---|---|
-| 1 | 错误类别 | 先判断问题属于编译还是逻辑阶段 |
-| 2 | 错误位置与直接证据 | 学会定位相关代码和阅读工具输出 |
-| 3 | 相关知识点 | 建立错误现象与 Rust 概念的联系 |
-| 4 | 修改方向与自检问题 | 给出行动路径但保留实现空间 |
-| 5 | 最小参考方案 | 在用户明确需要时帮助越过阻塞点 |
-
-Level 1–2 必须完全由确定性逻辑生成。Level 3–4 可以由模型增强，但不得输出完整题解；Level 5 才能使用模型或编译器建议生成参考方案。模型不可用、调用失败或预算不足时，基础诊断仍然可用。
-
-### 3.4 多轮学习闭环
-
-`recheck` 重新读取用户修改后的代码并比较前后两轮结果。编译问题使用不依赖行列号的稳定指纹，区分“已解决”“仍存在”“新出现”；测试只在前后两轮都实际执行时比较状态，不对未执行的测试做推测。
-
-这使交互围绕学习进展展开，而不是产生一组互不关联的聊天回答。
-
-### 3.5 面向题目的边界测试
-
-模型可以根据题目和代码生成候选边界测试，但生成结果必须解析为受限的 `TestCase` JSON，并由真实程序执行后才能成为诊断证据。模型不能自行宣布测试通过或代码正确。
-
-### 3.6 可审计、可恢复、可控成本
-
-每轮保存输入、工具调用、输出摘要、Agent 决策、模型交互和用量。用户可以恢复会话、查看轨迹或只回放已保存报告。模型调用必须受 profile、上下文窗口、Token 预算和成本统计控制。
-
----
-
-## 4. 产品特点
-
-### 4.1 确定性逻辑全部由 Rust 程序完成
-
-只要结果能够可靠计算或验证，就不交给模型猜测。例如：
-
-- 调用 `rustc`、`cargo check`、`cargo test` 并判断退出状态；
-- 解析 rustc 错误码、主次位置、源码高亮和 note/help；
-- 判断测试是否通过，区分输出不符、panic、超时和异常退出；
-- 将已知错误码映射到受限的错误类别和 Rust 知识点；
-- 控制五级提示状态、`recheck` 差异和工作流转换；
-- 校验模型生成的 JSON、知识点标签、诊断位置和测试编号；
-- 计算 Token、成本、预算、超时、资源上限和历史累计。
-
-这使相同输入在相同工具链和配置下得到稳定、可测试、可解释的基础结果。LLM 只负责题目语义、复杂测试失败解释、候选边界测试和高等级自然语言提示。
-
-### 4.2 省 Token，基础诊断零模型调用
-
-编译、测试、分类、静态知识点映射和 Level 1–2 提示不调用模型，因此常规基础诊断的模型用量是 **0 Token**。只有用户请求 Level 3–5 增强、测试语义映射或边界测试时才按需调用；相同通用知识点讲解允许缓存复用，缓存命中同样是 0 Token。
-
-Token 效率用以下指标验收：
-
-```text
-平均每次成功模型调用 Token
-= Σ API 返回的 (input_tokens + output_tokens) / 成功调用次数
-```
-
-指标必须按模型、profile、任务类型和 PADA 版本分别统计，不能把测试桩数据或不同模型混成一个营销数字。当前仓库没有可作为产品基准的真实 PADA API 用量样本，因此不宣称已经达到某个平均值；V1 发布基准的目标是：
-
-- 普通单文件、单个问题的 Level 3–4 增强，平均每次成功调用不超过 **4,000 Token**；
-- Level 1–2 的基础诊断与 `recheck`、缓存命中不新增模型 Token；Level 3–5 的 `recheck` 是否调用模型取决于当前提示等级、证据变化和缓存状态；
-- Level 5、批量失败分析和生成 5–8 个边界测试单独统计，不纳入上述轻量提示均值。
-
-实际均值应由 `UsageTracker` 基于 API `usage` 自动生成，并在报告中同时展示样本数、输入均值、输出均值和总 Token 均值。4,000 Token 是 V1 的设计预算与验收目标，不是尚未测量就对外声称的实测值。
-
-### 4.3 安全性高，模型和学生代码都受约束
-
-安全性包含两类边界：
-
-1. **执行安全**：学生代码视为不可信输入，使用随机临时产物、墙钟超时、内存/进程/文件/输出限制，并在 Linux/WSL2 上优先通过 bubblewrap 隔离文件系统和网络；取消时回收子进程及后代。
-2. **模型安全**：API key 不进入报告和轨迹摘要；模型只接收任务所需上下文；结构化输出必须由 Rust 校验；虚构位置、非法知识点、截断响应和取消后的半成品一律不进入诊断结果。
-
-PADA 不自动改写学生源码，不执行模型生成的修复命令，也不把模型判断当作编译或测试事实。所有模型调用还受到上下文、输出上限、会话预算和周期预算控制。
-
-### 4.4 教学过程可控且可追溯
-
-用户决定何时升级提示，系统记录每轮证据、提示等级、工具调用和修改后的结果变化。教师、助教和学习者看到的是同一条可回放的证据链，而不是无法复现的一次聊天回答。
-
----
-
-## 5. 核心交互流程
-
-### 5.1 用户输入
-
-最小输入包括：
-
-- 题目描述：UTF-8 Markdown 或文本；
-- 学生提交：一个 `.rs` 文件，或包含 `Cargo.toml` 的 Cargo 项目。
-
-可选输入包括：stdin/stdout JSON 测试、Cargo 项目自身测试、多二进制项目的 `--bin` 目标、初始提示等级、诊断深度、执行限制、模型 profile、预算和历史会话。
-
-典型入口：
-
-```bash
-pada diagnose --problem problem.md --code student.rs --tests tests.json
-pada diagnose --problem problem.md --project ./student_project --bin app
-```
-
-### 5.2 标准流程
-
-```text
-读取并校验输入
-  ↓
-加载执行策略、模型配置、预算和恢复上下文
-  ↓
-rustc / cargo check
-  ├─ 编译失败 → 解析诊断 → 分类与知识点映射
-  └─ 编译成功 → cargo test / 外部用例 → 分析失败证据
-  ↓
-按当前等级生成提示
-  ↓
-展示终端报告并保存会话、轨迹和用量
-  ↓
-用户选择：升级提示 / 修改后 recheck / 更换测试 / 生成边界用例 / 导出 / 退出
-```
-
-预计超过 3 秒的阶段要显示具体进度。编译、测试和模型请求均支持协作式取消；取消后应安全回收子进程并保留可恢复的检查点。
-
-### 5.3 用户看到的输出
-
-终端报告先展示编译和测试总览，再按问题展示诊断卡片。每张卡片至少包含：
-
-- 问题类型：编译错误或逻辑错误；
-- 原始证据：错误码、消息、文件位置，或测试输入与期望/实际输出；
-- 相关知识点；
-- 当前等级允许展示的提示；
-- 模型增强不可用时的明确原因，而不是伪造结果。
-
-执行 `recheck` 后，报告额外展示问题和测试状态变化。用户还可以导出 Markdown 报告，查看 Token、成本、预算，以及恢复或回放带完整工具和决策轨迹的会话。
-
-### 5.4 多轮命令
-
-| 命令 | 作用 |
-|---|---|
-| `next` / `hint 1..5` | 升级或切换提示等级 |
-| `recheck` | 重新诊断修改后的代码并显示差异 |
-| `show` | 重显当前报告 |
-| `test <file>` | 替换测试并从 Level 1 重新诊断 |
-| `case` | 生成候选边界测试 |
-| `effort` | 调整后续诊断深度 |
-| `usage` | 查看用量和成本 |
-| `config` | 配置或切换模型 profile |
-| `save` | 导出会话 |
-| `exit` | 保存状态并退出 |
-
-恢复历史、替换测试或开始新的诊断时，提示等级回到 Level 1，避免沿用旧等级而无意暴露更强提示。
-
----
-
-## 6. 功能清单与优先级
-
-以下优先级表示建设和验收顺序，不表示当前代码完成状态。P0–P2 均属于 V1；只有 P0 闭环可靠后，才继续扩展后续能力。
-
-### P0：最小教学诊断闭环
-
-1. 读取题目与 Rust 单文件提交；
-2. 调用 `rustc`，解析结构化错误码、消息和位置；
-3. 对编译错误进行确定性分类和知识点映射；
-4. 读取并执行 stdin/stdout 测试，判断通过、输出不符或运行异常；
-5. 生成 Level 1–4 基础提示，默认不修改源代码；
-6. 在 CLI 展示证据、知识点和提示；
-7. 用户修改后执行 `recheck`，显示前后差异；
-8. 为上述确定性逻辑建立单元测试和真实 Rust fixture。
-
-P0 的验收标准是：不配置 LLM 也能完成“发现问题—理解证据—获得修改方向—自行修改—重新验证”的闭环。
-
-### P1：完整的 Rust 作业场景
-
-1. Cargo 多文件项目、原生 `cargo test` 和多二进制选择；
-2. 五级提示和多轮导师命令；
-3. OpenAI Chat Completions 兼容模型接入，用于 Level 3–5 语义增强；
-4. 生成、校验并执行候选边界测试；
-5. Markdown 报告导出；
-6. 不可信学生代码的临时产物、超时、资源限制、输出截断和沙箱策略；
-7. 不同诊断深度的统一 `EffortPolicy`。
-
-### P2：V1 发布所需的 Agent 基础设施
-
-1. **R3 模型配置**：命名 profile、endpoint、API key、模型名、上下文长度、reasoning 协议、任务输出上限和输入/输出单价；
-2. **R4 进度与取消**：阶段进度、逐测试进度、协作式取消、子进程终止与资源释放；
-3. **R5 历史与轨迹**：保存、加载、恢复和非重执行回放，记录工具参数、输出、决策依据及模型交互；
-4. **R6 Token 与成本**：API 返回用量、单次/会话/历史累计、成本换算、会话与周期预算中断。
-
-P2 虽排在诊断闭环之后，但全部是 V1 的发布门槛，不是可选增强。
-
-### V2：当前不主动实现
-
-- 正式的用户知识掌握模型；
-- 遗忘衰减和长期薄弱点识别；
-- 多语言后端；
-- Web、IDE、班级管理和云执行服务。
-
----
-
-## 7. 数据源与数据治理
-
-### 7.1 数据清单
-
-| 数据 | 来源 | 用途 | 可信边界 |
+| 等级 | 内容 | 主要数据来源 | 是否允许模型增强 |
 |---|---|---|---|
-| 题目描述 | 用户本地文件 | 提取约束、理解任务、生成提示与候选测试 | 作为上下文，不代表代码正确性 |
-| Rust 单文件/Cargo 项目 | 用户本地提交 | 编译、测试、定位和上下文提取 | 视为不可信可执行输入 |
-| rustc/Cargo JSON 诊断 | 本机 Rust 工具链 | 错误码、消息、span、note/help 和构建结果 | 编译事实的首要来源 |
-| Cargo 原生测试 | 提交项目 | 验证项目内部行为 | 结果可信，测试覆盖度不保证完整 |
-| stdin/stdout 测试 | 用户 JSON 文件 | 黑盒行为验证 | 输入与期望值由提供者负责 |
-| 候选边界测试 | LLM 生成 | 补充边界覆盖 | 必须校验并真实执行，生成文本不是事实 |
-| 错误码与知识点映射表 | PADA 源码与测试 | 确定性分类和教学映射 | 版本化、可审查、可回归测试 |
-| 模型响应与 usage | 配置的模型服务 | 语义增强、测试生成、Token 统计 | 内容必须校验；用量以 API 响应为准 |
-| 模型 profile | 本地 `config.toml` | 连接、上下文、reasoning、价格和输出限制 | API key 不进入报告和日志摘要 |
-| 会话、轨迹和报告 | PADA 本地生成 | 恢复、回放、审计和导出 | 含代码与模型内容，由用户控制存储位置 |
-| 学习画像 | 本地实验数据 | V2 个性化实验 | 不作为 V1 诊断事实或正式测评结果 |
+| Level 1 `Category` | 编译错误或逻辑错误 | 编译状态、测试状态 | 否 |
+| Level 2 `Location` | 文件位置、span 或失败用例 | `RustcDiagnostic`、`TestResult` | 否 |
+| Level 3 `Concept` | 相关 Rust 知识点、通用例子、自检问题 | 静态映射；复杂测试失败可由模型补充 | 可选 |
+| Level 4 `Direction` | 针对当前证据的修改方向 | 错误码方向表、失败输入/期望/实际 | 可选 |
+| Level 5 `Solution` | 最小参考步骤与关键片段 | 已验证证据下的模型生成或编译器建议 | 可选 |
 
-### 7.2 外部测试格式
+技术实现上，`analysis::hint` 总能生成确定性基础提示；`agent::solution::SolutionHintService` 只为 Level 3–5 做按需增强。Level 3 的提示词只允许讲通用概念和不同于本题的示例；Level 4 禁止输出完整修正版；Level 5 才允许给最小相关代码片段。
 
-V1 的外部测试采用单程序 stdin/stdout 协议：
+这套门控确保基础诊断为零模型调用，也让用户能够通过 `next` 或 `hint 1..5` 主动决定暴露多少信息。
+
+### 2.3 针对编译器位置的模型约束与结果校验
+
+通用模型最容易出现的风险之一是“解释得像对的，但引用了不存在的位置”。PADA 在生成 Level 4 编译提示前，为 rustc 的主 span 和关联 span 分配 `P0`、`S0` 等证据 ID，并把精确行列、标签与高亮文本传入模型。模型必须返回带 `anchor` 和 `related_spans` 的 JSON：
 
 ```json
-[
-  {
-    "name": "empty_input",
-    "input": "\n",
-    "expected_output": "0"
-  }
-]
+{
+  "anchor": "P0",
+  "related_spans": ["S0"],
+  "content": "Markdown 提示"
+}
 ```
 
-程序必须正常退出，且 stdout 去除首尾空白后与 `expected_output` 一致才算通过。异常退出、超时和输出不符必须作为不同证据保存，但面向初学者都归入顶层 `LogicError`。
+Rust 端验证 ID 是否真实存在、主锚点是否正确、内容是否显式引用锚点。未知 ID、重复/缺失编号、空内容、非正常 `finish_reason` 或被长度上限截断的响应都不会进入诊断缓存和最终报告。
 
-### 7.3 数据使用原则
+对于测试失败，模型只能从预定义 `KnowledgePoint` 枚举中选择最多三个标签；无法识别的标签被丢弃，越界用例编号不会改变其他用例的诊断。批量提示按原始测试编号重新排序和逐项校验，避免不同失败用例之间串线。
 
-- 只读取诊断所需的题目、Rust 源码和测试，不扫描无关用户目录；
-- Cargo 上下文跳过构建目录和符号链接，并受 `EffortPolicy` 的文件、行数和字节上限约束；
-- 发送给外部模型前按任务裁剪上下文，并保留诊断所需的首尾和位置证据；
-- API key 只用于认证，不写入报告或工具输出；
-- Token 数只读取 API 响应，本地保守估算仅可用于上下文裁剪，不进入计费；
-- 旧会话缺失新增字段时使用兼容默认值，避免因格式演进无法回放。
+### 2.4 面向学习闭环的多轮状态与差异诊断
+
+`DiagnosisSnapshot` 在每轮结束时提取两类稳定状态：
+
+- 编译问题指纹：错误码 + 消息 + 文件，不把易变化的行列号作为身份；
+- 测试状态：用例名到通过/失败的映射，且只在前后两轮都实际执行过测试时比较。
+
+用户执行 `recheck` 后，`DiagnosisDiff` 生成已解决、新出现、仍存在、测试改善、测试退化和仍失败六类变化。新测试文件或恢复旧会话时提示等级回到 Level 1，避免沿用高等级提示而意外泄露答案。
+
+每一步还会写入 `SessionStep`：用户输入、工具调用参数与输出、Agent 决策依据、模型请求/响应以及用量。`resume` 根据 `SessionContext` 重建诊断，`replay` 只读取保存的报告，不重新执行学生代码或调用模型。
+
+### 2.5 为学生代码和长任务定制的执行边界
+
+`tools::process` 是编译器、Cargo 和学生程序共用的受控子进程层：
+
+- 墙钟超时，并在 Unix 上为子进程建立进程组，取消或退出时回收整个进程组；
+- stdout/stderr 并行排空且按字节截断，避免管道死锁和无限输出耗尽内存；
+- Linux 上使用 `setrlimit` 限制地址空间、CPU、文件大小、文件描述符和学生程序可增加的任务数；
+- `SandboxMode::Auto` 优先使用 bubblewrap 隐藏用户主目录、只读挂载提交、隔离网络及 PID/IPC/UTS；不可用时明确警告并退回资源限制；
+- `SandboxMode::Required` 无法进入 bubblewrap 时拒绝运行，`Off` 则只关闭文件系统/网络隔离，不关闭超时和资源限制；
+- 单文件产物和 Cargo target 使用 `TempDir`，避免污染学生目录并通过 RAII 自动清理。
+
+进度按“读取输入—编译—分析/测试—验证—报告/模型”等具体阶段展示。模型调用运行在工作线程中，主线程轮询终端取消命令；`AtomicBool` 将取消信号传给流式响应解析器。已完成的会话步骤会在取消前保存，便于恢复。
 
 ---
 
-## 8. 技术设计
+## 3. 系统架构图
 
-### 8.1 设计原则
+### 3.1 总体模块与数据流
 
-1. **确定性逻辑优先由 Rust 完成**：编译、运行、判断、分类、映射、状态、提示等级、用量和预算不依赖 LLM。
-2. **LLM 只处理语义任务**：理解题目、补充测试、解释复杂失败和润色高等级提示。
-3. **模型输出必须受限**：结构化输出由 Rust 解析，标签限制在领域枚举内，失败时退回确定性结果。
-4. **核心业务可测试**：I/O 与纯逻辑分离，领域类型代替无语义字符串，避免把规则堆在 `main.rs`。
-5. **不过度抽象**：V1 只实现 Rust，不为尚未确定的多语言需求设计复杂插件体系。
+```mermaid
+flowchart TB
+    U[学习者 / CLI] --> CLI[main.rs<br/>参数解析、交互循环、流程编排]
 
-### 8.2 总体架构
+    subgraph INPUT[输入与配置]
+        A[题目 Markdown]
+        S[Rust 单文件 / Cargo 项目]
+        T[stdin/stdout JSON 用例]
+        C[config.toml / Model Profile]
+        H[历史 Session]
+    end
 
-```text
-CLI / main.rs
-  │
-  ├─ 输入、配置与会话装配
-  │
-  └─ DiagnosticEngine
-       ├─ CompilerTool ── rustc / cargo check / cargo test
-       ├─ Runner / TestRunner ── stdin/stdout 用例
-       ├─ Parser / Classifier ── 诊断解析、分类、知识点映射
-       ├─ Hint Service ── 五级基础提示与可选模型增强
-       └─ Diff / Report ── 多轮差异与终端/Markdown 输出
+    A --> CLI
+    S --> CLI
+    T --> CLI
+    C --> CLI
+    H --> CLI
 
-横切能力
-  ├─ Model Config / Effort Policy
-  ├─ Progress / Cancellation / Sandbox
-  ├─ History / Trace / Storage
-  └─ Usage / Cost / Budget
+    CLI --> WF[agent::workflow<br/>DiagnosticEngine]
+
+    subgraph DET[确定性诊断核心]
+        CT[tools::compiler<br/>rustc / cargo check/build/test]
+        PS[tools::process<br/>超时、取消、资源限制、沙箱]
+        RN[tools::runner<br/>外部用例执行与判定]
+        EP[analysis::error_parser<br/>JSON / 文本诊断解析]
+        CL[analysis::classifier<br/>错误分类与知识点映射]
+        HI[analysis::hint<br/>Level 1-5 基础提示]
+        DF[analysis::diff<br/>跨轮稳定差异]
+    end
+
+    WF --> CT
+    CT --> PS
+    WF --> RN
+    RN --> PS
+    CT --> EP --> CL --> HI
+    RN --> CL
+    CLI --> DF
+
+    HI --> RP[report<br/>DiagnosticReport]
+    DF --> RP
+
+    subgraph SEM[可选语义增强]
+        CX[agent::context<br/>题目规则压缩与源码裁剪]
+        TM[agent::test_analysis<br/>测试失败知识点映射]
+        SH[agent::solution<br/>分层提示、缓存、结果校验]
+        TG[tools::test_gen<br/>候选边界测试]
+        LC[agent::llm<br/>OpenAI 兼容客户端 / SSE]
+    end
+
+    CLI --> CX
+    CL --> TM
+    HI --> SH
+    CX --> TM
+    CX --> SH
+    CX --> TG
+    TM --> LC
+    SH --> LC
+    TG --> LC
+    TM --> RP
+    SH --> RP
+    TG -. 经 Rust 校验后加入用例集 .-> T
+
+    subgraph INFRA[Agent 基础设施]
+        CFG[config<br/>Profile / EffortPolicy]
+        PR[agent::progress + model_task<br/>进度 / 协作式取消]
+        HS[history<br/>步骤、轨迹、恢复、回放]
+        US[telemetry<br/>Token、成本、预算]
+        DS[storage<br/>统一本地数据目录]
+    end
+
+    C --> CFG --> LC
+    CLI --> PR
+    CT --> HS
+    RN --> HS
+    LC --> HS
+    LC --> US
+    HS --> DS
+    US --> DS
+    RP --> DS
+    RP --> OUT[终端报告 / Markdown]
+    DS --> OUT
 ```
 
-`DiagnosticEngine` 是确定性编译与测试的统一入口，负责临时编译产物的生命周期。CLI 只负责参数解析、依赖装配、交互编排和输出，不应继续吸收可独立测试的业务规则。
+图中的实线表示当前诊断主流程，虚线表示生成测试必须先经过结构校验、再由真实程序执行，不能直接成为结论。模型分支整体是可选的；移除 `SEM` 后，编译、测试、Level 1–4 基础提示、报告和多轮差异仍然可以工作。
 
-### 8.3 模块划分
+### 3.2 模块职责
 
-| 模块 | 职责 |
-|---|---|
-| `main.rs` | CLI 初始化、配置装配、启动工作流和结果输出 |
-| `models` | 题目、提交、诊断、错误类别、知识点和提示等级 |
-| `agent::workflow` | `DiagnosticEngine`、提交目标、执行限制、编译产物生命周期、测试和二次验证 |
-| `tools::compiler` | 单文件 rustc、Cargo check/build/test 和 Cargo 消息解析 |
-| `tools::runner` | 运行程序、喂入测试、收集输出和判定结果 |
-| `tools::process` | 子进程、沙箱、资源限制、超时、输出截断和取消 |
-| `analysis::error_parser` | rustc/Cargo JSON 诊断解析及文本兼容回退 |
-| `analysis::classifier` | 错误分类和有限知识点映射 |
-| `analysis::hint` | 五级基础提示与展示文本 |
-| `analysis::diff` | 前后轮诊断快照和稳定差异 |
-| `agent::llm` / `model_task` | 模型协议、流式响应、统一调用记录和失败处理 |
-| `agent::solution` / `test_analysis` | 高等级提示增强和测试失败语义映射 |
-| `agent::interaction` / `progress` | 导师命令、阶段进度、逐步执行和协作取消 |
-| `tools::test_gen` | 候选测试生成、JSON 提取与校验 |
-| `report` | 终端文本、彩色文本和 Markdown 报告 |
-| `config` | 命名模型 profile、TOML 配置、向导和 `EffortPolicy` |
-| `history` | 会话上下文、步骤、工具轨迹、决策和模型交互 |
-| `telemetry` | Token、成本、会话/周期预算和历史累计 |
-| `storage` | 数据根目录、报告、会话、配置和用量文件路径 |
-| `memory` | V2 实验性学习证据与画像，不进入 V1 核心依赖 |
+| 模块 | 核心职责 | 明确不负责 |
+|---|---|---|
+| `main.rs` | CLI 参数、`diagnose/resume/history/replay` 子命令、导师交互、调用库模块并输出结果 | rustc 解析规则、错误码映射、测试判定等领域逻辑 |
+| `models.rs` | `Assignment`、`TestResult`、`Diagnostic`、`ErrorCategory`、`KnowledgePoint`、`HintLevel` 等跨模块领域类型 | IO、网络和工作流 |
+| `agent::workflow` | 统一单文件/Cargo 两种提交，编排编译、测试与重复验证 | CLI 展示和模型提示生成 |
+| `tools::compiler` | 构造 rustc/Cargo 命令，收集编译输出、Cargo artifact 和原生测试结果 | 解释错误含义 |
+| `tools::runner` | 向学生程序传入 stdin、捕获输出、按退出状态与 stdout 判定用例 | 推断算法原因 |
+| `tools::process` | 所有子进程共享的超时、输出、资源、沙箱和回收策略 | Rust 诊断语义 |
+| `analysis::error_parser` | 将 rustc/Cargo JSON 或文本转换为结构化诊断 | 教学表达 |
+| `analysis::classifier` | 确定性错误分类、错误码/消息到知识点映射 | 生成完整修复 |
+| `analysis::hint` | 提示等级转换和每级基础内容 | 网络模型调用 |
+| `analysis::diff` | 捕获轮次快照并比较问题、测试状态变化 | 重新执行代码 |
+| `agent::context` | 压缩题目规则，按策略和错误位置选取源码 | 判断程序对错 |
+| `agent::test_analysis` | 可选地把黑盒失败映射到受限知识点，并校验模型 JSON | 改变测试执行事实 |
+| `agent::solution` | Level 3–5 模型增强、批处理、缓存、锚点和完整性校验 | Level 1–2 事实判断、源文件写入 |
+| `agent::llm` | OpenAI Chat Completions 兼容请求、reasoning 适配、SSE 流解析、usage 提取 | 决定预算或工作流状态 |
+| `tools::test_gen` | 构建边界测试请求并解析、限制、保存候选 JSON | 宣布候选测试或提交正确 |
+| `config` | 模型 profile、输出上限、reasoning 协议、诊断深度策略与配置向导 | 硬编码具体模型服务 |
+| `history` | 会话上下文、步骤、工具轨迹、决策、模型交换、保存/加载/回放 | 回放时重新执行外部动作 |
+| `telemetry` | API usage 记录、单次/会话/历史累计、成本和预算阻断 | 本地猜测精确 Token 数 |
+| `report.rs` | 终端文本、分页/颜色、Markdown 报告 | 诊断和提示决策 |
+| `storage.rs` | 统一管理配置、报告、自动会话、导出会话和用量文件 | 领域分析 |
+| `memory` | 实验性学习反馈与画像 | V1 基础诊断的必需输入 |
 
-### 8.4 关键数据结构
+### 3.3 主流程时序
 
-| 类型 | 关键字段或职责 |
-|---|---|
-| `Assignment` | 题目标题、原始 Markdown 描述 |
-| `SubmissionTarget` | 单文件路径或 Cargo 项目路径及可选 bin |
-| `DiagnosisRequest` | 本轮提交目标、测试与执行参数 |
-| `ExecutionLimits` | 编译/运行超时、内存、进程和输出上限、沙箱模式 |
-| `EffortMode` / `EffortPolicy` | 诊断深度及解析后的源码范围、测试和验证策略 |
-| `RustcDiagnostic` | severity、错误码、消息、主/次 span、源码高亮、note/help |
-| `ErrorCategory` | `CompileError`、`LogicError` |
-| `KnowledgePoint` | 受限的 Rust/算法知识点枚举 |
-| `Diagnostic` | 错误类别、知识点集合、置信度 |
-| `TestCase` | 名称、stdin、期望 stdout |
-| `TestResult` | 通过状态、期望/实际输出、可选运行异常 |
-| `HintLevel` / `Hint` | 当前提示等级和该等级允许展示的内容 |
-| `CompileReportEntry` | 原始编译证据、分类结果和提示 |
-| `TestReportEntry` | 测试证据、分类结果和提示 |
-| `DiagnosticReport` | 编译项、测试失败项、测试总览和可选轮次差异 |
-| `DiagnosisSnapshot` / `DiagnosisDiff` | 可稳定比较的前后轮证据与变化 |
-| `ModelConfig` | endpoint、key、模型、上下文、reasoning、价格、任务输出上限 |
-| `Session` / `SessionStep` | 恢复上下文、用户输入、工具调用、决策和模型交互 |
-| `UsageRecord` / `UsageTracker` | API 用量、成本、累计值和预算检查 |
+```mermaid
+sequenceDiagram
+    actor User as 学习者
+    participant CLI
+    participant Engine as DiagnosticEngine
+    participant Tool as Compiler / Runner
+    participant Analysis as Parser / Classifier / Hint
+    participant Model as 可选 LLM
+    participant Store as Session / Usage / Report
 
-核心关系为：
+    User->>CLI: 题目 + 单文件/Cargo 项目 + 可选测试
+    CLI->>Store: 保存可恢复检查点
+    CLI->>Engine: DiagnosisRequest
+    Engine->>Tool: rustc 或 cargo check/build
+    Tool-->>Engine: CompileOutput
 
-```text
-Assignment + DiagnosisRequest
-  → DiagnosticEngine
-  → RustcDiagnostic / TestResult
-  → Diagnostic
-  → Hint
-  → DiagnosticReport
-  → DiagnosisSnapshot + SessionStep + UsageRecord
+    alt 编译失败
+        Engine->>Analysis: 解析诊断、分类、映射知识点
+        Analysis-->>CLI: 编译诊断与基础提示
+    else 编译成功且策略允许测试
+        Engine->>Tool: cargo test 和/或外部用例
+        Tool-->>Engine: Vec<TestResult>
+        Engine->>Analysis: 失败分类与基础提示
+        Analysis-->>CLI: 测试诊断
+    end
+
+    opt Level 3-5 且模型已配置且预算可用
+        CLI->>Model: 受限上下文 + 确定性证据
+        Model-->>CLI: 流式内容 + finish_reason + usage
+        CLI->>CLI: JSON/编号/锚点/完整性校验
+    end
+
+    CLI->>Store: 工具轨迹 + 决策 + 用量 + 报告
+    CLI-->>User: 当前等级诊断
+    User->>CLI: 修改代码后 recheck
+    CLI->>Engine: 重新编译与测试
+    CLI->>Analysis: 新旧 DiagnosisSnapshot 比较
+    Analysis-->>User: 已解决 / 仍存在 / 新出现 / 测试变化
 ```
 
-`ErrorCategory` 面向初学者只保留两个顶层分类：编译阶段发现的问题是 `CompileError`；编译通过后由测试或执行发现的输出不符、panic、超时和边界问题是 `LogicError`。更具体的差异保留在原始证据和 `KnowledgePoint` 中，避免用过多互斥类别增加理解成本。
+### 3.4 关键数据结构
 
-### 8.5 诊断状态与分支
+| 类型 | 关键字段 | 架构作用 |
+|---|---|---|
+| `Assignment` | `title`, `description` | 题目语义上下文；不参与编译事实判断 |
+| `SubmissionTarget` | `SingleFile(PathBuf)` 或 `CargoProject { root, selected_bin }` | 用枚举保证提交模式互斥，决定 rustc/Cargo 路径 |
+| `ExecutionLimits` | sandbox、编译/运行超时、内存、进程数、输出上限 | 从 CLI 一次性传入确定性执行层 |
+| `CompileOutput` | `success`, `stdout`, `stderr`, `exit_code` | 保留一次工具执行的原始事实；学生代码编译失败是正常结果而非 PADA 自身错误 |
+| `RustcDiagnostic` | `severity`, `code`, `message`, `location`, `spans`, `children` | 错误分类、位置展示和模型锚点的唯一编译证据对象 |
+| `DiagnosticSpan` | 文件、起止行列、主/次标记、标签、高亮、建议替换 | 区分根因位置和关联位置，约束模型不能虚构引用 |
+| `TestCase` | `name`, `input`, `expected_output` | stdin/stdout 黑盒测试契约 |
+| `TestResult` | `passed`, `actual_output`, `expected_output`, `runtime_error` | 统一 Cargo 测试和外部用例的可观察结果 |
+| `Diagnostic` | `category`, `knowledge_points`, `confidence` | 将原始证据归一化为教学分类；置信度表达映射确定程度 |
+| `ErrorCategory` | `CompileError`, `LogicError` | 面向初学者的稳定顶层分类；panic 等细节保留在运行证据中 |
+| `KnowledgePoint` | 所有权、借用、生命周期、Trait、迭代器、Option 等有限枚举 | 防止模型产生不可控标签，并作为提示与未来学习画像的连接点 |
+| `HintLevel` / `Hint` | 五级枚举 + 当前内容 | 由程序保证不会发生非法提示级别 |
+| `DiagnosticReport` | 编译条目、测试条目、测试总览、`DiagnosisDiff` | 聚合终端和 Markdown 共用的展示模型 |
+| `DiagnosisSnapshot` / `DiagnosisDiff` | 稳定编译指纹、测试状态及六类差异 | 支持 `recheck` 教学闭环 |
+| `ModelConfig` / `EffortPolicy` | endpoint、上下文、reasoning、价格；源码范围、测试与验证次数 | 分离服务配置与每轮执行策略 |
+| `LlmResponse` | 内容、输入/输出 Token、模型、finish reason、耗时 | 同时服务内容校验、用量统计和轨迹审计 |
+| `Session` / `SessionStep` | 上下文、输入、工具调用、决策、模型交换、用量 | 恢复、历史查看和非重执行回放 |
+| `UsageRecord` / `UsageTracker` | 单次 usage、会话/历史累计、预算、已提交记录数 | 避免重复计费，并在后续模型调用前阻断超预算请求 |
 
-逻辑状态如下，具体实现可以由工作流对象和结果类型表达，不要求集中到一个超大状态枚举：
+核心关系可以简化为：
 
 ```text
-InputReady
-  → Compiling
-      ├─ CompileFailed → Analyzing
-      └─ Compiled → Testing → Analyzing
-  → BuildingReport
-  → TutorLoop
-      ├─ RaiseHint → BuildingReport
-      ├─ Recheck → Compiling
-      ├─ ReplaceTests → Compiling
-      └─ Save / Exit
-
-任一长任务 → Cancelled → 回收资源并保存检查点
-系统错误 → Failed；学生代码编译失败仍是正常诊断结果
+Assignment + SubmissionTarget + ExecutionLimits
+                    │
+                    ▼
+            DiagnosticEngine
+          ┌─────────┴─────────┐
+          ▼                   ▼
+   RustcDiagnostic         TestResult
+          └─────────┬─────────┘
+                    ▼
+              Diagnostic
+          + HintLevel → Hint
+                    ▼
+            DiagnosticReport
+          ┌─────────┴─────────┐
+          ▼                   ▼
+      SessionStep         Markdown / CLI
+          │
+          └── LlmExchange ── UsageRecord（仅可选模型路径）
 ```
 
-单文件使用 `rustc --error-format=json`。Cargo 项目先执行带 JSON 消息格式的 `cargo check`；需要外部测试时，从 Cargo 构建消息中选择可执行 `bin`。无 bin 的库项目只能运行原生测试；多 bin 项目必须由用户选择，系统不猜测。
+### 3.5 持久化布局与信任边界
 
-### 8.6 LLM 边界
-
-- 基础诊断不依赖模型配置；
-- 每个请求使用独立消息上下文，并按任务限制输入和输出；
-- 结构化任务的响应必须完整、可解析、编号无重复且标签属于内置枚举；
-- 被取消、截断或校验失败的响应不进入报告正文和缓存；
-- Level 4 的具体位置必须锚定在 Rust 提供的诊断 span，模型不能虚构文件或函数；
-- Level 5 才能使用 `suggested_replacement` 等接近答案的证据；
-- 模型失败时保留确定性提示，并记录失败用途、等待时间和错误摘要；
-- 学习画像、错误分类、Token、成本和预算均不交给模型计算。
-
-### 8.7 R3–R6 设计
-
-**R3 模型配置**
-
-配置保存在数据目录的 `config.toml`，支持多个命名 profile 和活动 profile。配置至少包含 endpoint、API key、模型名、上下文长度、reasoning 开关/协议、各任务输出上限以及每百万输入/输出 Token 单价。CLI 可以覆盖活动 profile，导师模式可以创建、编辑、切换和删除 profile。
-
-**R4 进度与取消**
-
-所有可能超过 3 秒的任务展示阶段和当前项。`CancelToken` 在编译、测试和模型调用之间传递；子进程应轮询取消和超时，取消时终止并回收进程及其后代。取消是正常的协作结果，不应遗留临时二进制或半条模型正文。
-
-**R5 历史与轨迹**
-
-`Session` 保存恢复上下文，`SessionStep` 保存用户输入、`ToolCall`、`AgentDecision`、`LlmExchange` 和时间戳。`resume` 可以基于上下文重新诊断；`replay` 只展示已保存的报告快照，不编译、不测试、不调用模型。
-
-**R6 Token、成本与预算**
-
-成功调用的输入/输出 Token 从 API `usage` 读取，并按 profile 单价由 Rust 计算成本。`UsageTracker` 维护单次、会话和历史累计；每次模型调用前检查会话与周期预算，达到预算后阻止后续调用。API 未返回 usage 时标记未知，不以字符数伪造计费记录。
-
-### 8.8 执行安全与错误处理
-
-- 学生代码始终视为不可信输入；
-- 编译产物和 Cargo target 放在随机临时目录，由 `DiagnosticEngine` 管理生命周期；
-- Linux/WSL2 优先使用 bubblewrap 隔离文件系统、网络和进程命名空间；`required` 模式禁止静默降级；
-- 所有平台都使用墙钟超时、内存/文件/进程限制和 stdout/stderr 截断；
-- 沙箱环境只继承 Rust 工具链所需变量，不暴露模型密钥；
-- 编译失败、测试失败是诊断数据；缺失文件、无效配置、工具启动失败等才返回 `PadaError`；
-- PADA 不修改学生源码，也不把模型生成内容自动写成最终提交。
-
-### 8.9 存储结构
-
-数据根目录按 `--data-dir`、`PADA_HOME`、`$HOME/.pada`、当前目录 `.pada` 的顺序发现：
+默认数据目录为 `~/.pada`，可由 `--data-dir` 或 `PADA_HOME` 覆盖：
 
 ```text
-data-root/
+.pada/
 ├── config.toml
 ├── reports/
 ├── sessions/
-│   ├── auto/
+│   ├── auto/          # 最近自动会话，当前上限 20
 │   └── exported/
 ├── usage/
 │   └── history.json
 └── learning/
-    └── profile.json        # V2 实验数据
+    └── profile.json   # V2 实验数据
 ```
 
-自动会话和手动导出分开保存。报告及导出参数只接受受控文件名，父目录由 `DataStore` 决定。
+系统有三条信任边界：
 
-### 8.10 测试策略
-
-重要确定性逻辑必须有单元或集成测试，至少覆盖：
-
-- rustc/Cargo JSON 与文本回退解析；
-- 常见错误码、无码消息、错误分类和知识点映射；
-- 测试通过条件、异常退出、超时和输出截断；
-- 五级提示和导师命令状态变化；
-- `recheck` 的已解决、新出现、仍存在和位置移动；
-- Cargo 多 bin、无 bin 和临时产物生命周期；
-- 模型结构化输出校验、取消、截断和确定性降级；
-- profile 切换、上下文/输出限制和 reasoning 协议；
-- 会话兼容、恢复、回放和轨迹完整性；
-- Token、成本、会话预算和周期预算边界；
-- 沙箱拒绝降级、资源限制和子进程回收。
-
-真实 Rust 程序样例放在 `tests/fixtures/rust/`。修改已有行为时不得删除有效测试来规避回归。
+1. **学生代码不可信**：PADA 可以读取源码用于诊断上下文，但绝不在自身进程内执行它；编译和运行只能经过受控子进程层。
+2. **模型内容不可信**：必须通过 Rust 结构校验和证据校验；模型不能决定编译/测试是否成功。
+3. **本地会话含敏感上下文**：会话可能包含题目、源码、工具输出和模型交互，应由用户控制数据目录权限；API key 只属于模型配置，不应复制到报告或轨迹摘要。
 
 ---
 
-## 9. V1 验收标准
+## 4. 技术选型
 
-V1 可以发布的最低条件是：
+### 4.1 总体原则
 
-1. 对 Rust 单文件和 Cargo 项目都能稳定完成编译与测试诊断；
-2. 每个结论都有可展示的编译器、测试或静态映射依据；
-3. 默认从低等级提示开始，不自动泄露完整答案；
-4. 没有 LLM 时核心闭环仍可用，模型失败时可安全降级；
-5. 用户修改后可以看到确定性的前后差异；
-6. 长任务有具体进度并可以取消，不可信代码受到执行限制；
-7. 会话、轨迹、报告和模型用量可以保存与审计；
-8. profile、Token、成本和预算逻辑有自动化测试；
-9. `main.rs` 只承担入口与编排，业务规则位于可测试模块；
-10. 实现、README 与本文档对 V1 范围和交互描述保持一致。
+PADA 是本地、顺序交互为主的 CLI，而不是高并发服务。技术选型优先考虑：编译期约束、少量依赖、可测试的确定性逻辑、清晰的资源生命周期，以及在没有模型和网络时仍可运行。项目自身使用 Rust 2024 edition；当前 `CompilerTool` 编译学生单文件时默认使用 Rust 2021 edition，可通过库接口调整。
+
+### 4.2 Rust crate 选择
+
+| 模块/需求 | 关键 crate | 选择原因 | 约束与取舍 |
+|---|---|---|---|
+| CLI 参数与子命令 | `clap 4` + `derive` | 通过 Rust 类型声明 `diagnose/resume/history/replay`、互斥参数组、范围校验和帮助文本；解析错误在进入业务流程前暴露 | `main.rs` 仍需负责较多交互编排，但参数合法性无需手写字符串分支 |
+| 领域数据序列化 | `serde 1` + `derive` | 同一组类型可用于测试文件、会话、模型消息、用量和配置；枚举与默认字段支持历史格式演进 | 持久化结构变更时仍需显式考虑向后兼容和 `#[serde(default)]` |
+| JSON | `serde_json 1` | rustc/Cargo JSON、模型请求/响应、SSE 数据、测试用例、会话和用量都以 JSON 为共同边界 | 对外部 JSON 先反序列化再做领域校验，不能把“能解析”当成“可信” |
+| TOML 配置 | `toml 0.8` | 命名 profile 适合人类编辑；endpoint、价格、reasoning 和输出上限比 JSON 更易维护 | API key 当前为本地明文，安全依赖文件权限，不等同于系统密钥库 |
+| HTTP / 模型调用 | `ureq 2` + `json` | 阻塞式 API 与当前同步 CLI 模型匹配，无需引入 Tokio；支持复用 Agent、JSON 请求和读取流式响应 | 不以大规模并发为目标；交互取消通过工作线程、channel 和原子标志补充 |
+| 统一错误 | `thiserror 2` | `PadaError` 能区分 IO、编译工具故障、运行、文件、解析、配置、LLM 和取消，并通过 `#[from]` 保留底层原因 | 学生代码编译失败保存在 `CompileOutput`，不能误用 `Err` 表示正常诊断结果 |
+| 进度显示 | `indicatif 0.17` | 提供终端进度条与可替换的 `ProgressReporter`；测试可使用 `SilentProgress` | 非 TTY 场景应输出稳定文本或静默，不能依赖动画表达关键结果 |
+| 临时产物 | `tempfile 3` | `TempDir` 通过 RAII 保证单文件二进制和 Cargo target 生命周期正确、退出时清理 | 需要把 `TempDir` 保存在 `CompiledSubmission/CargoBuildOutput` 中，防止二进制使用前提前删除 |
+| Unix 进程与终端控制 | `libc 0.2` | 提供 `setpgid/kill/setrlimit/poll/termios`，实现进程组回收、资源限制、取消输入检测和报告分页按键 | 平台相关代码必须使用 `cfg` 隔离；Linux/WSL2 是主要验证环境，其他平台能力会降级 |
+| 中文终端排版 | `unicode-width 0.2` | 按显示宽度而非 UTF-8 字节数对齐知识画像等终端文本 | 只影响展示，不参与领域判断 |
+
+### 4.3 标准库承担的关键能力
+
+没有必要为每个基础问题引入异步或框架依赖：
+
+- `std::process::Command` 启动 rustc、Cargo、bubblewrap 和学生程序；
+- `std::thread` 同时写 stdin、排空 stdout/stderr，并承载可取消的模型请求；
+- `std::sync::{Arc, OnceLock, atomic, mpsc}` 实现 HTTP client 复用、取消信号和流式事件传递；
+- `std::time` 实现墙钟超时、阶段耗时和 Unix 时间戳；
+- `std::fs` 与 `PathBuf` 管理本地配置、报告和历史。
+
+这种选择保持了 CLI 的部署体积和心智负担，也符合当前低并发、单用户工作流。若未来转为 Web 服务或并行批量评测，再评估异步 runtime，而不是提前把 V1 复杂化。
+
+### 4.4 外部工具选择
+
+| 外部工具 | 用途 | 为什么采用 |
+|---|---|---|
+| `rustc` | 单文件编译与结构化错误输出 | 它是 Rust 语言事实的权威来源，JSON 诊断包含错误码和精确 span |
+| Cargo | 多文件项目检查、构建、artifact 发现和原生测试 | 遵循真实项目的 feature、依赖、target 和 test harness 行为，避免 PADA 重建一套不完整的构建系统 |
+| bubblewrap（可选，Linux） | 文件系统只读视图、隐藏用户目录、网络与命名空间隔离 | 单进程、无守护服务，适合本地 CLI；通过 `auto/required/off` 明确可用性与降级策略 |
+
+PADA 不自行下载依赖。沙箱中网络被隔离，Cargo 第三方依赖应由用户先在可信环境准备。bubblewrap 也不是 crate 依赖，系统未安装时 `auto` 会警告降级，`required` 会拒绝执行。
+
+### 4.5 验证策略
+
+技术选型必须由自动测试兜底。当前测试按能力拆分为编译器、解析与分类、提示、运行器、工作流、LLM、配置、历史、进度、用量、报告、交互、存储和端到端测试；真实错误样例放在 `tests/fixtures/rust/`，覆盖所有权、借用、Option、迭代器、模式匹配、运行时异常、逻辑错误和 Cargo 多文件项目。
+
+提交前的基线验证命令为：
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets --all-features
+cargo test --all-targets
+```
+
+其中确定性逻辑——错误码映射、测试判定、提示级别、状态转换、配置 profile、Token/成本/预算和模型输出校验——必须优先拥有单元测试；涉及真实工具链的数据流再由 fixture 与集成测试覆盖。

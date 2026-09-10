@@ -31,13 +31,20 @@ pada --help
 
 ## 快速开始
 
-准备题目描述 `problem.md` 和学生代码 `main.rs`：
+仓库在 `examples/` 中提供了一组可直接诊断的测试用例：
+
+- `reading_group_problem.md` 是一个中等难度的阅读积分与借阅统计题目；
+- `reading_group_student.rs` 是对应的学生提交，其中故意保留了模式匹配、类型系统、可变借用和迭代器使用等多类编译错误。
+
+在项目根目录执行：
 
 ```bash
-pada diagnose --problem problem.md --code main.rs
+pada diagnose \
+  --problem examples/reading_group_problem.md \
+  --code examples/reading_group_student.rs
 ```
 
-PADA 会编译代码并显示 Level 1 诊断。在交互终端中，可以逐步请求更多提示，并在修改代码后重新检查：
+PADA 会编译这份有意写错的示例代码并显示 Level 1 诊断。该示例仅用于体验和测试诊断流程，不是一份可以直接编译的参考答案。在交互终端中，可以逐步请求更多提示，并在修改代码后重新检查：
 
 ```text
 pada[1]> next
@@ -55,8 +62,8 @@ pada diagnose --problem problem.md --project ./student_project
 
 ```bash
 pada diagnose \
-  --problem problem.md \
-  --code main.rs \
+  --problem examples/reading_group_problem.md \
+  --code examples/reading_group_student.rs \
   --no-interactive
 ```
 
