@@ -27,8 +27,38 @@ pub fn run_recorded_model_task(
     session: &mut Session,
     on_chunk: impl FnMut(&str) + Send,
 ) -> ModelTaskOutcome {
+    run_recorded_model_task_with_saved_input(
+        model,
+        messages,
+        interactive,
+        task,
+        session,
+        on_chunk,
+        &mut Vec::new(),
+    )
+}
+
+/// 与 [`run_recorded_model_task`] 相同，但模型生成期间用户输入的非取消
+/// 内容会保留在 `saved_input` 中，供调用方在回复结束后继续处理，
+/// 而不是被静默丢弃。
+pub fn run_recorded_model_task_with_saved_input(
+    model: Arc<dyn ChatModel>,
+    messages: &[ChatMessage],
+    interactive: bool,
+    task: ModelTaskKind,
+    session: &mut Session,
+    on_chunk: impl FnMut(&str) + Send,
+    saved_input: &mut Vec<String>,
+) -> ModelTaskOutcome {
     let started = std::time::Instant::now();
-    let outcome = run_model_task_streaming_for_kind(model, messages, interactive, task, on_chunk);
+    let outcome = run_model_task_streaming_for_kind(
+        model,
+        messages,
+        interactive,
+        task,
+        on_chunk,
+        saved_input,
+    );
     let error = match &outcome {
         ModelTaskOutcome::Completed(Ok(_)) => return outcome,
         ModelTaskOutcome::Completed(Err(error)) => error.to_string(),
@@ -77,6 +107,7 @@ pub fn run_model_task_streaming(
         interactive,
         ModelTaskKind::General,
         on_chunk,
+        &mut Vec::new(),
     )
 }
 
@@ -86,6 +117,7 @@ pub fn run_model_task_streaming_for_kind(
     interactive: bool,
     task: ModelTaskKind,
     mut on_chunk: impl FnMut(&str) + Send,
+    saved_input: &mut Vec<String>,
 ) -> ModelTaskOutcome {
     if !interactive {
         let cancelled = AtomicBool::new(false);
@@ -138,7 +170,11 @@ pub fn run_model_task_streaming_for_kind(
                     eprintln!("⏹ 正在停止模型生成…");
                     return ModelTaskOutcome::Cancelled;
                 }
-                Ok(_) => eprintln!("模型仍在生成，输入 q 或 cancel 可停止。"),
+                Ok(_) => {
+                    // 保留用户在生成期间输入的内容，由调用方决定如何继续处理。
+                    saved_input.push(input);
+                    eprintln!("已记录输入，将在本条回复结束后处理；q / cancel 可停止生成。");
+                }
                 Err(_) => input_available = false,
             }
         } else if !input_available {

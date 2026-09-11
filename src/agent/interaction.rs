@@ -16,6 +16,7 @@ pub enum InteractiveCommand {
     Tests(Option<String>),
     Case,
     Save(Option<String>),
+    Ask(Option<String>),
     Help,
     Exit,
     Unknown(String),
@@ -39,6 +40,16 @@ pub fn parse_command(input: &str) -> InteractiveCommand {
         }
         "\\case" | "case" => InteractiveCommand::Case,
         "\\save" | "save" => InteractiveCommand::Save(parts.next().map(str::to_owned)),
+        // ask 可携带首个问题：ask 为什么不能借用？保留原始空格。
+        "\\ask" | "ask" => InteractiveCommand::Ask(
+            input
+                .trim_start()
+                .strip_prefix("\\ask")
+                .or_else(|| input.trim_start().strip_prefix("ask"))
+                .map(str::trim)
+                .filter(|rest| !rest.is_empty())
+                .map(str::to_owned),
+        ),
         "\\help" | "help" | "?" => InteractiveCommand::Help,
         "\\exit" | "exit" | "quit" => InteractiveCommand::Exit,
         other => InteractiveCommand::Unknown(other.to_owned()),
@@ -61,5 +72,5 @@ pub fn reset_hint_for_new_tests(level: &mut HintLevel) {
 }
 
 pub fn help_text() -> &'static str {
-    "命令: next  hint [1-5]  effort [模式]  recheck  show  test <文件>  case  progress  understood/notyet  usage  config  save [文件]  help  exit"
+    "命令: next  hint [1-5]  ask [问题]  effort [模式]  recheck  show  test <文件>  case  progress  understood/notyet  usage  config  save [文件]  help  exit"
 }

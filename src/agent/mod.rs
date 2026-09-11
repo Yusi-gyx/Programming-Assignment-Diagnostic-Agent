@@ -9,6 +9,7 @@
 //! - 多轮交互与状态管理
 
 pub mod context;
+pub mod dialogue;
 pub mod export;
 pub mod interaction;
 pub mod llm;

@@ -31,6 +31,21 @@ fn parses_friendly_and_backslash_commands() {
 }
 
 #[test]
+fn parses_ask_command_with_optional_question() {
+    assert_eq!(parse_command("ask"), InteractiveCommand::Ask(None));
+    assert_eq!(parse_command("\\ask"), InteractiveCommand::Ask(None));
+    assert_eq!(parse_command("  ask  "), InteractiveCommand::Ask(None));
+    assert_eq!(
+        parse_command("ask 为什么这里不能借用？"),
+        InteractiveCommand::Ask(Some("为什么这里不能借用？".into()))
+    );
+    assert_eq!(
+        parse_command("\\ask E0382 是什么意思"),
+        InteractiveCommand::Ask(Some("E0382 是什么意思".into()))
+    );
+}
+
+#[test]
 fn hint_levels_have_stable_numbers() {
     assert_eq!(hint_number(HintLevel::Category), 1);
     assert_eq!(hint_number(HintLevel::Solution), 5);

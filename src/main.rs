@@ -1,5 +1,6 @@
 //! PADA CLI：参数解析和交互入口；诊断逻辑由库模块完成。
 use clap::{ArgGroup, Parser, Subcommand};
+use pada::agent::dialogue::{DialogueSetup, dialogue_available, run_dialogue};
 use pada::agent::export::{available_export_target, choose_export_target};
 use pada::agent::interaction::{
     InteractiveCommand, help_text, parse_command, reset_hint_for_new_tests,
@@ -33,7 +34,7 @@ use pada::tools::process::SandboxMode;
 use pada::tools::runner::TestCase;
 #[cfg(unix)]
 use std::io::Read;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead as _, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -1055,8 +1056,15 @@ fn interaction(
         print!("pada[{}]> ", hint_level_as_number(*level));
         io::stdout().flush()?;
         let mut line = String::new();
-        if io::stdin().read_line(&mut line)? == 0 {
-            return Ok(LoopAction::Exit);
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => return Ok(LoopAction::Exit),
+            Ok(_) => {}
+            // 终端瞬时状态（如 pty 切换）可能产生 IO 错误；保存会话后退出，
+            // 而不是把整个程序当失败终止。
+            Err(error) => {
+                println!("⚠ 读取输入失败（{error}），会话已保存；可运行 pada resume 继续。");
+                return Ok(LoopAction::Exit);
+            }
         }
         let command = parse_command(&line);
         session.add_step(
@@ -1183,6 +1191,51 @@ fn interaction(
                         "请使用 save <文件名> 导出；文件会统一保存到 {}。",
                         store.exported_sessions_dir().display()
                     ),
+                }
+            }
+            InteractiveCommand::Ask(first_question) => {
+                if !dialogue_available(*level) {
+                    println!(
+                        "ask 需要先查看 Level 3/4/5 提示；输入 hint 3 或 next 升级后再来追问。"
+                    );
+                    continue;
+                }
+                let Some(config) = model_config else {
+                    println!("尚未配置模型；请先输入 config 完成配置。");
+                    continue;
+                };
+                if !tracker.check_budget() {
+                    println!("Token 预算已用尽，无法进入对话。");
+                    continue;
+                }
+                let setup = DialogueSetup {
+                    level: *level,
+                    assignment,
+                    source_context,
+                    report: &*report_template,
+                    profile_summary: knowledge.prompt_summary_at(pada::memory::now_timestamp()),
+                    policy: current_policy,
+                    model: Arc::new(LlmClient::with_effort(config.clone(), current_policy)),
+                    model_config: config,
+                    interactive: io::stdin().is_terminal(),
+                    first_question,
+                };
+                // 每次读取才短暂锁定 stdin；模型生成期间不持有锁，
+                // 协作式取消线程仍可读取 q / cancel。
+                let stdin = io::stdin();
+                let mut input = || -> io::Result<Option<String>> {
+                    let mut line = String::new();
+                    let mut reader = stdin.lock();
+                    Ok(if reader.read_line(&mut line)? == 0 {
+                        None
+                    } else {
+                        Some(line)
+                    })
+                };
+                let mut stdout = io::stdout();
+                if let Err(error) = run_dialogue(&mut input, &mut stdout, &setup, tracker, session)
+                {
+                    println!("对话已结束：{error}");
                 }
             }
             InteractiveCommand::Tests(path) => {
