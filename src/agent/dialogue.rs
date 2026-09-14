@@ -23,7 +23,7 @@
 //! 尝试，替换为占位说明；通用示例不受影响。
 
 use crate::agent::llm::{ChatMessage, ChatModel, ModelTaskKind, compile_diagnostic_evidence};
-use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task_with_saved_input};
+use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
 use crate::agent::solution::format_model_output;
 use crate::analysis::hint::hint_level_as_number;
 use crate::config::effort::EffortPolicy;
@@ -33,7 +33,7 @@ use crate::history::{AgentDecision, LlmExchange, Session, StepBuilder};
 use crate::models::{Assignment, HintLevel};
 use crate::report::DiagnosticReport;
 use crate::telemetry::{UsageRecord, UsageTracker};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 
@@ -580,7 +580,20 @@ impl<'a> DialogueStreamRenderer<'a> {
                     self.emit_text(&text)?;
                     self.pending.drain(..safe_end);
                 }
-                None => break,
+                None => {
+                    // 普通文本无需等待整行结束；立即写出已确认不属于
+                    // Markdown/代码标记的前缀。可能跨 chunk 的 `、* 和 # 标题
+                    // 继续留在 pending 中，避免破坏样式解析与代码泄露拦截。
+                    if self.pending.starts_with('#') {
+                        break;
+                    }
+                    let safe_end = self.pending.find(['`', '*']).unwrap_or(self.pending.len());
+                    if safe_end == 0 {
+                        break;
+                    }
+                    let text: String = self.pending.drain(..safe_end).collect();
+                    write!(self.writer, "{text}")?;
+                }
             }
         }
         self.writer.flush()
@@ -678,7 +691,8 @@ fn is_dialogue_exit(input: &str) -> bool {
 ///
 /// 回复通过 [`DialogueStreamRenderer`] 流式输出并逐段拦截；用户输入、
 /// 模型请求/响应与用量全部写入 `session`，用量进入 `tracker`。模型
-/// 生成期间用户输入的非取消内容会被保留，在回复结束后作为下一问处理。
+/// 生成期间只有取消命令立即生效；其他输入不会自动提交，必须等新的对话
+/// 提示出现后重新输入，避免上一轮输入被错误复用为下一问。
 pub fn run_dialogue<W: Write + Send>(
     input: &mut dyn FnMut() -> io::Result<Option<String>>,
     writer: &mut W,
@@ -704,14 +718,9 @@ pub fn run_dialogue<W: Write + Send>(
     )?;
     writeln!(writer)?;
 
-    let mut pending: VecDeque<String> = setup
-        .first_question
-        .clone()
-        .into_iter()
-        .collect::<VecDeque<_>>();
-    let mut saved_input: Vec<String> = Vec::new();
+    let mut first_question = setup.first_question.clone();
     loop {
-        let question = match pending.pop_front() {
+        let question = match first_question.take() {
             Some(question) => question,
             None => {
                 write!(writer, "pada[对话]> ")?;
@@ -757,14 +766,13 @@ pub fn run_dialogue<W: Write + Send>(
             eprintln!("⏳ 正在回复…（输入 q 或 cancel 可停止）");
         }
         let mut renderer = DialogueStreamRenderer::new(writer, colored, &resembles);
-        let outcome = run_recorded_model_task_with_saved_input(
+        let outcome = run_recorded_model_task(
             Arc::clone(&setup.model),
             &history,
             setup.interactive,
             ModelTaskKind::General,
             session,
             |chunk| renderer.push(chunk),
-            &mut saved_input,
         );
         let redactions = renderer.finish().unwrap_or_else(|error| {
             eprintln!("⚠ 输出对话回复失败：{error}");
@@ -811,10 +819,6 @@ pub fn run_dialogue<W: Write + Send>(
             }
         }
         writeln!(writer)?;
-        // 处理模型生成期间用户输入的内容。
-        for line in saved_input.drain(..) {
-            pending.push_back(line);
-        }
     }
     Ok(())
 }
@@ -954,6 +958,24 @@ mod tests {
         assert!(output.contains("第一段**加粗**。"));
         assert!(output.contains("let owned = create_item();"));
         assert!(output.contains("结尾"));
+    }
+
+    #[test]
+    fn renderer_emits_plain_partial_lines_without_waiting_for_newline() {
+        let resembles = resembles_submission(SOURCE);
+        let mut output = Vec::new();
+        let mut renderer = DialogueStreamRenderer::new(&mut output, false, &resembles);
+
+        renderer.push("这是没有换行的首个流式片段");
+        assert!(renderer.pending.is_empty());
+        renderer.push("，后续片段也应立即写出");
+        assert!(renderer.pending.is_empty());
+        renderer.finish().unwrap();
+
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "这是没有换行的首个流式片段，后续片段也应立即写出"
+        );
     }
 
     #[test]

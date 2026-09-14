@@ -1,6 +1,6 @@
 # PADA — Rust 编程作业诊断 Agent
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向编程学习的 Rust CLI。它结合编译器错误、测试结果和可选的大模型分析，用分层提示帮助学习者理解代码为什么出错，以及需要补充哪些 Rust 知识。
+PADA（Programming Assignment Diagnostic Agent）是一个面向编程学习的 Rust 诊断 Agent，提供 CLI 和本地 Web 界面。它结合编译器错误、测试结果和可选的大模型分析，用分层提示帮助学习者理解代码为什么出错，以及需要补充哪些 Rust 知识。
 
 PADA 默认引导用户自行修改代码；只有最高提示等级才提供参考方案。
 
@@ -31,6 +31,12 @@ pada --help
 
 ## 快速开始
 
+直接运行 `pada` 会进入终端引导，依次选择题目文件和 Rust 提交；这也是日常使用最短的入口：
+
+```bash
+pada
+```
+
 仓库在 `examples/` 中提供了一组可直接诊断的测试用例：
 
 - `reading_group_problem.md` 是一个中等难度的阅读积分与借阅统计题目；
@@ -47,9 +53,15 @@ pada diagnose \
 PADA 会编译这份有意写错的示例代码并显示 Level 1 诊断。该示例仅用于体验和测试诊断流程，不是一份可以直接编译的参考答案。在交互终端中，可以逐步请求更多提示，并在修改代码后重新检查：
 
 ```text
-pada[1]> next
-pada[2]> hint 3
-pada[3]> recheck
+pada[1]> /next
+pada[2]> /hint 3
+pada[3]> /recheck
+```
+
+`diagnose` 提供更短的 `run` 别名。用于脚本或 CI 时使用 `exec`，它会在输出一次诊断后直接退出；也可以在 `diagnose`/`run` 后添加 `-p/--print`：
+
+```bash
+pada exec --problem problem.md --code student.rs
 ```
 
 诊断 Cargo 项目时，将 `--code` 换成包含 `Cargo.toml` 的项目目录：
@@ -64,7 +76,7 @@ pada diagnose --problem problem.md --project ./student_project
 pada diagnose \
   --problem examples/reading_group_problem.md \
   --code examples/reading_group_student.rs \
-  --no-interactive
+  --print
 ```
 
 ## 核心功能
@@ -80,8 +92,31 @@ pada diagnose \
 - 记录 Token 与成本，支持会话预算和跨会话预算
 - 为长任务显示阶段进度，并支持协作式取消
 - 隔离学生代码并限制内存、进程数、运行时间和输出大小
+- 提供与 CLI 功能一致的本地 Web 界面
 
 基础编译、测试、分类和提示不依赖模型；未配置模型时仍可正常使用。
+
+## Web 界面
+
+启动本地 Web 服务：
+
+```bash
+pada web
+```
+
+然后访问 `http://127.0.0.1:7878`。Web 界面覆盖新诊断、单文件/Cargo 项目、导师会话、分层提示、自由追问、实时 `/` 命令候选、重新检查、测试、模型配置、历史、恢复、回放、导出、Token 用量、进度、取消和环境检查。右侧默认把诊断流渲染为错误卡片、阶段进度、状态消息、统计面板和 Markdown 代码块，也可以随时切换到“原始”视图查看完整 CLI 输出。
+
+诊断输出是流式显示的：会话运行期间，新输出以约 100 毫秒的粒度增量刷新，模型回复和工具进度会边生成边出现，而不是等待整段完成。页面右上角可以在浅色、深色和跟随系统三种主题之间切换；选择会保存在浏览器本地，下次打开时自动应用。
+
+“高级 CLI 参数”入口接受除 `web`、`--data-dir` 和内部参数外的全部 PADA 参数，因此 CLI 新增能力不需要在 Web 端重新实现。浏览器中填写的路径是运行 PADA 服务的本机路径，不会上传文件。
+
+Web 服务默认只监听回环地址且没有身份认证。如果确实需要从其他设备访问，必须显式指定地址并确认风险：
+
+```bash
+pada web --bind 0.0.0.0:7878 --allow-remote
+```
+
+远程模式会暴露本机诊断能力和会话内容，只应在受信任、已有网络隔离的环境中使用。
 
 ## 使用方法
 
@@ -136,22 +171,23 @@ pada diagnose --problem problem.md --code main.rs --hint 3
 
 ### 导师模式
 
-常用交互命令如下；命令前的反斜杠可以省略。
+常用交互命令如下。在交互终端输入 `/` 后，不需要按回车，输入框下方会立即显示完整命令列表；继续输入字母会实时过滤候选项，唯一匹配时可按 `Tab` 补全。为兼容旧版本，这些命令也可以省略 `/`。单独输入 `/ask` 只进入对话模式并等待 `pada[对话]>` 后的新问题；普通文本则会直接作为围绕当前诊断的追问，仍受提示等级和模型配置约束。
 
 | 命令 | 作用 |
 |---|---|
-| `next` / `hint [1-5]` | 升级提示或切换提示等级 |
-| `ask [问题]` | 在 hint 3/4/5 后进入对话模式，围绕当前错误自由提问；模型只解释和引导，不提供直接修改方法 |
-| `recheck` | 重新读取修改后的代码，诊断并展示与上一轮的差异 |
-| `show` | 再次显示当前报告 |
-| `test <文件.json>` | 更换外部测试并重新诊断 |
-| `case` | 使用模型生成边界测试 |
-| `effort [模式]` | 查看或切换诊断深度 |
-| `usage` | 查看本次会话的 Token 与成本 |
-| `config` | 配置或切换模型 profile |
-| `save <文件名>` | 导出当前会话 |
-| `help` / `?` | 查看完整命令帮助 |
-| `exit` / `quit` | 保存状态并退出 |
+| `/next` / `/hint [1-5]` | 升级提示或切换提示等级 |
+| `/ask [问题]` | 在 hint 3/4/5 后围绕当前错误追问；模型只解释和引导，不提供直接修改方法 |
+| `/recheck` | 重新读取修改后的代码，诊断并展示与上一轮的差异 |
+| `/show` | 再次显示当前报告 |
+| `/test <文件.json>` | 更换外部测试并重新诊断 |
+| `/case` | 使用模型生成边界测试 |
+| `/effort [模式]` | 查看或切换诊断深度 |
+| `/status` / `/usage` | 查看会话状态或本次会话的 Token 与成本 |
+| `/config` / `/model` | 配置或切换模型 profile |
+| `/understood` / `/notyet` | 记录当前知识点是否已掌握 |
+| `/save <文件名>` | 导出当前会话 |
+| `/help` / `?` | 查看完整命令帮助 |
+| `/exit` / `/quit` | 保存状态并退出 |
 
 ### 诊断深度
 
@@ -166,7 +202,7 @@ pada diagnose \
 
 ### 模型配置
 
-模型仅用于语义增强和测试生成。可以在导师模式输入 `config` 完成配置，也可以编辑数据目录中的 `config.toml`：
+模型仅用于语义增强和测试生成。可以运行 `pada config`，或在导师模式输入 `/model` 完成配置；也可以编辑数据目录中的 `config.toml`：
 
 ```toml
 active_profile = "local"
@@ -208,6 +244,7 @@ pada diagnose --problem problem.md --code main.rs --save session.json
 pada history
 pada history 1 --full
 pada resume 1
+pada resume --last
 pada replay 1
 ```
 
@@ -245,6 +282,15 @@ PADA_HOME=./pada-data pada history
 
 配置、报告、用量和会话记录均保存在该目录下。设置 `NO_COLOR=1` 可关闭终端颜色。
 
+可以用 `-C/--cd` 在启动前切换工作目录。`pada config` 可在诊断前管理模型 profile，`pada doctor` 会检查 Rust 工具链、bubblewrap 和本地配置：
+
+```bash
+pada -C ./assignment
+pada config
+pada doctor
+pada web --help
+```
+
 ### CLI 帮助
 
 完整参数和默认值以命令行帮助为准：
@@ -254,11 +300,13 @@ pada --help
 pada diagnose --help
 pada resume --help
 pada history --help
+pada web --help
+pada doctor
 ```
 
 ## 开发
 
-核心业务使用 Rust 实现。`src/main.rs` 只负责 CLI 入口和工作流编排，主要领域逻辑位于库模块：
+核心业务使用 Rust 实现。`src/main.rs` 只负责 CLI/Web 启动和工作流编排，`src/web.rs` 负责本地界面适配，主要领域逻辑位于其他库模块：
 
 ```text
 src/
@@ -272,7 +320,8 @@ src/
 ├── models.rs    # 核心领域类型
 ├── report.rs    # 终端与 Markdown 报告
 ├── storage.rs   # 数据目录与文件生命周期
-└── main.rs      # CLI 入口
+├── web.rs       # 本地 Web 服务、页面与会话适配
+└── main.rs      # CLI / Web 启动入口
 ```
 
 ### 第三方库

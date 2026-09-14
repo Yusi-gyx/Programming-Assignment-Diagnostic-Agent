@@ -13,7 +13,10 @@ use pada::models::{Assignment, HintLevel, TestResult};
 use pada::report::{DiagnosticReport, TestReportEntry};
 use pada::telemetry::UsageTracker;
 use std::io::{BufRead as _, Cursor};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const SOURCE: &str = r#"fn reverse_words(sentence: &str) -> String {
     sentence.split_whitespace().rev().collect::<Vec<_>>().join(" ")
@@ -105,6 +108,59 @@ fn dialogue_available_only_after_level_three() {
     assert!(!dialogue_available(HintLevel::Location));
     assert!(dialogue_available(HintLevel::Concept));
     assert!(dialogue_available(HintLevel::Solution));
+}
+
+#[test]
+fn bare_ask_waits_for_a_new_question_before_calling_model() {
+    struct CountingModel(Arc<AtomicUsize>);
+
+    impl ChatModel for CountingModel {
+        fn chat(&self, messages: &[ChatMessage]) -> pada::error::Result<LlmResponse> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(messages.last().unwrap().content, "这是进入后输入的新问题");
+            Ok(LlmResponse {
+                content: "这是新问题的回答。".into(),
+                input_tokens: 5,
+                output_tokens: 5,
+                model: "dialogue-model".into(),
+                details: Default::default(),
+                timings: Default::default(),
+            })
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let assignment = assignment();
+    let report = failed_test_report();
+    let config = test_model_config();
+    let setup = setup_with(
+        Box::new(CountingModel(Arc::clone(&calls))),
+        &config,
+        &assignment,
+        &report,
+        SOURCE,
+        None,
+    );
+    let mut tracker = UsageTracker::new();
+    let mut session = Session::new("test");
+    let mut output = Vec::new();
+    let mut reads = 0_usize;
+    let mut input = || {
+        assert_eq!(calls.load(Ordering::SeqCst), reads);
+        reads += 1;
+        Ok(Some(if reads == 1 {
+            "这是进入后输入的新问题\n".into()
+        } else {
+            "exit\n".into()
+        }))
+    };
+
+    run_dialogue(&mut input, &mut output, &setup, &mut tracker, &mut session).unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("pada[对话]> "));
+    assert!(output.contains("这是新问题的回答。"));
 }
 
 #[test]

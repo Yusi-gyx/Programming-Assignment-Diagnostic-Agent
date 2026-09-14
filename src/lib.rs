@@ -26,3 +26,4 @@ pub mod history;
 pub mod memory;
 pub mod storage;
 pub mod telemetry;
+pub mod web;

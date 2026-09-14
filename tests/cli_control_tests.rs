@@ -246,6 +246,82 @@ fn recheck_prints_deterministic_round_diff() {
 
 #[test]
 #[cfg(unix)]
+fn slash_menu_updates_before_enter_is_pressed() {
+    let temp = tempfile::tempdir().unwrap();
+    let problem = temp.path().join("problem.md");
+    std::fs::write(&problem, "检查一个可编译程序").unwrap();
+    let code =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust/valid/hello.rs");
+    let command = format!(
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --sandbox off",
+        env!("CARGO_BIN_EXE_pada"),
+        temp.path().display(),
+        problem.display(),
+        code.display()
+    );
+    let mut child = Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let (events, observed) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 1024];
+        let (mut prompt_seen, mut menu_seen, mut filter_seen) = (false, false, false);
+        loop {
+            let count = output.read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..count]);
+            let current = String::from_utf8_lossy(&bytes);
+            if !prompt_seen && current.contains("pada[1]>") {
+                prompt_seen = true;
+                events.send("prompt").unwrap();
+            }
+            if !menu_seen && current.contains("提升一级提示") {
+                menu_seen = true;
+                events.send("menu").unwrap();
+            }
+            if !filter_seen && current.contains("pada[1]> /ex") {
+                filter_seen = true;
+                events.send("filter").unwrap();
+            }
+        }
+        bytes
+    });
+
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "prompt"
+    );
+    let input = child.stdin.as_mut().unwrap();
+    input.write_all(b"/").unwrap();
+    input.flush().unwrap();
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "menu"
+    );
+    input.write_all(b"ex").unwrap();
+    input.flush().unwrap();
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "filter"
+    );
+    input.write_all(b"\n").unwrap();
+    input.flush().unwrap();
+
+    assert!(child.wait().unwrap().success());
+    let stdout = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
+    assert!(stdout.contains("/exit"), "{stdout}");
+    assert!(stdout.contains("保存并退出"), "{stdout}");
+}
+
+#[test]
+#[cfg(unix)]
 fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
     let temp = tempfile::tempdir().unwrap();
     let problem = temp.path().join("problem.md");

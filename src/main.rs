@@ -1,9 +1,10 @@
 //! PADA CLI：参数解析和交互入口；诊断逻辑由库模块完成。
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 use pada::agent::dialogue::{DialogueSetup, dialogue_available, run_dialogue};
 use pada::agent::export::{available_export_target, choose_export_target};
 use pada::agent::interaction::{
-    InteractiveCommand, help_text, parse_command, reset_hint_for_new_tests,
+    InteractiveCommand, command_suggestion, help_text, matching_commands, parse_command,
+    reset_hint_for_new_tests,
 };
 use pada::agent::llm::{LlmClient, ModelTaskKind};
 use pada::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
@@ -38,6 +39,7 @@ use std::io::{self, BufRead as _, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+use unicode_width::UnicodeWidthStr;
 
 const DEFAULT_COMPILE_TIMEOUT_SECS: u64 = 120;
 const DEFAULT_RUN_TIMEOUT_SECS: u64 = 10;
@@ -61,86 +63,33 @@ struct Cli {
     /// 用户数据根目录（默认 ~/.pada，也可通过 PADA_HOME 设置）
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// 运行前切换工作目录
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    cd: Option<PathBuf>,
+    /// 内部界面适配：在管道模式下保持交互工作流
+    #[arg(long, global = true, hide = true)]
+    force_interactive: bool,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Commands {
     /// 诊断学生代码；终端中默认进入多轮导师模式
-    #[command(group(ArgGroup::new("submission").required(true).args(["code", "project"])))]
-    Diagnose {
-        #[arg(long)]
-        problem: PathBuf,
-        #[arg(long)]
-        code: Option<PathBuf>,
-        #[arg(long)]
-        project: Option<PathBuf>,
-        /// Cargo 项目运行外部 stdin/stdout 测试时选择的二进制目标
-        #[arg(long, requires = "project")]
-        bin: Option<String>,
-        /// 每个 rustc/cargo 子进程的超时秒数
-        #[arg(long, default_value_t = DEFAULT_COMPILE_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
-        compile_timeout: u64,
-        /// 每个外部 stdin/stdout 测试用例的超时秒数
-        #[arg(long, default_value_t = DEFAULT_RUN_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
-        run_timeout: u64,
-        /// 学生代码沙箱：auto/required/off；auto 在不支持时警告并回退
-        #[arg(long, default_value_t = SandboxMode::Auto)]
-        sandbox: SandboxMode,
-        /// rustc/cargo 子进程内存上限（MiB）
-        #[arg(long, default_value_t = DEFAULT_COMPILE_MEMORY_MIB, value_parser = clap::value_parser!(u64).range(64..))]
-        compile_memory_mib: u64,
-        /// 学生程序内存上限（MiB）
-        #[arg(long, default_value_t = DEFAULT_RUN_MEMORY_MIB, value_parser = clap::value_parser!(u64).range(16..))]
-        run_memory_mib: u64,
-        /// 单个学生程序可使用的最大进程数
-        #[arg(long, default_value_t = DEFAULT_PROCESS_LIMIT, value_parser = clap::value_parser!(u64).range(1..))]
-        process_limit: u64,
-        /// stdout/stderr 每个流最多保留的 KiB
-        #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_KIB, value_parser = clap::value_parser!(usize))]
-        max_output_kib: usize,
-        /// JSON 测试用例文件（name/input/expected_output 数组）
-        #[arg(long, visible_alias = "test")]
-        tests: Option<PathBuf>,
-        /// 使用配置的模型自动生成边界测试
-        #[arg(long)]
-        generate_tests: bool,
-        #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=5))]
-        hint: u8,
-        #[arg(long)]
-        profile: Option<String>,
-        #[arg(long)]
-        budget: Option<usize>,
-        /// 跨会话累计 Token 预算
-        #[arg(long)]
-        period_budget: Option<usize>,
-        /// Agent 思考模式：auto/low/medium/high/xhigh/max
-        #[arg(long, default_value_t = EffortMode::Medium)]
-        effort: EffortMode,
-        #[arg(long)]
-        report: Option<PathBuf>,
-        #[arg(long)]
-        history: Option<PathBuf>,
-        #[arg(long)]
-        save: Option<PathBuf>,
-        /// V2 学习画像文件；不存在时自动创建
-        #[arg(long)]
-        memory: Option<PathBuf>,
-        /// 引导式逐步执行，显示阶段说明并支持连续执行或安全取消
-        #[arg(long)]
-        step: bool,
-        /// 即使在终端中也执行一次后退出
-        #[arg(long)]
-        no_interactive: bool,
-    },
+    #[command(visible_alias = "run")]
+    Diagnose(DiagnoseArgs),
+    /// 非交互诊断；输出报告后退出，适合脚本和 CI
+    Exec(DiagnoseArgs),
     /// 列出最近自动保存的会话并继续其中一个
     Resume {
         /// 会话序号（列表中的 1-20）或会话 ID；省略时在终端中交互选择
         session: Option<String>,
-        /// 即使在终端中也执行一次后退出
-        #[arg(long)]
+        /// 跳过选择器，恢复最近保存的会话
+        #[arg(long, conflicts_with = "session")]
+        last: bool,
+        /// 打印一次诊断后退出，适合脚本和 CI
+        #[arg(short = 'p', long = "print", alias = "no-interactive")]
         no_interactive: bool,
         /// 覆盖历史会话保存的思考模式
         #[arg(long)]
@@ -159,6 +108,87 @@ enum Commands {
         /// 会话序号、会话 ID 或会话 JSON 路径
         session: String,
     },
+    /// 配置或切换模型 profile
+    Config,
+    /// 检查 Rust 工具链、沙箱和本地配置
+    Doctor,
+    /// 启动本地 Web 界面
+    Web {
+        /// Web 服务监听地址；默认仅本机可访问
+        #[arg(long, default_value = "127.0.0.1:7878")]
+        bind: std::net::SocketAddr,
+        /// 明确允许监听非回环地址（Web 界面不提供身份认证）
+        #[arg(long)]
+        allow_remote: bool,
+    },
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("submission").required(true).args(["code", "project"])))]
+struct DiagnoseArgs {
+    #[arg(long)]
+    problem: PathBuf,
+    #[arg(long)]
+    code: Option<PathBuf>,
+    #[arg(long)]
+    project: Option<PathBuf>,
+    /// Cargo 项目运行外部 stdin/stdout 测试时选择的二进制目标
+    #[arg(long, requires = "project")]
+    bin: Option<String>,
+    /// 每个 rustc/cargo 子进程的超时秒数
+    #[arg(long, default_value_t = DEFAULT_COMPILE_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
+    compile_timeout: u64,
+    /// 每个外部 stdin/stdout 测试用例的超时秒数
+    #[arg(long, default_value_t = DEFAULT_RUN_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
+    run_timeout: u64,
+    /// 学生代码沙箱：auto/required/off；auto 在不支持时警告并回退
+    #[arg(long, default_value_t = SandboxMode::Auto)]
+    sandbox: SandboxMode,
+    /// rustc/cargo 子进程内存上限（MiB）
+    #[arg(long, default_value_t = DEFAULT_COMPILE_MEMORY_MIB, value_parser = clap::value_parser!(u64).range(64..))]
+    compile_memory_mib: u64,
+    /// 学生程序内存上限（MiB）
+    #[arg(long, default_value_t = DEFAULT_RUN_MEMORY_MIB, value_parser = clap::value_parser!(u64).range(16..))]
+    run_memory_mib: u64,
+    /// 单个学生程序可使用的最大进程数
+    #[arg(long, default_value_t = DEFAULT_PROCESS_LIMIT, value_parser = clap::value_parser!(u64).range(1..))]
+    process_limit: u64,
+    /// stdout/stderr 每个流最多保留的 KiB
+    #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_KIB, value_parser = clap::value_parser!(usize))]
+    max_output_kib: usize,
+    /// JSON 测试用例文件（name/input/expected_output 数组）
+    #[arg(long, visible_alias = "test")]
+    tests: Option<PathBuf>,
+    /// 使用配置的模型自动生成边界测试
+    #[arg(long)]
+    generate_tests: bool,
+    #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=5))]
+    hint: u8,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    budget: Option<usize>,
+    /// 跨会话累计 Token 预算
+    #[arg(long)]
+    period_budget: Option<usize>,
+    /// Agent 思考模式：auto/low/medium/high/xhigh/max
+    #[arg(long, default_value_t = EffortMode::Medium)]
+    effort: EffortMode,
+    #[arg(long)]
+    report: Option<PathBuf>,
+    #[arg(long)]
+    history: Option<PathBuf>,
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// V2 学习画像文件；不存在时自动创建
+    #[arg(long)]
+    memory: Option<PathBuf>,
+    /// 引导式逐步执行，显示阶段说明并支持连续执行或安全取消
+    #[arg(long)]
+    step: bool,
+    /// 即使在终端中也打印一次诊断后退出
+    #[arg(short = 'p', long = "print", alias = "no-interactive")]
+    no_interactive: bool,
 }
 
 fn main() {
@@ -177,71 +207,87 @@ fn main() {
 }
 
 fn run(cli: Cli) -> pada::error::Result<()> {
+    if let Some(directory) = cli.cd.as_deref() {
+        std::env::set_current_dir(directory).map_err(|error| {
+            pada::error::PadaError::FileNotFound(format!("{}: {error}", directory.display()))
+        })?;
+    }
+    let force_interactive = cli.force_interactive;
     let store = DataStore::discover(cli.data_dir)?;
     match cli.command {
-        Commands::Diagnose {
-            problem,
-            code,
-            project,
-            bin,
-            compile_timeout,
-            run_timeout,
-            sandbox,
-            compile_memory_mib,
-            run_memory_mib,
-            process_limit,
-            max_output_kib,
-            tests,
-            hint,
-            profile,
-            budget,
-            period_budget,
-            effort,
-            report,
-            history,
-            save,
-            step,
-            no_interactive,
-            generate_tests,
-            memory,
-        } => run_diagnose(
-            DiagnoseOptions {
-                problem,
-                code,
-                project,
-                bin,
-                compile_timeout,
-                run_timeout,
-                sandbox,
-                compile_memory_mib,
-                run_memory_mib,
-                process_limit,
-                max_output_kib,
-                tests,
-                generate_tests,
-                hint,
-                profile,
-                budget,
-                period_budget,
-                effort,
-                report,
-                history,
-                save,
-                config: None,
-                memory,
-                step,
-                interactive: io::stdin().is_terminal() && !no_interactive,
-            },
-            &store,
-        ),
-        Commands::Resume {
+        Some(Commands::Diagnose(args)) => run_diagnose_args(args, false, force_interactive, &store),
+        Some(Commands::Exec(args)) => run_diagnose_args(args, true, false, &store),
+        Some(Commands::Resume {
             session,
+            last,
             no_interactive,
             effort,
-        } => run_resume(&store, session.as_deref(), no_interactive, effort),
-        Commands::History { session, full } => run_history(&store, session.as_deref(), full),
-        Commands::Replay { session } => run_replay(&store, &session),
+        }) => run_resume(
+            &store,
+            session.as_deref(),
+            last,
+            no_interactive,
+            effort,
+            force_interactive,
+        ),
+        Some(Commands::History { session, full }) => run_history(&store, session.as_deref(), full),
+        Some(Commands::Replay { session }) => run_replay(&store, &session),
+        Some(Commands::Config) => run_config(&store),
+        Some(Commands::Doctor) => run_doctor(&store),
+        Some(Commands::Web { bind, allow_remote }) => pada::web::serve(pada::web::WebOptions {
+            bind,
+            allow_remote,
+            executable: std::env::current_exe()?,
+            data_dir: store.root().to_path_buf(),
+            working_directory: std::env::current_dir()?,
+        }),
+        None if io::stdin().is_terminal() || force_interactive => run_startup(&store),
+        None => {
+            Cli::command().print_help()?;
+            println!();
+            Ok(())
+        }
     }
+}
+
+fn run_diagnose_args(
+    args: DiagnoseArgs,
+    force_print: bool,
+    force_interactive: bool,
+    store: &DataStore,
+) -> pada::error::Result<()> {
+    run_diagnose(
+        DiagnoseOptions {
+            problem: args.problem,
+            code: args.code,
+            project: args.project,
+            bin: args.bin,
+            compile_timeout: args.compile_timeout,
+            run_timeout: args.run_timeout,
+            sandbox: args.sandbox,
+            compile_memory_mib: args.compile_memory_mib,
+            run_memory_mib: args.run_memory_mib,
+            process_limit: args.process_limit,
+            max_output_kib: args.max_output_kib,
+            tests: args.tests,
+            generate_tests: args.generate_tests,
+            hint: args.hint,
+            profile: args.profile,
+            budget: args.budget,
+            period_budget: args.period_budget,
+            effort: args.effort,
+            report: args.report,
+            history: args.history,
+            save: args.save,
+            config: None,
+            memory: args.memory,
+            step: args.step,
+            interactive: (io::stdin().is_terminal() || force_interactive)
+                && !force_print
+                && !args.no_interactive,
+        },
+        store,
+    )
 }
 
 struct DiagnoseOptions {
@@ -270,6 +316,151 @@ struct DiagnoseOptions {
     memory: Option<PathBuf>,
     step: bool,
     interactive: bool,
+}
+
+fn run_startup(store: &DataStore) -> pada::error::Result<()> {
+    let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    println!(
+        "╭─ {} ──────────────────────────────────────╮\n\
+         │ Rust 编程作业诊断 · 证据优先 · 分层提示 │\n\
+         ╰────────────────────────────────────────────╯",
+        style("PADA", "1;36", colored)
+    );
+    println!("工作目录  {}", std::env::current_dir()?.display());
+    println!("输入两个路径开始诊断，Ctrl+D 退出。\n");
+
+    let Some(problem) = startup_path("题目文件")? else {
+        return Ok(());
+    };
+    let Some(submission) = startup_path("Rust 文件或 Cargo 项目")? else {
+        return Ok(());
+    };
+    let submission = absolute_path(&submission)?;
+    let (code, project) = if submission.is_dir() {
+        (None, Some(submission))
+    } else if submission.file_name().and_then(|name| name.to_str()) == Some("Cargo.toml") {
+        (None, submission.parent().map(Path::to_path_buf))
+    } else {
+        (Some(submission), None)
+    };
+
+    run_diagnose(
+        DiagnoseOptions {
+            problem,
+            code,
+            project,
+            bin: None,
+            compile_timeout: DEFAULT_COMPILE_TIMEOUT_SECS,
+            run_timeout: DEFAULT_RUN_TIMEOUT_SECS,
+            sandbox: SandboxMode::Auto,
+            compile_memory_mib: DEFAULT_COMPILE_MEMORY_MIB,
+            run_memory_mib: DEFAULT_RUN_MEMORY_MIB,
+            process_limit: DEFAULT_PROCESS_LIMIT,
+            max_output_kib: DEFAULT_MAX_OUTPUT_KIB,
+            tests: None,
+            generate_tests: false,
+            hint: 1,
+            profile: None,
+            budget: None,
+            period_budget: None,
+            effort: EffortMode::Medium,
+            report: None,
+            history: None,
+            save: None,
+            config: None,
+            memory: None,
+            step: false,
+            interactive: true,
+        },
+        store,
+    )
+}
+
+fn startup_path(label: &str) -> pada::error::Result<Option<PathBuf>> {
+    print!("{label} › ");
+    io::stdout().flush()?;
+    let mut value = String::new();
+    if io::stdin().read_line(&mut value)? == 0 {
+        println!();
+        return Ok(None);
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(pada::error::PadaError::Parse(format!("{label}不能为空")));
+    }
+    Ok(Some(PathBuf::from(value)))
+}
+
+fn run_config(store: &DataStore) -> pada::error::Result<()> {
+    let path = store.config_path();
+    let active = if path.is_file() {
+        pada::config::model::Config::load(&path)
+            .ok()
+            .map(|config| config.active_profile)
+    } else {
+        None
+    };
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let stdout = io::stdout();
+    let mut writer = stdout.lock();
+    pada::config::wizard::run_config_wizard_for_profile(
+        &mut reader,
+        &mut writer,
+        &path,
+        active.as_deref(),
+    )?;
+    Ok(())
+}
+
+fn run_doctor(store: &DataStore) -> pada::error::Result<()> {
+    println!("PADA 环境检查\n");
+    let mut healthy = true;
+    for tool in ["rustc", "cargo"] {
+        match std::process::Command::new(tool).arg("--version").output() {
+            Ok(output) if output.status.success() => {
+                let version = String::from_utf8_lossy(&output.stdout);
+                println!("✓ {tool:<8} {}", version.trim());
+            }
+            _ => {
+                healthy = false;
+                println!("✗ {tool:<8} 未找到或无法运行");
+            }
+        }
+    }
+    match std::process::Command::new("bwrap")
+        .arg("--version")
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout);
+            println!("✓ sandbox  {}", version.trim());
+        }
+        _ => println!("! sandbox  bubblewrap 不可用；auto 模式会退回资源限制"),
+    }
+    println!(
+        "{} config   {}",
+        if store.config_path().is_file() {
+            "✓"
+        } else {
+            "!"
+        },
+        if store.config_path().is_file() {
+            store.config_path().display().to_string()
+        } else {
+            format!(
+                "未配置（运行 pada config）；预期位置 {}",
+                store.config_path().display()
+            )
+        }
+    );
+    println!("✓ data     {}", store.root().display());
+    if !healthy {
+        return Err(pada::error::PadaError::Config(
+            "Rust 工具链不完整；请安装 rustc 和 cargo 后重试".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error::Result<()> {
@@ -408,7 +599,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         model_config.as_ref().map(|(_, config)| config.clone()),
         effective_policy,
     );
-    let mut stepper = StepController::new(options.step, io::stdin().is_terminal());
+    let mut stepper = StepController::new(options.step, options.interactive);
     if stepper.is_active() {
         println!(
             "\n┌─ 逐步执行模式 ─────────────────────────┐\n\
@@ -450,7 +641,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         let outcome = run_recorded_model_task(
             Arc::new(LlmClient::with_effort(config.clone(), effective_policy)),
             &messages,
-            io::stdin().is_terminal(),
+            options.interactive,
             ModelTaskKind::TestGeneration,
             &mut session,
             |_| {},
@@ -883,7 +1074,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             &knowledge,
             &mut tracker,
             &mut session,
-            io::stdin().is_terminal(),
+            options.interactive,
         );
         let report_started = Instant::now();
         output_report(&report, options.report.as_deref(), store, &streamed)?;
@@ -924,7 +1115,18 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         if !options.interactive {
             break 'diagnosis;
         }
-        println!("\n导师模式。输入 help 查看命令。");
+        println!(
+            "\n╭─ 导师会话 ──────────────────────────────────\n\
+             │ Hint {}/5 · effort {} · model {}\n\
+             │ 直接输入问题，或输入 / 查看会话命令\n\
+             ╰──────────────────────────────────────────────",
+            hint_level_as_number(level),
+            requested_effort,
+            model_config
+                .as_ref()
+                .map(|(name, _)| name.as_str())
+                .unwrap_or("未配置")
+        );
         'tutor: loop {
             let action = interaction(
                 &mut level,
@@ -944,6 +1146,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                 &test_mapper,
                 model_config.as_ref().map(|(_, config)| config),
                 true,
+                options.interactive,
                 &mut requested_effort,
                 effective_policy,
                 &usage_history_path,
@@ -1048,24 +1251,25 @@ fn interaction(
     test_mapper: &TestKnowledgeMapper,
     model_config: Option<&pada::config::model::ModelConfig>,
     supports_external_tests: bool,
+    interactive_input: bool,
     requested_effort: &mut EffortMode,
     current_policy: EffortPolicy,
     usage_history_path: &Path,
 ) -> pada::error::Result<LoopAction> {
     loop {
-        print!("pada[{}]> ", hint_level_as_number(*level));
-        io::stdout().flush()?;
-        let mut line = String::new();
-        match io::stdin().read_line(&mut line) {
-            Ok(0) => return Ok(LoopAction::Exit),
-            Ok(_) => {}
+        // 保留稳定的纯文本前缀，便于屏幕阅读器、脚本和旧版本用户识别；
+        // 会话上下文集中显示在进入导师模式时的状态栏中。
+        let prompt = format!("pada[{}]> ", hint_level_as_number(*level));
+        let line = match read_tutor_line(&prompt) {
+            Ok(Some(line)) => line,
+            Ok(None) => return Ok(LoopAction::Exit),
             // 终端瞬时状态（如 pty 切换）可能产生 IO 错误；保存会话后退出，
             // 而不是把整个程序当失败终止。
             Err(error) => {
                 println!("⚠ 读取输入失败（{error}），会话已保存；可运行 pada resume 继续。");
                 return Ok(LoopAction::Exit);
             }
-        }
+        };
         let command = parse_command(&line);
         session.add_step(
             StepBuilder::new(session.step_count())
@@ -1128,6 +1332,18 @@ fn interaction(
             )?,
             InteractiveCommand::Recheck => return Ok(LoopAction::Recheck),
             InteractiveCommand::Usage => println!("{}", tracker.summary()),
+            InteractiveCommand::Status => {
+                println!(
+                    "会话      {}\n题目      {}\n提示      Level {}/5\n思考模式  {}（{}）\n模型      {}\n{}",
+                    session.id,
+                    assignment.title,
+                    hint_level_as_number(*level),
+                    requested_effort,
+                    current_policy.summary(),
+                    active_profile_name.unwrap_or("未配置"),
+                    tracker.summary()
+                );
+            }
             InteractiveCommand::Effort(value) => match value {
                 None => println!(
                     "当前会话模式：{}\n本轮生效策略：{}",
@@ -1217,7 +1433,7 @@ fn interaction(
                     policy: current_policy,
                     model: Arc::new(LlmClient::with_effort(config.clone(), current_policy)),
                     model_config: config,
-                    interactive: io::stdin().is_terminal(),
+                    interactive: interactive_input,
                     first_question,
                 };
                 // 每次读取才短暂锁定 stdin；模型生成期间不持有锁，
@@ -1275,6 +1491,7 @@ fn interaction(
                     session,
                     model_config,
                     current_policy,
+                    interactive_input,
                 ) {
                     println!("生成测试用例失败: {error}");
                 }
@@ -1301,8 +1518,13 @@ fn interaction(
             }
             InteractiveCommand::Help => println!("{}", help_text()),
             InteractiveCommand::Exit => return Ok(LoopAction::Exit),
-            InteractiveCommand::Unknown(value) => {
-                println!("未知命令「{value}」。输入 help 查看命令。")
+            InteractiveCommand::Prompt(value) if value.is_empty() => {}
+            InteractiveCommand::Prompt(value) => {
+                if let Some(suggestion) = command_suggestion(&value) {
+                    println!("未知命令「{value}」。你是不是想输入 {suggestion}？")
+                } else {
+                    println!("未知命令「{value}」。输入 / 查看可用命令。")
+                }
             }
         }
         tracker.persist(usage_history_path)?;
@@ -1310,6 +1532,148 @@ fn interaction(
     }
 }
 
+fn read_tutor_line(prompt: &str) -> io::Result<Option<String>> {
+    #[cfg(unix)]
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return read_tutor_line_raw(prompt);
+    }
+
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    Ok((io::stdin().read_line(&mut line)? != 0).then_some(line))
+}
+
+#[cfg(unix)]
+fn read_tutor_line_raw(prompt: &str) -> io::Result<Option<String>> {
+    let _raw_mode = RawTerminalMode::enable()?;
+    let mut stdout = io::stdout().lock();
+    let mut stdin = io::stdin().lock();
+    let mut input = String::new();
+    let mut escape_bytes = 0_u8;
+    write!(stdout, "{prompt}")?;
+    stdout.flush()?;
+
+    loop {
+        let mut byte = [0_u8; 1];
+        if stdin.read(&mut byte)? == 0 {
+            if input.starts_with('/') {
+                finish_command_menu(&mut stdout, prompt, &input)?;
+            } else {
+                writeln!(stdout)?;
+            }
+            return Ok(None);
+        }
+        if escape_bytes > 0 {
+            escape_bytes -= 1;
+            continue;
+        }
+        match byte[0] {
+            b'\r' | b'\n' => {
+                if input.starts_with('/') {
+                    finish_command_menu(&mut stdout, prompt, &input)?;
+                } else {
+                    writeln!(stdout)?;
+                }
+                return Ok(Some(input));
+            }
+            4 if input.is_empty() => {
+                writeln!(stdout)?;
+                return Ok(None);
+            }
+            8 | 127 => {
+                let was_command = input.starts_with('/');
+                let removed_width = input
+                    .pop()
+                    .map(|character| UnicodeWidthStr::width(character.encode_utf8(&mut [0; 4])))
+                    .unwrap_or(0);
+                if was_command || input.starts_with('/') {
+                    render_command_menu(&mut stdout, prompt, &input)?;
+                } else {
+                    for _ in 0..removed_width {
+                        write!(stdout, "\x08 \x08")?;
+                    }
+                    stdout.flush()?;
+                }
+            }
+            9 if input.starts_with('/') => {
+                let matches = matching_commands(&input);
+                if let [command] = matches.as_slice() {
+                    input.clear();
+                    input.push_str(command.name);
+                    if matches!(
+                        command.name,
+                        "/hint" | "/ask" | "/test" | "/effort" | "/save"
+                    ) {
+                        input.push(' ');
+                    }
+                    render_command_menu(&mut stdout, prompt, &input)?;
+                }
+            }
+            21 => {
+                input.clear();
+                render_command_menu(&mut stdout, prompt, &input)?;
+            }
+            27 => escape_bytes = 2,
+            value if value >= 32 => {
+                let mut bytes = vec![value];
+                let expected = utf8_character_len(value);
+                if expected > 1 {
+                    let mut remaining = vec![0_u8; expected - 1];
+                    stdin.read_exact(&mut remaining)?;
+                    bytes.extend(remaining);
+                }
+                let Ok(text) = std::str::from_utf8(&bytes) else {
+                    continue;
+                };
+                input.push_str(text);
+                if input.starts_with('/') {
+                    render_command_menu(&mut stdout, prompt, &input)?;
+                } else {
+                    write!(stdout, "{text}")?;
+                    stdout.flush()?;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+fn utf8_character_len(first: u8) -> usize {
+    match first {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 1,
+    }
+}
+
+#[cfg(unix)]
+fn render_command_menu(writer: &mut impl Write, prompt: &str, input: &str) -> io::Result<()> {
+    let matches = matching_commands(input);
+    write!(writer, "\r\x1b[J{prompt}{input}")?;
+    for command in &matches {
+        write!(writer, "\r\n  {:<16} {}", command.name, command.description)?;
+    }
+    if !matches.is_empty() {
+        write!(
+            writer,
+            "\x1b[{}A\r\x1b[{}C",
+            matches.len(),
+            UnicodeWidthStr::width(prompt) + UnicodeWidthStr::width(input)
+        )?;
+    }
+    writer.flush()
+}
+
+#[cfg(unix)]
+fn finish_command_menu(writer: &mut impl Write, prompt: &str, input: &str) -> io::Result<()> {
+    write!(writer, "\r\x1b[J{prompt}{input}\r\n")?;
+    writer.flush()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn generate_case_file(
     problem_path: &Path,
     assignment: &Assignment,
@@ -1318,6 +1682,7 @@ fn generate_case_file(
     session: &mut Session,
     model_config: Option<&pada::config::model::ModelConfig>,
     policy: EffortPolicy,
+    interactive_input: bool,
 ) -> pada::error::Result<()> {
     let llm_step_start = session.step_count();
     let config = model_config.ok_or_else(|| {
@@ -1338,7 +1703,7 @@ fn generate_case_file(
     let response = match run_recorded_model_task(
         client,
         &messages,
-        io::stdin().is_terminal(),
+        interactive_input,
         ModelTaskKind::TestGeneration,
         session,
         |_| {},
@@ -2011,8 +2376,10 @@ fn load_session_reference(store: &DataStore, requested: &str) -> pada::error::Re
 fn run_resume(
     store: &DataStore,
     requested: Option<&str>,
+    last: bool,
     no_interactive: bool,
     effort_override: Option<EffortMode>,
+    force_interactive: bool,
 ) -> pada::error::Result<()> {
     let sessions = store.recent_sessions()?;
     if sessions.is_empty() {
@@ -2022,58 +2389,65 @@ fn run_resume(
         );
         return Ok(());
     }
+    let interactive = (io::stdin().is_terminal() || force_interactive) && !no_interactive;
     let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    println!(
-        "╭─ {} ─────────────────────────────────────────",
-        style("最近的诊断会话", "1;36", colored)
-    );
-    for (index, stored) in sessions.iter().enumerate() {
-        if index > 0 {
-            println!("│");
+    if !last {
+        println!(
+            "╭─ {} ─────────────────────────────────────────",
+            style("最近的诊断会话", "1;36", colored)
+        );
+        for (index, stored) in sessions.iter().enumerate() {
+            if index > 0 {
+                println!("│");
+            }
+            println!(
+                "│  {}  {}",
+                style(&format!("{:02}", index + 1), "1;33", colored),
+                style(&stored.session.display_title(), "1", colored)
+            );
+            println!(
+                "│      {:<8} {}",
+                "题目",
+                stored.session.problem_path_text()
+            );
+            println!(
+                "│      {:<8} {}",
+                "提交",
+                stored.session.submission_path_text()
+            );
+            println!(
+                "│      {:<8} {}",
+                "描述",
+                style(&stored.session.description_preview(100), "2", colored)
+            );
+            println!(
+                "│      {:<8} {}",
+                "更新",
+                pada::memory::elapsed_text(
+                    stored.session.updated_at,
+                    pada::memory::now_timestamp()
+                )
+            );
+            println!(
+                "│      {:<8} {}",
+                "会话 ID",
+                style(&stored.session.id, "2", colored)
+            );
         }
-        println!(
-            "│  {}  {}",
-            style(&format!("{:02}", index + 1), "1;33", colored),
-            style(&stored.session.display_title(), "1", colored)
-        );
-        println!(
-            "│      {:<8} {}",
-            "题目",
-            stored.session.problem_path_text()
-        );
-        println!(
-            "│      {:<8} {}",
-            "提交",
-            stored.session.submission_path_text()
-        );
-        println!(
-            "│      {:<8} {}",
-            "描述",
-            style(&stored.session.description_preview(100), "2", colored)
-        );
-        println!(
-            "│      {:<8} {}",
-            "更新",
-            pada::memory::elapsed_text(stored.session.updated_at, pada::memory::now_timestamp())
-        );
-        println!(
-            "│      {:<8} {}",
-            "会话 ID",
-            style(&stored.session.id, "2", colored)
-        );
+        println!("╰──────────────────────────────────────────────────");
     }
-    println!("╰──────────────────────────────────────────────────");
 
-    let choice = match requested {
-        Some(value) => value.to_owned(),
-        None if io::stdin().is_terminal() => {
+    let choice = match (requested, last) {
+        (_, true) => "1".to_owned(),
+        (Some(value), false) => value.to_owned(),
+        (None, false) if interactive => {
             print!("\n{} ", style("请选择会话序号：", "1;36", colored));
             io::stdout().flush()?;
             let mut value = String::new();
             io::stdin().read_line(&mut value)?;
             value.trim().to_owned()
         }
-        None => {
+        (None, false) => {
             println!("请再次运行 `pada resume <序号>` 继续指定会话。");
             return Ok(());
         }
@@ -2122,7 +2496,7 @@ fn run_resume(
             config: context.config,
             memory: context.memory,
             step: false,
-            interactive: io::stdin().is_terminal() && !no_interactive,
+            interactive,
         },
         store,
     )

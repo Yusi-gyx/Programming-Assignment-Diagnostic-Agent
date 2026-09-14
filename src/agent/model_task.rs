@@ -11,6 +11,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
+const INTERACTIVE_POLL_MS: i32 = 20;
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct FailedModelCall {
     pub total_ms: u64,
@@ -27,38 +29,8 @@ pub fn run_recorded_model_task(
     session: &mut Session,
     on_chunk: impl FnMut(&str) + Send,
 ) -> ModelTaskOutcome {
-    run_recorded_model_task_with_saved_input(
-        model,
-        messages,
-        interactive,
-        task,
-        session,
-        on_chunk,
-        &mut Vec::new(),
-    )
-}
-
-/// 与 [`run_recorded_model_task`] 相同，但模型生成期间用户输入的非取消
-/// 内容会保留在 `saved_input` 中，供调用方在回复结束后继续处理，
-/// 而不是被静默丢弃。
-pub fn run_recorded_model_task_with_saved_input(
-    model: Arc<dyn ChatModel>,
-    messages: &[ChatMessage],
-    interactive: bool,
-    task: ModelTaskKind,
-    session: &mut Session,
-    on_chunk: impl FnMut(&str) + Send,
-    saved_input: &mut Vec<String>,
-) -> ModelTaskOutcome {
     let started = std::time::Instant::now();
-    let outcome = run_model_task_streaming_for_kind(
-        model,
-        messages,
-        interactive,
-        task,
-        on_chunk,
-        saved_input,
-    );
+    let outcome = run_model_task_streaming_for_kind(model, messages, interactive, task, on_chunk);
     let error = match &outcome {
         ModelTaskOutcome::Completed(Ok(_)) => return outcome,
         ModelTaskOutcome::Completed(Err(error)) => error.to_string(),
@@ -107,7 +79,6 @@ pub fn run_model_task_streaming(
         interactive,
         ModelTaskKind::General,
         on_chunk,
-        &mut Vec::new(),
     )
 }
 
@@ -117,7 +88,6 @@ pub fn run_model_task_streaming_for_kind(
     interactive: bool,
     task: ModelTaskKind,
     mut on_chunk: impl FnMut(&str) + Send,
-    saved_input: &mut Vec<String>,
 ) -> ModelTaskOutcome {
     if !interactive {
         let cancelled = AtomicBool::new(false);
@@ -161,7 +131,7 @@ pub fn run_model_task_streaming_for_kind(
             Err(mpsc::TryRecvError::Empty) => {}
         }
 
-        if input_available && stdin_ready(100).unwrap_or(false) {
+        if input_available && stdin_ready(INTERACTIVE_POLL_MS).unwrap_or(false) {
             let mut input = String::new();
             match io::stdin().read_line(&mut input) {
                 Ok(0) => input_available = false,
@@ -171,14 +141,14 @@ pub fn run_model_task_streaming_for_kind(
                     return ModelTaskOutcome::Cancelled;
                 }
                 Ok(_) => {
-                    // 保留用户在生成期间输入的内容，由调用方决定如何继续处理。
-                    saved_input.push(input);
-                    eprintln!("已记录输入，将在本条回复结束后处理；q / cancel 可停止生成。");
+                    eprintln!(
+                        "当前模型回复尚未结束，这条输入未提交；请在出现输入提示后重新输入。q / cancel 可停止生成。"
+                    );
                 }
                 Err(_) => input_available = false,
             }
         } else if !input_available {
-            match receiver.recv_timeout(Duration::from_millis(100)) {
+            match receiver.recv_timeout(Duration::from_millis(INTERACTIVE_POLL_MS as u64)) {
                 Ok(Event::Chunk(chunk)) => {
                     on_chunk(&chunk);
                 }
