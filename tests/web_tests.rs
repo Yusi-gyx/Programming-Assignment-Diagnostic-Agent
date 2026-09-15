@@ -104,6 +104,10 @@ fn web_server_serves_ui_and_reuses_the_interactive_cli_workflow() {
     assert_eq!(status, 200);
     assert!(page.contains("PADA Web"));
     assert!(page.contains("/config"));
+    assert!(page.contains("输出字体大小"));
+    assert!(page.contains("pada-output-font-size"));
+    assert!(page.contains("可视化管理 Profile"));
+    assert!(page.contains("model-config-overlay"));
 
     let problem = temp.path().join("problem.md");
     std::fs::write(&problem, "编译一个有效程序").unwrap();
@@ -148,6 +152,91 @@ fn web_server_serves_ui_and_reuses_the_interactive_cli_workflow() {
         assert!(started.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(40));
     }
+}
+
+#[test]
+fn web_model_config_api_manages_profiles_without_exposing_api_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let address = unused_address();
+    let child = Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args([
+            "--data-dir",
+            temp.path().to_str().unwrap(),
+            "web",
+            "--bind",
+            &address.to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = ServerGuard(child);
+    wait_for_server(address);
+
+    let (status, body) = request(address, "GET", "/api/config", None);
+    assert_eq!(status, 200, "{body}");
+    let initial = serde_json::from_str::<Value>(&body).unwrap();
+    assert!(initial["profiles"].as_array().unwrap().is_empty());
+    assert_eq!(initial["presets"].as_array().unwrap().len(), 3);
+
+    let profile = json!({
+        "profile_name": "work",
+        "endpoint": "https://proxy.example/v1",
+        "api_key": "super-secret-value",
+        "model_name": "coder-model",
+        "context_length": 32768,
+        "reasoning": true,
+        "reasoning_protocol": "compatible",
+        "input_price": 1.25,
+        "output_price": 3.5,
+        "activate": true
+    });
+    let (status, body) = request(address, "POST", "/api/config/profiles", Some(&profile));
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains("super-secret-value"));
+    let value = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(value["active_profile"], "work");
+    assert_eq!(
+        value["profiles"][0]["endpoint"],
+        "https://proxy.example/v1/chat/completions"
+    );
+    assert_eq!(value["profiles"][0]["has_api_key"], true);
+    assert!(value["profiles"][0].get("api_key").is_none());
+
+    let edit_without_key = json!({
+        "original_name": "work",
+        "profile_name": "work-renamed",
+        "endpoint": "https://proxy.example/v1/chat/completions",
+        "model_name": "coder-model-v2",
+        "context_length": 65536,
+        "reasoning": false,
+        "reasoning_protocol": "auto",
+        "input_price": 1.25,
+        "output_price": 3.5
+    });
+    let (status, body) = request(
+        address,
+        "POST",
+        "/api/config/profiles",
+        Some(&edit_without_key),
+    );
+    assert_eq!(status, 200, "{body}");
+    let saved = pada::config::model::Config::load(&temp.path().join("config.toml")).unwrap();
+    assert_eq!(saved.active_profile, "work-renamed");
+    assert_eq!(saved.active().unwrap().api_key, "super-secret-value");
+    assert_eq!(saved.active().unwrap().model_name, "coder-model-v2");
+
+    let (status, body) = request(
+        address,
+        "DELETE",
+        "/api/config/profiles",
+        Some(&json!({ "profile_name": "work-renamed" })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(value["active_profile"], "");
+    assert!(value["profiles"].as_array().unwrap().is_empty());
 }
 
 #[test]

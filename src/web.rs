@@ -5,8 +5,11 @@
 //! 在 Web 端可用，确定性判断仍只存在于 Rust 核心中。
 
 use crate::agent::interaction::COMMAND_CATALOG;
+use crate::config::model::{
+    Config, MODEL_PRESETS, ModelConfig, OutputLimits, ReasoningProtocol, normalize_chat_endpoint,
+};
 use crate::error::{PadaError, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -35,6 +38,7 @@ struct ServerState {
     working_directory: PathBuf,
     next_id: AtomicU64,
     sessions: Mutex<HashMap<String, WebSession>>,
+    config_operations: Mutex<()>,
 }
 
 struct WebSession {
@@ -61,6 +65,50 @@ struct SessionInputRequest {
     input: String,
 }
 
+#[derive(Deserialize)]
+struct SaveProfileRequest {
+    #[serde(default)]
+    original_name: Option<String>,
+    profile_name: String,
+    endpoint: String,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    clear_api_key: bool,
+    model_name: String,
+    context_length: usize,
+    #[serde(default)]
+    reasoning: bool,
+    #[serde(default)]
+    reasoning_protocol: ReasoningProtocol,
+    #[serde(default)]
+    output_limits: OutputLimits,
+    input_price: f64,
+    output_price: f64,
+    #[serde(default)]
+    activate: bool,
+}
+
+#[derive(Deserialize)]
+struct ProfileNameRequest {
+    profile_name: String,
+}
+
+#[derive(Serialize)]
+struct WebProfile<'a> {
+    name: String,
+    active: bool,
+    endpoint: &'a str,
+    has_api_key: bool,
+    model_name: &'a str,
+    context_length: usize,
+    reasoning: bool,
+    reasoning_protocol: ReasoningProtocol,
+    output_limits: &'a OutputLimits,
+    input_price: f64,
+    output_price: f64,
+}
+
 struct HttpRequest {
     method: String,
     path: String,
@@ -82,6 +130,7 @@ pub fn serve(options: WebOptions) -> Result<()> {
         working_directory: options.working_directory,
         next_id: AtomicU64::new(1),
         sessions: Mutex::new(HashMap::new()),
+        config_operations: Mutex::new(()),
     });
     println!("PADA Web 已启动：http://{address}");
     println!("按 Ctrl+C 停止服务。默认仅允许本机访问。");
@@ -111,6 +160,40 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> io::Result<(
     match (request.method.as_str(), path) {
         ("GET", "/") => respond(&mut stream, 200, "text/html; charset=utf-8", &web_page()),
         ("GET", "/api/health") => respond_json(&mut stream, 200, &json!({ "ok": true })),
+        ("GET", "/api/config") => match config_snapshot(state) {
+            Ok(value) => respond_json(&mut stream, 200, &value),
+            Err(error) => respond_error(&mut stream, 400, &error.to_string()),
+        },
+        ("POST", "/api/config/profiles") => {
+            let request: SaveProfileRequest = match serde_json::from_slice(&request.body) {
+                Ok(request) => request,
+                Err(error) => return respond_error(&mut stream, 400, &error.to_string()),
+            };
+            match save_profile(state, request) {
+                Ok(value) => respond_json(&mut stream, 200, &value),
+                Err(error) => respond_error(&mut stream, 400, &error.to_string()),
+            }
+        }
+        ("POST", "/api/config/activate") => {
+            let request: ProfileNameRequest = match serde_json::from_slice(&request.body) {
+                Ok(request) => request,
+                Err(error) => return respond_error(&mut stream, 400, &error.to_string()),
+            };
+            match activate_profile(state, &request.profile_name) {
+                Ok(value) => respond_json(&mut stream, 200, &value),
+                Err(error) => respond_error(&mut stream, 400, &error.to_string()),
+            }
+        }
+        ("DELETE", "/api/config/profiles") => {
+            let request: ProfileNameRequest = match serde_json::from_slice(&request.body) {
+                Ok(request) => request,
+                Err(error) => return respond_error(&mut stream, 400, &error.to_string()),
+            };
+            match delete_profile(state, &request.profile_name) {
+                Ok(value) => respond_json(&mut stream, 200, &value),
+                Err(error) => respond_error(&mut stream, 400, &error.to_string()),
+            }
+        }
         ("POST", "/api/sessions") => {
             let request: StartSessionRequest = match serde_json::from_slice(&request.body) {
                 Ok(request) => request,
@@ -191,6 +274,145 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> io::Result<(
         }
         _ => respond_error(&mut stream, 404, "页面不存在"),
     }
+}
+
+fn config_path(state: &ServerState) -> PathBuf {
+    state.data_dir.join("config.toml")
+}
+
+fn load_config(state: &ServerState) -> Result<Config> {
+    let path = config_path(state);
+    if path.is_file() {
+        Config::load(&path)
+    } else {
+        Ok(Config::new())
+    }
+}
+
+fn validate_profile_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(PadaError::Config("Profile 名称不能为空".into()));
+    }
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(PadaError::Config(
+            "Profile 名称不能超过 64 个字符或包含控制字符".into(),
+        ));
+    }
+    Ok(name)
+}
+
+fn config_json(state: &ServerState, config: &Config) -> serde_json::Value {
+    let profiles = config
+        .profile_names()
+        .into_iter()
+        .filter_map(|name| {
+            config.profiles.get(&name).map(|model| WebProfile {
+                name: name.clone(),
+                active: config.active_profile == name,
+                endpoint: &model.endpoint,
+                has_api_key: !model.api_key.is_empty(),
+                model_name: &model.model_name,
+                context_length: model.context_length,
+                reasoning: model.reasoning,
+                reasoning_protocol: model.reasoning_protocol,
+                output_limits: &model.output_limits,
+                input_price: model.input_price,
+                output_price: model.output_price,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "active_profile": config.active_profile,
+        "path": config_path(state).display().to_string(),
+        "profiles": profiles,
+        "presets": MODEL_PRESETS,
+    })
+}
+
+fn config_snapshot(state: &ServerState) -> Result<serde_json::Value> {
+    let _operation = lock(&state.config_operations);
+    let config = load_config(state)?;
+    Ok(config_json(state, &config))
+}
+
+fn save_profile(state: &ServerState, request: SaveProfileRequest) -> Result<serde_json::Value> {
+    let _operation = lock(&state.config_operations);
+    let mut config = load_config(state)?;
+    let profile_name = validate_profile_name(&request.profile_name)?.to_owned();
+    let original_name = request
+        .original_name
+        .as_deref()
+        .map(validate_profile_name)
+        .transpose()?
+        .map(str::to_owned);
+    if original_name.as_deref() != Some(profile_name.as_str())
+        && config.profiles.contains_key(&profile_name)
+    {
+        return Err(PadaError::Config(format!(
+            "profile '{profile_name}' 已存在，请换一个名称"
+        )));
+    }
+    if let Some(original) = original_name.as_deref()
+        && !config.profiles.contains_key(original)
+    {
+        return Err(PadaError::Config(format!("profile '{original}' 不存在")));
+    }
+    let previous = original_name
+        .as_deref()
+        .and_then(|name| config.profiles.get(name));
+    let api_key = if request.clear_api_key {
+        String::new()
+    } else if let Some(value) = request.api_key.filter(|value| !value.is_empty()) {
+        value
+    } else {
+        previous
+            .map(|model| model.api_key.clone())
+            .unwrap_or_default()
+    };
+    let model = ModelConfig {
+        endpoint: normalize_chat_endpoint(&request.endpoint),
+        api_key,
+        model_name: request.model_name.trim().to_owned(),
+        context_length: request.context_length,
+        reasoning: request.reasoning,
+        reasoning_protocol: request.reasoning_protocol,
+        output_limits: request.output_limits,
+        input_price: request.input_price,
+        output_price: request.output_price,
+    };
+    model.validate()?;
+
+    let renamed_active = original_name
+        .as_deref()
+        .is_some_and(|name| name != profile_name && config.active_profile == name);
+    if let Some(original) = original_name.as_deref()
+        && original != profile_name
+    {
+        config.remove_profile(original)?;
+    }
+    config.set_profile(&profile_name, model);
+    if request.activate || renamed_active || config.active_profile.is_empty() {
+        config.active_profile = profile_name;
+    }
+    config.save(&config_path(state))?;
+    Ok(config_json(state, &config))
+}
+
+fn activate_profile(state: &ServerState, name: &str) -> Result<serde_json::Value> {
+    let _operation = lock(&state.config_operations);
+    let mut config = load_config(state)?;
+    config.switch(validate_profile_name(name)?)?;
+    config.save(&config_path(state))?;
+    Ok(config_json(state, &config))
+}
+
+fn delete_profile(state: &ServerState, name: &str) -> Result<serde_json::Value> {
+    let _operation = lock(&state.config_operations);
+    let mut config = load_config(state)?;
+    config.remove_profile(validate_profile_name(name)?)?;
+    config.save(&config_path(state))?;
+    Ok(config_json(state, &config))
 }
 
 fn start_session(state: &ServerState, args: Vec<String>) -> Result<String> {
@@ -479,6 +701,11 @@ const WEB_PAGE: &str = r#"<!doctype html>
     .view-switch { margin-left:auto; display:flex; gap:2px; padding:2px; border:1px solid var(--line); border-radius:7px; background:#0e1013 }
     .view-switch button { padding:4px 7px; border:0; border-radius:5px; color:var(--subtle); background:transparent; font-size:10px; cursor:pointer }
     .view-switch button.active { color:#d8dce2; background:var(--surface-3) }
+    .font-size-control { display:flex; align-items:center; gap:2px; padding:2px; border:1px solid var(--line); border-radius:7px; background:#0e1013 }
+    .font-size-control button { min-width:26px; padding:4px 6px; border:0; border-radius:5px; color:var(--subtle); background:transparent; font-size:10px; cursor:pointer }
+    .font-size-control button:hover:not(:disabled) { color:var(--text); background:var(--surface-3) }
+    .font-size-control button:disabled { opacity:.35; cursor:not-allowed }
+    #font-size-value { min-width:38px; color:#c8cdd5 }
     .status-pill { display:inline-flex; align-items:center; gap:7px; padding:5px 9px; border:1px solid var(--line); border-radius:999px; color:var(--muted); background:#101216; font-size:11px }
     .status-dot { width:6px; height:6px; border-radius:50%; background:#626a76 }
     .status-pill[data-state="running"] { color:#b8e9ca; border-color:#284937; background:#102219 }
@@ -486,7 +713,7 @@ const WEB_PAGE: &str = r#"<!doctype html>
     .status-pill[data-state="error"] { color:#ffc0c0; border-color:#5c3030; background:#261414 }
     .status-pill[data-state="error"] .status-dot { background:var(--red) }
     @keyframes pulse { 50% { opacity:.45 } }
-    #terminal { min-height:0; overflow:auto; padding:24px 26px 34px; color:#d6dae0; background:radial-gradient(circle at 50% 0,rgba(255,255,255,.018),transparent 35%),#090a0c; scrollbar-color:#343a44 transparent }
+    #terminal { --output-font-size:12px; min-height:0; overflow:auto; padding:24px 26px 34px; color:#d6dae0; background:radial-gradient(circle at 50% 0,rgba(255,255,255,.018),transparent 35%),#090a0c; scrollbar-color:#343a44 transparent }
     #terminal::selection { background:#513326; color:#fff }
     .output-stack { width:min(920px,100%); margin:0 auto; display:flex; flex-direction:column; gap:9px }
     .empty-state { min-height:100%; display:grid; place-content:center; justify-items:center; padding:30px; text-align:center }
@@ -518,6 +745,11 @@ const WEB_PAGE: &str = r#"<!doctype html>
     .prompt-label { flex:0 0 auto; color:var(--accent); font:700 11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace }.prompt-tail { color:#9fa5ae; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap }
     .code-output { overflow:auto; padding:12px 14px; border:1px solid var(--line); border-radius:9px; color:#d4d8de; background:#08090b }.code-language { display:block; margin-bottom:7px; color:var(--subtle); font-size:10px; text-transform:uppercase }
     .raw-output { color:#b7bdc6 }
+    .output-stack,.raw-output { font-size:var(--output-font-size) }
+    .section-divider,.diagnostic-summary,.diagnostic-value,.progress-label,.output-line,.raw-output,.code-output,.output-notice,.prompt-tail { font-size:var(--output-font-size) }
+    .output-line.heading { font-size:calc(var(--output-font-size) + 2px) }
+    .diagnostic-badge,.progress-count,.code-language { font-size:max(8px,calc(var(--output-font-size) - 2px)) }
+    .diagnostic-code,.diagnostic-key,.progress-detail,.summary-title,.summary-line,.prompt-label,.output-line code,.diagnostic-value code,.diagnostic-summary code,.prompt-tail code { font-size:max(9px,calc(var(--output-font-size) - 1px)) }
     .interaction { position:relative; z-index:2; padding:12px 14px 13px; border-top:1px solid var(--line); background:#121419 }
     .composer { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:9px; padding:6px 6px 6px 12px; border:1px solid var(--line-strong); border-radius:12px; background:#0b0d10; box-shadow:0 8px 30px rgba(0,0,0,.2) }
     .prompt-mark { color:var(--accent); font:700 15px/1 ui-monospace,SFMono-Regular,Menlo,monospace }
@@ -538,6 +770,34 @@ const WEB_PAGE: &str = r#"<!doctype html>
     .keyboard-hint { margin-left:auto; color:#525965; font:10px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace }
     .toast { position:fixed; right:24px; bottom:24px; z-index:20; max-width:380px; padding:11px 14px; border:1px solid #5c3030; border-radius:10px; color:#ffd0d0; background:#291719; box-shadow:var(--shadow); opacity:0; transform:translateY(8px); pointer-events:none; transition:opacity .18s,transform .18s }
     .toast.visible { opacity:1; transform:translateY(0) }
+    .config-overlay { position:fixed; inset:0; z-index:30; display:grid; place-items:center; padding:24px; background:rgba(3,4,6,.76); backdrop-filter:blur(7px) }
+    .config-panel { width:min(1120px,100%); max-height:min(820px,calc(100vh - 48px)); overflow:hidden; display:grid; grid-template-rows:auto minmax(0,1fr); border:1px solid var(--line-strong); border-radius:16px; background:var(--surface); box-shadow:0 30px 100px rgba(0,0,0,.55) }
+    .config-header { min-height:66px; display:flex; align-items:center; gap:12px; padding:12px 18px; border-bottom:1px solid var(--line) }
+    .config-header h2 { margin:0; font-size:16px }.config-header p { margin:2px 0 0; max-width:620px; overflow:hidden; color:var(--subtle); font:10px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; text-overflow:ellipsis; white-space:nowrap }
+    .config-close { margin-left:auto; width:32px; height:32px; border:1px solid var(--line); border-radius:8px; color:var(--muted); background:var(--surface-2); cursor:pointer }
+    .config-layout { min-height:0; display:grid; grid-template-columns:350px minmax(0,1fr) }
+    .profile-browser { min-height:0; overflow:auto; padding:16px; border-right:1px solid var(--line); background:#0d0f12 }
+    .profile-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px }.profile-toolbar strong { font-size:13px }
+    .add-profile,.config-primary,.config-secondary,.profile-action { border:1px solid var(--line-strong); border-radius:8px; padding:7px 10px; background:var(--surface-3); cursor:pointer }
+    .add-profile,.config-primary { border-color:#965e43; color:#1c110c; background:linear-gradient(180deg,var(--accent-strong),var(--accent)); font-weight:700 }
+    .profile-list { display:grid; gap:9px }
+    .profile-empty { padding:30px 12px; border:1px dashed var(--line-strong); border-radius:11px; color:var(--subtle); font-size:12px; text-align:center }
+    .profile-card { padding:12px; border:1px solid var(--line); border-radius:11px; background:var(--surface-2); transition:border-color .15s,background .15s }
+    .profile-card.active { border-color:#5070b6; background:linear-gradient(145deg,#171f31,#15191f) }
+    .profile-card-head { display:flex; align-items:flex-start; gap:9px }.profile-avatar { flex:0 0 auto; width:30px; height:30px; display:grid; place-items:center; border-radius:8px; color:#ffd5bf; background:#3a281f; font-weight:750 }.profile-identity { min-width:0; flex:1 }.profile-name { display:block; overflow:hidden; font-size:13px; text-overflow:ellipsis; white-space:nowrap }.profile-model { display:block; margin-top:2px; overflow:hidden; color:var(--muted); font-size:11px; text-overflow:ellipsis; white-space:nowrap }
+    .profile-active-badge { padding:3px 6px; border-radius:999px; color:#a9c3ff; background:#1e3159; font-size:9px; font-weight:700 }
+    .profile-endpoint { margin:9px 0; overflow:hidden; color:var(--subtle); font:10px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; text-overflow:ellipsis; white-space:nowrap }
+    .profile-meta { display:flex; gap:6px; flex-wrap:wrap }.profile-chip { padding:2px 6px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:9px }
+    .profile-actions { display:flex; gap:6px; margin-top:10px }.profile-action { flex:1; padding:5px 7px; color:var(--muted); font-size:10px }.profile-action:hover:not(:disabled) { color:var(--text); border-color:var(--line-strong) }.profile-action:disabled { opacity:.4; cursor:not-allowed }.profile-action.danger:hover { color:#ffaaaa; border-color:#66383b; background:#2b1719 }
+    .config-editor { min-height:0; overflow:auto; padding:20px 22px 24px }
+    .config-editor-empty { min-height:100%; display:grid; place-content:center; justify-items:center; color:var(--subtle); text-align:center }.config-editor-empty strong { color:var(--text); font-size:15px }.config-editor-empty p { max-width:420px; margin:7px 0 0; font-size:12px }
+    .config-form-title { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin-bottom:17px }.config-form-title h3 { margin:0; font-size:15px }.config-form-title span { color:var(--subtle); font-size:11px }
+    .config-form-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px }.config-form-grid .field { margin:0 }.config-form-grid .wide { grid-column:1/-1 }
+    .config-secret { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:9px }.config-secret .field { min-width:0 }
+    .config-note { margin:5px 1px 0; color:var(--subtle); font-size:10px }
+    .checkbox-row { display:flex; align-items:center; gap:8px; min-height:39px; margin:0; color:var(--muted); font-size:11px; font-weight:500 }.checkbox-row input { width:auto; accent-color:var(--accent) }
+    .config-advanced { margin-top:14px }.config-advanced summary { font-weight:650 }.output-limit-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:0 11px 12px }
+    .config-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:17px; padding-top:15px; border-top:1px solid var(--line) }.config-secondary { color:var(--muted) }.config-primary { padding:8px 14px }
     [hidden] { display:none!important }
     :root[data-theme="light"] {
       color-scheme:light;
@@ -562,6 +822,9 @@ const WEB_PAGE: &str = r#"<!doctype html>
     :root[data-theme="light"] .console-title { color:#5a5650 }
     :root[data-theme="light"] .view-switch { background:#ebe7e1 }
     :root[data-theme="light"] .view-switch button.active { color:#34312d; background:#fff; box-shadow:0 1px 3px rgba(60,50,40,.12) }
+    :root[data-theme="light"] .font-size-control { background:#ebe7e1 }
+    :root[data-theme="light"] .font-size-control button:hover:not(:disabled) { color:#34312d; background:#fff }
+    :root[data-theme="light"] #font-size-value { color:#5a5650 }
     :root[data-theme="light"] .status-pill { background:#f8f6f2 }
     :root[data-theme="light"] .status-pill[data-state="running"] { color:#28633f; border-color:#b7d8c3; background:#eef8f1 }
     :root[data-theme="light"] .status-pill[data-state="error"] { color:#9f3939; border-color:#e0b4b4; background:#fff0f0 }
@@ -583,11 +846,14 @@ const WEB_PAGE: &str = r#"<!doctype html>
     :root[data-theme="light"] #suggestions { background:#fff; box-shadow:0 18px 45px rgba(65,53,41,.16) }:root[data-theme="light"] .suggestion.selected,:root[data-theme="light"] .suggestion:hover { background:#f3eee8 }:root[data-theme="light"] .suggestion code { color:#a65030 }
     :root[data-theme="light"] .utility-button:hover { color:#403c37 }:root[data-theme="light"] .utility-button.danger:hover { color:#a83939; background:#fdeaea }
     :root[data-theme="light"] .toast { border-color:#dba8a8; color:#8d3434; background:#fff0f0 }
+    :root[data-theme="light"] .config-overlay { background:rgba(75,68,60,.45) }:root[data-theme="light"] .profile-browser { background:#f5f2ed }:root[data-theme="light"] .profile-card.active { border-color:#7592cf; background:linear-gradient(145deg,#f2f6ff,#fff) }:root[data-theme="light"] .profile-avatar { color:#8b4428; background:#f3dfd2 }:root[data-theme="light"] .profile-active-badge { color:#315896; background:#e5edff }
     @media (max-width:960px) {
       .app-shell { padding:0 14px 16px }.topbar { height:66px }.workspace { grid-template-columns:1fr }.sidebar { max-height:none }.console-card { height:70vh; min-height:520px }
+      .config-layout { grid-template-columns:300px minmax(0,1fr) }
     }
     @media (max-width:560px) {
       .app-shell { padding:0 8px 10px }.topbar-note { display:none }.theme-picker button { padding:5px 6px }.theme-label { display:none }.quick-grid,.field-row { grid-template-columns:1fr }.quick-action { min-height:52px }.console-card { height:72vh; min-height:480px }.console-header { padding:0 9px }.console-title { display:none }#terminal { padding:17px 12px 26px }.keyboard-hint { display:none }.interaction { padding:9px }.suggestion { grid-template-columns:100px minmax(0,1fr) }.progress-row { grid-template-columns:38px minmax(0,1fr) }.progress-detail { display:none }.diagnostic-row { grid-template-columns:54px minmax(0,1fr) }
+      .config-overlay { padding:0 }.config-panel { max-height:100vh; height:100vh; border:0; border-radius:0 }.config-header { min-height:58px; padding:9px 12px }.config-layout { display:block; overflow:auto }.profile-browser { overflow:visible; border-right:0; border-bottom:1px solid var(--line) }.config-editor { overflow:visible; padding:17px 14px 24px }.config-form-grid,.output-limit-grid { grid-template-columns:1fr }.config-form-grid .wide { grid-column:auto }.config-secret { grid-template-columns:1fr }.config-editor-empty { min-height:260px }
     }
     @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important } }
   </style>
@@ -613,7 +879,7 @@ const WEB_PAGE: &str = r#"<!doctype html>
           <button class="quick-action" onclick="start(['resume','--last'])"><span class="action-icon">↻</span><span class="action-copy"><strong>恢复最近</strong><small>继续上次进度</small></span></button>
           <button class="quick-action" onclick="start(['resume'])"><span class="action-icon">⌁</span><span class="action-copy"><strong>选择会话</strong><small>浏览历史记录</small></span></button>
           <button class="quick-action" onclick="start(['history'])"><span class="action-icon">≡</span><span class="action-copy"><strong>历史</strong><small>查看执行轨迹</small></span></button>
-          <button class="quick-action" onclick="start(['config'])"><span class="action-icon">◇</span><span class="action-copy"><strong>配置</strong><small>模型与 Profile</small></span></button>
+          <button class="quick-action" onclick="openModelConfig()"><span class="action-icon">◇</span><span class="action-copy"><strong>模型配置</strong><small>可视化管理 Profile</small></span></button>
           <button class="quick-action" onclick="start(['doctor'])"><span class="action-icon">✓</span><span class="action-copy"><strong>环境检查</strong><small>工具链与沙箱</small></span></button>
         </div>
       </div>
@@ -644,6 +910,11 @@ const WEB_PAGE: &str = r#"<!doctype html>
         <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="console-title">pada / session</span><span id="session-label">idle</span>
         <span class="view-switch" aria-label="输出视图"><button id="rich-view" class="active" onclick="setView('rich')">格式化</button><button id="raw-view" onclick="setView('raw')">原始</button></span>
+        <span class="font-size-control" role="group" aria-label="输出字体大小">
+          <button id="font-size-decrease" type="button" onclick="changeOutputFontSize(-1)" aria-label="缩小输出字体" title="缩小输出字体">A−</button>
+          <button id="font-size-value" type="button" onclick="resetOutputFontSize()" aria-label="重置输出字体大小" title="重置为默认字号">12 px</button>
+          <button id="font-size-increase" type="button" onclick="changeOutputFontSize(1)" aria-label="放大输出字体" title="放大输出字体">A+</button>
+        </span>
         <span id="status" class="status-pill" data-state="idle"><span class="status-dot"></span><span id="status-text">尚未启动</span></span>
       </div>
       <div id="terminal" role="log" aria-live="polite"><div class="empty-state"><div class="empty-glyph">P</div><h2>准备开始诊断</h2><p>从左侧创建诊断或恢复会话。PADA 会把编译错误、测试证据和分层提示整理到这里。</p></div></div>
@@ -664,20 +935,88 @@ const WEB_PAGE: &str = r#"<!doctype html>
     </section>
   </div>
 </main>
+<div id="model-config-overlay" class="config-overlay" hidden>
+  <section class="config-panel" role="dialog" aria-modal="true" aria-labelledby="config-title">
+    <header class="config-header">
+      <div><h2 id="config-title">模型配置</h2><p id="config-path">正在读取配置…</p></div>
+      <button class="config-close" type="button" onclick="closeModelConfig()" aria-label="关闭模型配置">×</button>
+    </header>
+    <div class="config-layout">
+      <aside class="profile-browser">
+        <div class="profile-toolbar"><strong>Profile</strong><button class="add-profile" type="button" onclick="beginNewProfile()">＋ 添加</button></div>
+        <div id="profile-list" class="profile-list"></div>
+      </aside>
+      <div class="config-editor">
+        <div id="config-editor-empty" class="config-editor-empty"><strong>选择一个 Profile</strong><p>编辑已有配置，或添加 DeepSeek、Ollama 与 OpenAI 兼容接口。</p></div>
+        <form id="profile-form" onsubmit="saveProfile(event)" hidden>
+          <input id="config-original-name" type="hidden">
+          <div class="config-form-title"><div><h3 id="config-form-heading">添加 Profile</h3><span>所有字段保存在 PADA 的 config.toml</span></div></div>
+          <div class="config-form-grid">
+            <div class="field"><label for="config-preset">接口预设</label><select id="config-preset" onchange="applyConfigPreset(this.value)"></select></div>
+            <div class="field"><label for="config-profile-name">Profile 名称</label><input id="config-profile-name" maxlength="64" required placeholder="例如 work-deepseek"></div>
+            <div class="field wide"><label for="config-endpoint">API Endpoint</label><input id="config-endpoint" type="url" required spellcheck="false" placeholder="https://example.com/v1/chat/completions"></div>
+            <div class="field"><label for="config-model-name">模型名称</label><input id="config-model-name" required spellcheck="false" placeholder="model-name"></div>
+            <div class="field"><label for="config-context-length">上下文长度</label><input id="config-context-length" type="number" min="1" step="1" required></div>
+            <div class="field wide">
+              <div class="config-secret"><div class="field"><label for="config-api-key">API Key</label><input id="config-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空则保留已保存的 Key"></div><label class="checkbox-row"><input id="config-clear-key" type="checkbox">清除已保存的 Key</label></div>
+              <p id="config-key-note" class="config-note">API Key 不会通过读取接口回传到浏览器。</p>
+            </div>
+            <label class="checkbox-row"><input id="config-reasoning" type="checkbox">启用 reasoning</label>
+            <div class="field"><label for="config-reasoning-protocol">思考控制协议</label><select id="config-reasoning-protocol"><option value="auto">自动识别</option><option value="deepseek">DeepSeek</option><option value="ollama">Ollama</option><option value="enable_thinking">enable_thinking</option><option value="compatible">兼容模式</option></select></div>
+            <div class="field"><label for="config-input-price">输入价格 / 百万 Token</label><input id="config-input-price" type="number" min="0" step="any" required></div>
+            <div class="field"><label for="config-output-price">输出价格 / 百万 Token</label><input id="config-output-price" type="number" min="0" step="any" required></div>
+          </div>
+          <details class="config-advanced">
+            <summary>高级输出上限</summary>
+            <div class="output-limit-grid">
+              <div class="field"><label for="limit-mapping">知识点映射</label><input id="limit-mapping" type="number" min="1" step="1" required></div>
+              <div class="field"><label for="limit-concept">Hint 3 · 知识点</label><input id="limit-concept" type="number" min="1" step="1" required></div>
+              <div class="field"><label for="limit-direction">Hint 4 · 修改方向</label><input id="limit-direction" type="number" min="1" step="1" required></div>
+              <div class="field"><label for="limit-solution">Hint 5 · 参考方案</label><input id="limit-solution" type="number" min="1" step="1" required></div>
+              <div class="field"><label for="limit-test-generation">自动测试生成</label><input id="limit-test-generation" type="number" min="1" step="1" required></div>
+            </div>
+          </details>
+          <div class="config-actions"><label class="checkbox-row"><input id="config-activate" type="checkbox" checked>保存后立即启用</label><button class="config-secondary" type="button" onclick="cancelProfileEdit()">取消</button><button id="config-save" class="config-primary" type="submit">保存 Profile</button></div>
+        </form>
+      </div>
+    </div>
+  </section>
+</div>
 <div id="toast" class="toast" role="alert"></div>
 <script>
 const commands = __PADA_COMMANDS__;
 let session=null,timer=null,lastOutput='',lastTruncated=false,renderedStable='',renderedTruncated=false,viewMode='rich',activeSuggestion=0,toastTimer=null;
 const terminal=document.getElementById('terminal'),input=document.getElementById('input'),sendButton=document.getElementById('send'),statusNode=document.getElementById('status'),statusText=document.getElementById('status-text'),sessionLabel=document.getElementById('session-label'),suggestions=document.getElementById('suggestions');
+const OUTPUT_FONT_MIN=10,OUTPUT_FONT_MAX=20,OUTPUT_FONT_DEFAULT=12;
+const OUTPUT_LIMIT_DEFAULTS={mapping:2048,concept:2048,direction:3072,solution:4096,test_generation:8192};
+let configState=null;
 const systemTheme=matchMedia('(prefers-color-scheme: dark)');
 function setThemePreference(preference,persist=true){const valid=['light','dark','system'].includes(preference)?preference:'system',actual=valid==='system'?(systemTheme.matches?'dark':'light'):valid;document.documentElement.dataset.themePreference=valid;document.documentElement.dataset.theme=actual;document.querySelectorAll('[data-theme-choice]').forEach(button=>{const active=button.dataset.themeChoice===valid;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active))});if(persist){try{localStorage.setItem('pada-theme',valid)}catch(_){}}}
 setThemePreference(document.documentElement.dataset.themePreference||'system',false);
 const onSystemThemeChange=()=>{if(document.documentElement.dataset.themePreference==='system')setThemePreference('system',false)};
 if(systemTheme.addEventListener)systemTheme.addEventListener('change',onSystemThemeChange);else systemTheme.addListener(onSystemThemeChange);
+function setOutputFontSize(value,persist=true){const parsed=value===null||value===''?OUTPUT_FONT_DEFAULT:Number(value),size=Number.isFinite(parsed)?Math.min(OUTPUT_FONT_MAX,Math.max(OUTPUT_FONT_MIN,Math.round(parsed))):OUTPUT_FONT_DEFAULT;terminal.style.setProperty('--output-font-size',size+'px');const valueButton=document.getElementById('font-size-value');valueButton.textContent=size+' px';valueButton.setAttribute('aria-label',`当前输出字体 ${size} 像素；点击重置`);document.getElementById('font-size-decrease').disabled=size<=OUTPUT_FONT_MIN;document.getElementById('font-size-increase').disabled=size>=OUTPUT_FONT_MAX;if(persist){try{localStorage.setItem('pada-output-font-size',String(size))}catch(_){}}return size}
+function savedOutputFontSize(){try{return localStorage.getItem('pada-output-font-size')}catch(_){return null}}
+function changeOutputFontSize(delta){const current=parseInt(terminal.style.getPropertyValue('--output-font-size'),10)||OUTPUT_FONT_DEFAULT;setOutputFontSize(current+delta)}
+function resetOutputFontSize(){setOutputFontSize(OUTPUT_FONT_DEFAULT)}
+setOutputFontSize(savedOutputFontSize(),false);
 function setStatus(text,state='idle'){statusText.textContent=text;statusNode.dataset.state=state}
 function toast(message){const node=document.getElementById('toast');node.textContent=message;node.classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('visible'),3600)}
 function enableInput(enabled){input.disabled=!enabled;sendButton.disabled=!enabled;if(enabled)input.focus()}
 function element(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node}
+function configValue(id,value){document.getElementById(id).value=value}
+function detectPreset(profile){if(profile.endpoint.includes('api.deepseek.com'))return'deepseek';if(profile.endpoint.includes(':11434'))return'ollama';return'custom'}
+function renderConfigPresets(){const select=document.getElementById('config-preset');select.replaceChildren();for(const preset of configState?.presets||[]){const option=element('option','',preset.name);option.value=preset.id;select.append(option)}}
+function renderConfigProfiles(){const list=document.getElementById('profile-list');list.replaceChildren();document.getElementById('config-path').textContent=configState?.path||'config.toml';if(!configState?.profiles.length){list.append(element('div','profile-empty','还没有模型 Profile。点击“添加”从预设开始。'));return}for(const profile of configState.profiles){const card=element('article','profile-card'+(profile.active?' active':'')),head=element('div','profile-card-head'),avatar=element('span','profile-avatar',(profile.name.trim()[0]||'M').toUpperCase()),identity=element('div','profile-identity'),name=element('strong','profile-name',profile.name),model=element('span','profile-model',profile.model_name);identity.append(name,model);head.append(avatar,identity);if(profile.active)head.append(element('span','profile-active-badge','当前'));card.append(head,element('div','profile-endpoint',profile.endpoint));const meta=element('div','profile-meta');meta.append(element('span','profile-chip',`${profile.context_length.toLocaleString()} ctx`),element('span','profile-chip',profile.reasoning?'Reasoning 开':'Reasoning 关'),element('span','profile-chip',profile.has_api_key?'Key 已设置':'Key 未设置'));card.append(meta);const actions=element('div','profile-actions'),activate=element('button','profile-action',profile.active?'已启用':'启用'),edit=element('button','profile-action','编辑'),remove=element('button','profile-action danger','删除');for(const button of [activate,edit,remove])button.type='button';activate.disabled=profile.active;activate.onclick=()=>activateModelProfile(profile.name);edit.onclick=()=>editModelProfile(profile.name);remove.onclick=()=>deleteModelProfile(profile.name);actions.append(activate,edit,remove);card.append(actions);list.append(card)}}
+async function openModelConfig(){const overlay=document.getElementById('model-config-overlay');overlay.hidden=false;document.body.style.overflow='hidden';document.getElementById('config-path').textContent='正在读取配置…';try{configState=await request('/api/config');renderConfigPresets();renderConfigProfiles();const selected=configState.profiles.find(profile=>profile.active)||configState.profiles[0];if(selected)editModelProfile(selected.name);else beginNewProfile()}catch(error){toast(error.message);closeModelConfig()}}
+function closeModelConfig(){document.getElementById('model-config-overlay').hidden=true;document.body.style.overflow=''}
+function cancelProfileEdit(){document.getElementById('profile-form').hidden=true;document.getElementById('config-editor-empty').hidden=false}
+function beginNewProfile(preset='custom'){const form=document.getElementById('profile-form');form.reset();form.hidden=false;document.getElementById('config-editor-empty').hidden=true;document.getElementById('config-form-heading').textContent='添加 Profile';configValue('config-original-name','');configValue('config-preset',preset);document.getElementById('config-key-note').textContent='API Key 不会通过读取接口回传到浏览器。';document.getElementById('config-clear-key').checked=false;document.getElementById('config-api-key').disabled=false;document.getElementById('config-activate').checked=true;for(const [key,value] of Object.entries(OUTPUT_LIMIT_DEFAULTS))configValue('limit-'+key.replace('_','-'),value);applyConfigPreset(preset);document.getElementById('config-profile-name').focus()}
+function applyConfigPreset(name){const presets=configState?.presets||[],preset=presets.find(item=>item.id===name)||presets.find(item=>item.id==='custom');if(!preset)return;if(!document.getElementById('config-original-name').value)configValue('config-profile-name',preset.profile_name);configValue('config-endpoint',preset.endpoint);configValue('config-model-name',preset.model_name);configValue('config-context-length',preset.context_length);configValue('config-reasoning-protocol',preset.reasoning_protocol);configValue('config-input-price',preset.input_price);configValue('config-output-price',preset.output_price)}
+function editModelProfile(name){const profile=configState?.profiles.find(item=>item.name===name);if(!profile)return;document.getElementById('profile-form').hidden=false;document.getElementById('config-editor-empty').hidden=true;document.getElementById('config-form-heading').textContent='编辑 '+profile.name;configValue('config-original-name',profile.name);configValue('config-preset',detectPreset(profile));configValue('config-profile-name',profile.name);configValue('config-endpoint',profile.endpoint);configValue('config-model-name',profile.model_name);configValue('config-context-length',profile.context_length);configValue('config-api-key','');document.getElementById('config-clear-key').checked=false;document.getElementById('config-api-key').disabled=false;document.getElementById('config-key-note').textContent=profile.has_api_key?'已保存 API Key；输入新值可替换，留空将保留。':'当前未设置 API Key。';document.getElementById('config-reasoning').checked=profile.reasoning;configValue('config-reasoning-protocol',profile.reasoning_protocol);configValue('config-input-price',profile.input_price);configValue('config-output-price',profile.output_price);for(const [key,value] of Object.entries(profile.output_limits))configValue('limit-'+key.replace('_','-'),value);document.getElementById('config-activate').checked=profile.active}
+async function activateModelProfile(name){try{configState=await request('/api/config/activate',{method:'POST',body:JSON.stringify({profile_name:name})});renderConfigProfiles();editModelProfile(name);toast(`已启用 Profile「${name}」，新会话将使用该配置。`)}catch(error){toast(error.message)}}
+async function deleteModelProfile(name){if(!confirm(`确认删除 Profile「${name}」？`))return;try{configState=await request('/api/config/profiles',{method:'DELETE',body:JSON.stringify({profile_name:name})});renderConfigProfiles();const selected=configState.profiles.find(profile=>profile.active)||configState.profiles[0];if(selected)editModelProfile(selected.name);else beginNewProfile();toast(`已删除 Profile「${name}」。`)}catch(error){toast(error.message)}}
+async function saveProfile(event){event.preventDefault();const apiKey=document.getElementById('config-api-key').value,payload={original_name:document.getElementById('config-original-name').value||null,profile_name:document.getElementById('config-profile-name').value.trim(),endpoint:document.getElementById('config-endpoint').value.trim(),model_name:document.getElementById('config-model-name').value.trim(),context_length:Number(document.getElementById('config-context-length').value),clear_api_key:document.getElementById('config-clear-key').checked,reasoning:document.getElementById('config-reasoning').checked,reasoning_protocol:document.getElementById('config-reasoning-protocol').value,input_price:Number(document.getElementById('config-input-price').value),output_price:Number(document.getElementById('config-output-price').value),output_limits:{mapping:Number(document.getElementById('limit-mapping').value),concept:Number(document.getElementById('limit-concept').value),direction:Number(document.getElementById('limit-direction').value),solution:Number(document.getElementById('limit-solution').value),test_generation:Number(document.getElementById('limit-test-generation').value)},activate:document.getElementById('config-activate').checked};if(apiKey)payload.api_key=apiKey;const saveButton=document.getElementById('config-save');saveButton.disabled=true;saveButton.textContent='保存中…';try{configState=await request('/api/config/profiles',{method:'POST',body:JSON.stringify(payload)});renderConfigProfiles();editModelProfile(payload.profile_name);toast(`Profile「${payload.profile_name}」已保存。`)}catch(error){toast(error.message)}finally{saveButton.disabled=false;saveButton.textContent='保存 Profile'}}
 function richElement(tag,className,text){const node=element(tag,className),pattern=/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;let offset=0,match;while((match=pattern.exec(text))){node.append(document.createTextNode(text.slice(offset,match.index)));const token=match[0],marked=token.startsWith('`')?element('code','',token.slice(1,-1)):element('strong','',token.slice(2,-2));node.append(marked);offset=match.index+token.length}node.append(document.createTextNode(text.slice(offset)));return node}
 function placeholder(title,detail){terminal.replaceChildren();const state=element('div','empty-state');state.append(element('div','empty-glyph','P'),element('h2','',title),element('p','',detail));terminal.append(state)}
 function setView(mode){viewMode=mode;document.getElementById('rich-view').classList.toggle('active',mode==='rich');document.getElementById('raw-view').classList.toggle('active',mode==='raw');renderedStable='';renderedTruncated=!lastTruncated;updateTranscript(lastOutput,lastTruncated)}
@@ -735,6 +1074,8 @@ function chooseSuggestion(index=activeSuggestion){const row=suggestions.children
 function selectSuggestion(index){const rows=[...suggestions.children];if(!rows.length)return;activeSuggestion=(index+rows.length)%rows.length;rows.forEach((row,i)=>row.classList.toggle('selected',i===activeSuggestion));rows[activeSuggestion].scrollIntoView({block:'nearest'})}
 function showSuggestions(){const value=input.value;if(!value.startsWith('/')||value.includes(' ')){suggestions.hidden=true;return}const found=commands.filter(([name])=>name.startsWith(value));suggestions.innerHTML='';activeSuggestion=0;for(const [name,description] of found){const row=document.createElement('div');row.className='suggestion';row.setAttribute('role','option');const code=document.createElement('code');code.textContent=name;const span=document.createElement('span');span.textContent=description;row.append(code,span);row.onmousedown=event=>{event.preventDefault();chooseSuggestion([...suggestions.children].indexOf(row))};suggestions.append(row)}suggestions.hidden=found.length===0;if(found.length)selectSuggestion(0)}
 input.addEventListener('input',showSuggestions);
+document.getElementById('config-clear-key').addEventListener('change',event=>{const key=document.getElementById('config-api-key');key.disabled=event.target.checked;if(event.target.checked)key.value=''});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('model-config-overlay').hidden)closeModelConfig()});
 input.addEventListener('keydown',event=>{if(suggestions.hidden)return;if(event.key==='ArrowDown'){event.preventDefault();selectSuggestion(activeSuggestion+1)}else if(event.key==='ArrowUp'){event.preventDefault();selectSuggestion(activeSuggestion-1)}else if(event.key==='Tab'){event.preventDefault();chooseSuggestion()}else if(event.key==='Enter'&&input.value.startsWith('/')&&!input.value.includes(' ')){const selected=suggestions.children[activeSuggestion]?.querySelector('code')?.textContent;if(input.value!==selected){event.preventDefault();chooseSuggestion()}else{suggestions.hidden=true}}else if(event.key==='Escape'){suggestions.hidden=true}});
 </script></body></html>"#;
 
@@ -790,6 +1131,12 @@ mod tests {
             "跟随系统",
             "pada-theme",
             "prefers-color-scheme",
+            "输出字体大小",
+            "pada-output-font-size",
+            "changeOutputFontSize",
+            "可视化管理 Profile",
+            "model-config-overlay",
+            "/api/config/profiles",
             "updateTranscript",
             "setInterval(poll,100)",
         ] {

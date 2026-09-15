@@ -6,7 +6,9 @@
 //! cargo test --test config_tests
 //! ```
 
-use pada::config::model::{Config, ModelConfig, ReasoningProtocol, normalize_chat_endpoint};
+use pada::config::model::{
+    Config, MODEL_PRESETS, ModelConfig, ReasoningProtocol, normalize_chat_endpoint,
+};
 use std::collections::HashMap;
 
 // ============================================================
@@ -252,6 +254,39 @@ fn test_config_with_reasoning() {
     config.active_profile = "reasoner".into();
     let active = config.active().unwrap();
     assert!(active.reasoning);
+}
+
+#[test]
+fn model_config_validation_rejects_invalid_web_or_cli_values() {
+    let valid = ModelConfig::local("model", 8_192);
+    assert!(valid.validate().is_ok());
+
+    let mut invalid_endpoint = valid.clone();
+    invalid_endpoint.endpoint = "localhost:11434".into();
+    assert!(invalid_endpoint.validate().is_err());
+
+    let mut invalid_context = valid.clone();
+    invalid_context.context_length = 0;
+    assert!(invalid_context.validate().is_err());
+
+    let mut invalid_price = valid.clone();
+    invalid_price.input_price = -1.0;
+    assert!(invalid_price.validate().is_err());
+
+    let mut invalid_limit = valid;
+    invalid_limit.output_limits.mapping = 0;
+    assert!(invalid_limit.validate().is_err());
+}
+
+#[test]
+fn shared_model_presets_cover_cloud_local_and_custom_configuration() {
+    assert_eq!(MODEL_PRESETS.len(), 3);
+    assert_eq!(MODEL_PRESETS[0].id, "deepseek");
+    assert_eq!(
+        MODEL_PRESETS[1].reasoning_protocol,
+        ReasoningProtocol::Ollama
+    );
+    assert_eq!(MODEL_PRESETS[2].id, "custom");
 }
 
 #[test]

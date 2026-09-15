@@ -1,7 +1,7 @@
 //! 导师模式中的交互式模型配置向导。
 
 use crate::config::model::{
-    Config, ModelConfig, OutputLimits, ReasoningProtocol, normalize_chat_endpoint,
+    Config, MODEL_PRESETS, ModelConfig, OutputLimits, ReasoningProtocol, normalize_chat_endpoint,
 };
 use crate::error::{PadaError, Result};
 use std::io::{BufRead, Write};
@@ -22,47 +22,6 @@ pub enum WizardOutcome {
         active: Option<WizardResult>,
     },
 }
-
-#[derive(Debug, Clone, Copy)]
-struct Preset {
-    name: &'static str,
-    profile: &'static str,
-    endpoint: &'static str,
-    model: &'static str,
-    context_length: usize,
-    input_price: f64,
-    output_price: f64,
-}
-
-const PRESETS: [Preset; 3] = [
-    Preset {
-        name: "DeepSeek（云端）",
-        profile: "deepseek",
-        endpoint: "https://api.deepseek.com/v1/chat/completions",
-        model: "deepseek-chat",
-        context_length: 64_000,
-        input_price: 1.0,
-        output_price: 2.0,
-    },
-    Preset {
-        name: "Ollama（本地）",
-        profile: "local",
-        endpoint: "http://localhost:11434/v1/chat/completions",
-        model: "qwen2.5-coder",
-        context_length: 32_768,
-        input_price: 0.0,
-        output_price: 0.0,
-    },
-    Preset {
-        name: "自定义 OpenAI 兼容接口",
-        profile: "custom",
-        endpoint: "http://localhost:8000/v1/chat/completions",
-        model: "model-name",
-        context_length: 32_768,
-        input_price: 0.0,
-        output_price: 0.0,
-    },
-];
 
 pub fn run_config_wizard<R: BufRead, W: Write>(
     reader: &mut R,
@@ -150,7 +109,7 @@ pub fn run_config_wizard_for_profile<R: BufRead, W: Write>(
     }
 
     writeln!(writer, "\n选择接口预设：")?;
-    for (index, preset) in PRESETS.iter().enumerate() {
+    for (index, preset) in MODEL_PRESETS.iter().enumerate() {
         writeln!(writer, "  {}) {}", index + 1, preset.name)?;
     }
     let preset_number = loop {
@@ -158,15 +117,15 @@ pub fn run_config_wizard_for_profile<R: BufRead, W: Write>(
         if let Some(number) = value
             .parse::<usize>()
             .ok()
-            .filter(|number| (1..=PRESETS.len()).contains(number))
+            .filter(|number| (1..=MODEL_PRESETS.len()).contains(number))
         {
             break number;
         }
-        writeln!(writer, "  请输入 1 到 {}。", PRESETS.len())?;
+        writeln!(writer, "  请输入 1 到 {}。", MODEL_PRESETS.len())?;
     };
-    let preset = PRESETS[preset_number - 1];
+    let preset = MODEL_PRESETS[preset_number - 1];
 
-    let profile_name = prompt(writer, reader, "Profile 名称", preset.profile)?;
+    let profile_name = prompt(writer, reader, "Profile 名称", preset.profile_name)?;
     if profile_name.trim().is_empty() {
         return Err(PadaError::Config("Profile 名称不能为空".into()));
     }
@@ -193,7 +152,7 @@ pub fn run_config_wizard_for_profile<R: BufRead, W: Write>(
         }
         writeln!(writer, "  DeepSeek 云端接口需要 API Key。")?;
     };
-    let model_name = prompt(writer, reader, "模型名称", preset.model)?;
+    let model_name = prompt(writer, reader, "模型名称", preset.model_name)?;
     if model_name.trim().is_empty() {
         return Err(PadaError::Config("模型名称不能为空".into()));
     }
@@ -203,10 +162,10 @@ pub fn run_config_wizard_for_profile<R: BufRead, W: Write>(
         "Reasoning 默认关闭；开启思考可能增加等待时间和 Token 费用，建议仅在复杂分析时开启。"
     )?;
     let reasoning = prompt_bool(writer, reader, "启用 reasoning", false)?;
-    let reasoning_protocol = match preset_number {
-        1 => ReasoningProtocol::Deepseek,
-        2 => ReasoningProtocol::Ollama,
-        _ => prompt_reasoning_protocol(writer, reader, ReasoningProtocol::Auto)?,
+    let reasoning_protocol = if preset.id == "custom" {
+        prompt_reasoning_protocol(writer, reader, preset.reasoning_protocol)?
+    } else {
+        preset.reasoning_protocol
     };
     let input_price = prompt_parse(writer, reader, "输入价格/百万 Token", preset.input_price)?;
     let output_price = prompt_parse(writer, reader, "输出价格/百万 Token", preset.output_price)?;
@@ -225,6 +184,7 @@ pub fn run_config_wizard_for_profile<R: BufRead, W: Write>(
         input_price,
         output_price,
     };
+    model.validate()?;
 
     write_model_summary(writer, &profile_name, &model)?;
     if !prompt_bool(writer, reader, "保存并立即启用", true)? {
@@ -307,6 +267,7 @@ fn edit_active_profile<R: BufRead, W: Write>(
         input_price,
         output_price,
     };
+    model.validate()?;
 
     write_model_summary(writer, &profile_name, &model)?;
     if !prompt_bool(writer, reader, "保存并立即启用", true)? {

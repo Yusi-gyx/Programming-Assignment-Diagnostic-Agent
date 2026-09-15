@@ -19,6 +19,56 @@ pub enum ReasoningProtocol {
     Compatible,
 }
 
+/// CLI 与 Web 共用的模型接口预设；价格只是可编辑初值，不参与供应商识别。
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ModelPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub profile_name: &'static str,
+    pub endpoint: &'static str,
+    pub model_name: &'static str,
+    pub context_length: usize,
+    pub reasoning_protocol: ReasoningProtocol,
+    pub input_price: f64,
+    pub output_price: f64,
+}
+
+pub const MODEL_PRESETS: [ModelPreset; 3] = [
+    ModelPreset {
+        id: "deepseek",
+        name: "DeepSeek（云端）",
+        profile_name: "deepseek",
+        endpoint: "https://api.deepseek.com/v1/chat/completions",
+        model_name: "deepseek-chat",
+        context_length: 64_000,
+        reasoning_protocol: ReasoningProtocol::Deepseek,
+        input_price: 1.0,
+        output_price: 2.0,
+    },
+    ModelPreset {
+        id: "ollama",
+        name: "Ollama（本地）",
+        profile_name: "local",
+        endpoint: "http://localhost:11434/v1/chat/completions",
+        model_name: "qwen2.5-coder",
+        context_length: 32_768,
+        reasoning_protocol: ReasoningProtocol::Ollama,
+        input_price: 0.0,
+        output_price: 0.0,
+    },
+    ModelPreset {
+        id: "custom",
+        name: "自定义 OpenAI 兼容接口",
+        profile_name: "custom",
+        endpoint: "http://localhost:8000/v1/chat/completions",
+        model_name: "model-name",
+        context_length: 32_768,
+        reasoning_protocol: ReasoningProtocol::Auto,
+        input_price: 0.0,
+        output_price: 0.0,
+    },
+];
+
 /// 服务端输出 Token 上限，不用于估算实际用量；推理模型需为推理 Token 留余量。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -100,6 +150,55 @@ pub struct ModelConfig {
 }
 
 impl ModelConfig {
+    /// 校验来自 CLI、Web 或其他展示层的模型配置。
+    pub fn validate(&self) -> Result<()> {
+        let endpoint = self.endpoint.trim();
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            return Err(PadaError::Config(
+                "API Endpoint 必须以 http:// 或 https:// 开头".into(),
+            ));
+        }
+        if self.model_name.trim().is_empty() {
+            return Err(PadaError::Config("模型名称不能为空".into()));
+        }
+        if self.context_length == 0 {
+            return Err(PadaError::Config("上下文长度必须大于 0".into()));
+        }
+        if !self.input_price.is_finite()
+            || self.input_price < 0.0
+            || !self.output_price.is_finite()
+            || self.output_price < 0.0
+        {
+            return Err(PadaError::Config("Token 单价必须是非负有限数值".into()));
+        }
+        if [
+            self.output_limits.mapping,
+            self.output_limits.concept,
+            self.output_limits.direction,
+            self.output_limits.solution,
+            self.output_limits.test_generation,
+        ]
+        .contains(&0)
+        {
+            return Err(PadaError::Config("模型输出上限必须大于 0".into()));
+        }
+        Ok(())
+    }
+
+    pub fn from_preset(preset: &ModelPreset) -> Self {
+        Self {
+            endpoint: preset.endpoint.into(),
+            api_key: String::new(),
+            model_name: preset.model_name.into(),
+            context_length: preset.context_length,
+            reasoning: false,
+            reasoning_protocol: preset.reasoning_protocol,
+            output_limits: OutputLimits::default(),
+            input_price: preset.input_price,
+            output_price: preset.output_price,
+        }
+    }
+
     /// 创建本地 Ollama 模型的默认配置。
     pub fn local(model_name: impl Into<String>, context_length: usize) -> Self {
         Self {
@@ -267,22 +366,12 @@ impl Config {
     /// 云端 profile 的 api_key 为空，需用户填写后使用。
     pub fn default_template() -> Self {
         let mut profiles = HashMap::new();
-
-        // 本地模型 profile（Ollama，无需 key）
-        profiles.insert("local".into(), ModelConfig::local("qwen2.5-coder", 32768));
-
-        // 云端模型 profile（DeepSeek，需填写 key）
-        profiles.insert(
-            "deepseek".into(),
-            ModelConfig::cloud(
-                "https://api.deepseek.com/v1/chat/completions",
-                "", // 用户需填写
-                "deepseek-chat",
-                64000,
-                1.0,
-                2.0,
-            ),
-        );
+        for preset in MODEL_PRESETS
+            .iter()
+            .filter(|preset| matches!(preset.id, "ollama" | "deepseek"))
+        {
+            profiles.insert(preset.profile_name.into(), ModelConfig::from_preset(preset));
+        }
 
         Self {
             active_profile: "local".into(),
