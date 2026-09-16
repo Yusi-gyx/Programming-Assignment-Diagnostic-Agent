@@ -1,0 +1,14 @@
+{
+  "id": "logic_03_max_init_zero",
+  "category": "logic",
+  "title": "找最大数",
+  "bug_summary": "最大值初始为 0，全负输入时结果错误",
+  "kind": "logic",
+  "expected_failing_tests": ["all_negative", "single_negative"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "all_negative", "input": "-3 -1 -7\n", "expected_output": "-1" },
+    { "name": "single_negative", "input": "-5\n", "expected_output": "-5" },
+    { "name": "has_positive", "input": "2 9 4\n", "expected_output": "9" }
+  ]
+}

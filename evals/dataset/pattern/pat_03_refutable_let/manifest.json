@@ -1,0 +1,11 @@
+{
+  "id": "pat_03_refutable_let",
+  "category": "pattern",
+  "title": "取出可选值",
+  "bug_summary": "let 只接受不可反驳模式，Some 可能不匹配",
+  "kind": "compile",
+  "expected_error_code": "E0005",
+  "expected_knowledge_point": "PatternMatching",
+  "expected_root_line": 3,
+  "test_cases": []
+}

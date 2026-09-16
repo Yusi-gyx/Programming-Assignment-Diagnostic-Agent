@@ -1,0 +1,14 @@
+{
+  "id": "logic_06_empty_input_panic",
+  "category": "logic",
+  "title": "输出第一个数（无输入时输出 0）",
+  "bug_summary": "空输入时对 None 调用 unwrap 导致程序崩溃",
+  "kind": "logic",
+  "expected_failing_tests": ["empty_input"],
+  "expected_runtime_error": true,
+  "test_cases": [
+    { "name": "empty_input", "input": "", "expected_output": "0" },
+    { "name": "normal", "input": "42 7\n", "expected_output": "42" },
+    { "name": "zero_first", "input": "0 9\n", "expected_output": "0" }
+  ]
+}

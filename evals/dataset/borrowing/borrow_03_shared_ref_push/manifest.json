@@ -1,0 +1,11 @@
+{
+  "id": "borrow_03_shared_ref_push",
+  "category": "borrowing",
+  "title": "追加奖励分",
+  "bug_summary": "在 &Vec 引用背后调用 push 需要可变借用",
+  "kind": "compile",
+  "expected_error_code": "E0596",
+  "expected_knowledge_point": "Borrowing",
+  "expected_root_line": 2,
+  "test_cases": []
+}

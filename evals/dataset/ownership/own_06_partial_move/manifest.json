@@ -1,0 +1,11 @@
+{
+  "id": "own_06_partial_move",
+  "category": "ownership",
+  "title": "打印库存条目",
+  "bug_summary": "name 字段被移出后，item 成为部分移动状态，不能再整体借用",
+  "kind": "compile",
+  "expected_error_code": "E0382",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 11,
+  "test_cases": []
+}

@@ -1,0 +1,14 @@
+{
+  "id": "logic_02_range_sum",
+  "category": "logic",
+  "title": "求 1 到 n 的和",
+  "bug_summary": "题目含两端，实现用了左闭右开区间漏掉 n",
+  "kind": "logic",
+  "expected_failing_tests": ["sum_5", "sum_1", "sum_10"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "sum_5", "input": "5\n", "expected_output": "15" },
+    { "name": "sum_1", "input": "1\n", "expected_output": "1" },
+    { "name": "sum_10", "input": "10\n", "expected_output": "55" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "own_08_consume_return",
+  "category": "ownership",
+  "title": "求和并报告数量",
+  "bug_summary": "Vec 按值交给 total 后被移动，main 中继续读取长度",
+  "kind": "compile",
+  "expected_error_code": "E0382",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 8,
+  "test_cases": []
+}

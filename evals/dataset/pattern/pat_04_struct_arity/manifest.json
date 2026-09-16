@@ -1,0 +1,11 @@
+{
+  "id": "pat_04_struct_arity",
+  "category": "pattern",
+  "title": "解构坐标点",
+  "bug_summary": "模式里写了结构体不存在的字段 z",
+  "kind": "compile",
+  "expected_error_code": "E0026",
+  "expected_knowledge_point": "PatternMatching",
+  "expected_root_line": 8,
+  "test_cases": []
+}

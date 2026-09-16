@@ -37,7 +37,8 @@ fn summary_has_bar() {
     let mut p = KnowledgeProfile::default();
     p.record_feedback(KnowledgePoint::Iterator, false, 1);
     let s = p.summary_at(1);
-    assert!(s.contains("[#####---------------]") && s.contains("薄弱点"));
+    assert!(s.contains("███░░░░░░░░░") && s.contains("薄弱点"));
+    assert!(s.contains("1 次练习"));
 }
 
 #[test]
@@ -56,7 +57,8 @@ fn summary_aligns_bars_for_chinese_and_ascii_labels() {
     let bar_columns = summary
         .lines()
         .filter_map(|line| {
-            line.find('[')
+            line.find('█')
+                .or_else(|| line.find('░'))
                 .map(|index| UnicodeWidthStr::width(&line[..index]))
         })
         .collect::<Vec<_>>();
@@ -68,6 +70,37 @@ fn summary_aligns_bars_for_chinese_and_ascii_labels() {
             .all(|columns| columns[0] == columns[1]),
         "{summary}"
     );
+}
+
+#[test]
+fn structured_progress_uses_the_same_decayed_scores_as_cli_summary() {
+    let mut profile = KnowledgeProfile::default();
+    profile.record_feedback(KnowledgePoint::Borrowing, false, 100);
+    profile.record_feedback(KnowledgePoint::Ownership, true, 100);
+
+    let progress = profile.progress_at(100);
+    assert_eq!(progress.points.len(), 2);
+    assert_eq!(progress.weak_count, 1);
+    let borrowing = progress
+        .points
+        .iter()
+        .find(|point| point.name == "借用 / Borrow")
+        .unwrap();
+    assert!(borrowing.weak);
+    assert_eq!(borrowing.practice_count, 1);
+    assert_eq!(borrowing.last_practiced, "刚刚");
+    assert!(
+        profile
+            .summary_at(100)
+            .contains(&format!("{}%", borrowing.score_percent))
+    );
+    let later = profile.progress_at(100 + DEFAULT_DECAY_SECS as u64);
+    let decayed_borrowing = later
+        .points
+        .iter()
+        .find(|point| point.name == "借用 / Borrow")
+        .unwrap();
+    assert!(decayed_borrowing.score_percent < borrowing.score_percent);
 }
 
 #[test]

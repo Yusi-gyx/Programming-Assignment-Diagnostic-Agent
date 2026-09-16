@@ -10,7 +10,9 @@ use pada::analysis::classifier::{
     classify_compile_diagnostic, classify_compile_diagnostics, classify_test_failure,
     classify_test_result, code_to_knowledge_point,
 };
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, parse_diagnostics};
+use pada::analysis::error_parser::{
+    DiagnosticChild, DiagnosticSpan, RustcDiagnostic, Severity, parse_diagnostics,
+};
 use pada::models::{ErrorCategory, KnowledgePoint, TestResult};
 use pada::tools::compiler::CompilerTool;
 use std::path::PathBuf;
@@ -88,6 +90,8 @@ fn test_code_to_knowledge_unknown() {
 #[test]
 fn common_rustc_codes_have_deterministic_mappings() {
     for (code, expected) in [
+        ("E0054", KnowledgePoint::TypeSystem),
+        ("E0384", KnowledgePoint::Mutability),
         ("E0063", KnowledgePoint::TypeSystem),
         ("E0308", KnowledgePoint::TypeSystem),
         ("E0618", KnowledgePoint::TypeSystem),
@@ -110,6 +114,41 @@ fn common_rustc_codes_have_deterministic_mappings() {
     ] {
         assert_eq!(code_to_knowledge_point(code), Some(expected), "{code}");
     }
+}
+
+#[test]
+fn option_related_knowledge_uses_span_labels_and_child_messages() {
+    let mut diag = make_diag(Some("E0308"), Severity::Error);
+    diag.message = "mismatched types".into();
+    diag.spans.push(DiagnosticSpan {
+        file: "src/main.rs".into(),
+        line_start: 3,
+        line_end: 3,
+        column_start: 1,
+        column_end: 5,
+        is_primary: true,
+        label: Some("expected `i32`, found enum `Option<_>`".into()),
+        text: vec![],
+        suggested_replacement: None,
+        suggestion_applicability: None,
+    });
+    let classified = classify_compile_diagnostic(&diag);
+    assert_eq!(
+        classified.knowledge_points,
+        vec![KnowledgePoint::TypeSystem, KnowledgePoint::Option]
+    );
+
+    diag.spans.clear();
+    diag.children.push(DiagnosticChild {
+        level: "note".into(),
+        message: "expected `Result<i32, E>`".into(),
+        spans: vec![],
+    });
+    let classified = classify_compile_diagnostic(&diag);
+    assert_eq!(
+        classified.knowledge_points,
+        vec![KnowledgePoint::TypeSystem, KnowledgePoint::Result]
+    );
 }
 
 // ============================================================

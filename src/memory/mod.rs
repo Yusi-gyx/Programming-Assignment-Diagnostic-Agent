@@ -82,6 +82,23 @@ impl Mastery {
 pub struct KnowledgeProfile {
     pub mastery: HashMap<KnowledgePoint, Mastery>,
 }
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LearningProgress {
+    pub points: Vec<KnowledgeProgress>,
+    pub weak_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct KnowledgeProgress {
+    pub name: &'static str,
+    pub score_percent: u8,
+    pub confidence_percent: u8,
+    pub practice_count: usize,
+    pub last_practiced: String,
+    pub weak: bool,
+}
+
 impl KnowledgeProfile {
     pub fn record_diagnostic(&mut self, point: KnowledgePoint, passed: bool, timestamp: u64) {
         self.record(point, MasteryEvent::Diagnostic { passed, timestamp });
@@ -138,37 +155,37 @@ impl KnowledgeProfile {
         values
     }
     pub fn summary_at(&self, timestamp: u64) -> String {
-        if self.mastery.is_empty() {
+        let progress = self.progress_at(timestamp);
+        if progress.points.is_empty() {
             return "学习画像会根据诊断结果和 understood/notyet 反馈记录练习，并用遗忘曲线展示当前掌握度。\n知识点掌握度：暂无学习记录\n".into();
         }
-        let mut rows: Vec<_> = self.mastery.values().collect();
-        rows.sort_by_key(|m| format!("{:?}", m.point));
-        let label_width = rows
+        let label_width = progress
+            .points
             .iter()
-            .map(|mastery| UnicodeWidthStr::width(knowledge_point_text(mastery.point)))
+            .map(|point| UnicodeWidthStr::width(point.name))
             .max()
             .unwrap_or(0);
         let mut out = String::from(
             "学习画像会根据诊断结果和 understood/notyet 反馈记录练习，并用遗忘曲线展示当前掌握度。\n知识点掌握度：\n",
         );
-        for m in rows {
-            let score = m.effective_score_at(timestamp, DEFAULT_DECAY_SECS);
-            let n = ((score * 20.).round() as usize).min(20);
-            let label = knowledge_point_text(m.point);
-            let padding = label_width.saturating_sub(UnicodeWidthStr::width(label));
+        for point in &progress.points {
+            let filled = ((point.score_percent as usize * 12 + 50) / 100).min(12);
+            let padding = label_width.saturating_sub(UnicodeWidthStr::width(point.name));
             out.push_str(&format!(
-                "  {label}{}: [{}{}] {:>3}% (上次练习: {})\n",
+                "  {}{}  {}{}  {:>3}%  ·  {} 次练习  ·  {}\n",
+                point.name,
                 " ".repeat(padding),
-                "#".repeat(n),
-                "-".repeat(20 - n),
-                (score * 100.).round() as u8,
-                elapsed_text(m.last_seen, timestamp)
+                "█".repeat(filled),
+                "░".repeat(12 - filled),
+                point.score_percent,
+                point.practice_count,
+                point.last_practiced
             ));
         }
         let weak: Vec<_> = self
             .weak_points_at(timestamp, 0.6)
             .into_iter()
-            .map(|(p, _)| knowledge_point_text(p))
+            .map(|(point, _)| knowledge_point_text(point))
             .collect();
         out.push_str(&format!(
             "薄弱点: {}\n",
@@ -179,6 +196,27 @@ impl KnowledgeProfile {
             }
         ));
         out
+    }
+
+    pub fn progress_at(&self, timestamp: u64) -> LearningProgress {
+        let mut rows: Vec<_> = self.mastery.values().collect();
+        rows.sort_by_key(|mastery| format!("{:?}", mastery.point));
+        let points: Vec<_> = rows
+            .into_iter()
+            .map(|mastery| {
+                let score = mastery.effective_score_at(timestamp, DEFAULT_DECAY_SECS);
+                KnowledgeProgress {
+                    name: knowledge_point_text(mastery.point),
+                    score_percent: (score * 100.0).round() as u8,
+                    confidence_percent: (mastery.confidence * 100.0).round() as u8,
+                    practice_count: mastery.history.len(),
+                    last_practiced: elapsed_text(mastery.last_seen, timestamp),
+                    weak: score < 0.6,
+                }
+            })
+            .collect();
+        let weak_count = points.iter().filter(|point| point.weak).count();
+        LearningProgress { points, weak_count }
     }
     pub fn prompt_summary_at(&self, timestamp: u64) -> String {
         let weak: Vec<_> = self

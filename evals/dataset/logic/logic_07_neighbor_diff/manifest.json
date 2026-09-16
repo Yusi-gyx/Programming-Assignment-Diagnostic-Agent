@@ -1,0 +1,14 @@
+{
+  "id": "logic_07_neighbor_diff",
+  "category": "logic",
+  "title": "最大相邻差",
+  "bug_summary": "循环从下标 1 开始，漏掉了第一对相邻元素",
+  "kind": "logic",
+  "expected_failing_tests": ["max_gap_at_start"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "max_gap_at_start", "input": "1 5 2\n", "expected_output": "4" },
+    { "name": "no_gap", "input": "7 7\n", "expected_output": "0" },
+    { "name": "single", "input": "3\n", "expected_output": "0" }
+  ]
+}

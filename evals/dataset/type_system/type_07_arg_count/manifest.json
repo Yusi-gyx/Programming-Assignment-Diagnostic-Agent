@@ -1,0 +1,11 @@
+{
+  "id": "type_07_arg_count",
+  "category": "type_system",
+  "title": "计算矩形面积",
+  "bug_summary": "调用 area 时只提供了一个参数",
+  "kind": "compile",
+  "expected_error_code": "E0061",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 6,
+  "test_cases": []
+}

@@ -1,0 +1,11 @@
+{
+  "id": "borrow_02_mut_while_shared",
+  "category": "borrowing",
+  "title": "记录最高分后再追加",
+  "bug_summary": "共享引用 top 存活期间又对 scores 可变借用（push）",
+  "kind": "compile",
+  "expected_error_code": "E0502",
+  "expected_knowledge_point": "Borrowing",
+  "expected_root_line": 4,
+  "test_cases": []
+}

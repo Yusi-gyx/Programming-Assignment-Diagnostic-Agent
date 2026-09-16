@@ -1,0 +1,11 @@
+{
+  "id": "own_01_move_in_loop",
+  "category": "ownership",
+  "title": "循环后仍要使用名单",
+  "bug_summary": "按值遍历消耗了 Vec，循环结束后继续使用被移动的值",
+  "kind": "compile",
+  "expected_error_code": "E0382",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 6,
+  "test_cases": []
+}

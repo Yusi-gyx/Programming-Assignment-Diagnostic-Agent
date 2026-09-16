@@ -1,0 +1,12 @@
+{
+  "id": "borrow_08_immutable_reassign",
+  "category": "borrowing",
+  "title": "累加总分",
+  "bug_summary": "不可变绑定被再次赋值，缺少 mut",
+  "kind": "compile",
+  "expected_error_code": "E0384",
+  "expected_knowledge_point": "Mutability",
+  "expected_root_line": 3,
+  "test_cases": [],
+  "notes": "E0384 已按 FIXTURE.md #4 建议拆分为独立 Mutability 知识点（第二次评测更新）"
+}

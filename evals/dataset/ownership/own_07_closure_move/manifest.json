@@ -1,0 +1,11 @@
+{
+  "id": "own_07_closure_move",
+  "category": "ownership",
+  "title": "闭包汇总后继续统计数据",
+  "bug_summary": "move 闭包拿走了 data 的所有权，之后不能再使用",
+  "kind": "compile",
+  "expected_error_code": "E0382",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 5,
+  "test_cases": []
+}

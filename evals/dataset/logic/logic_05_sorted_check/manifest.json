@@ -1,0 +1,14 @@
+{
+  "id": "logic_05_sorted_check",
+  "category": "logic",
+  "title": "判断是否非递减",
+  "bug_summary": "把相等元素也当成乱序，边界用了 >= 而非 >",
+  "kind": "logic",
+  "expected_failing_tests": ["equal_neighbors"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "equal_neighbors", "input": "1 2 2 3\n", "expected_output": "sorted" },
+    { "name": "truly_unsorted", "input": "3 1\n", "expected_output": "unsorted" },
+    { "name": "single", "input": "7\n", "expected_output": "sorted" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "own_03_move_assign",
+  "category": "ownership",
+  "title": "复制一份问候语",
+  "bug_summary": "let s2 = s1 发生移动，s1 之后不能再使用",
+  "kind": "compile",
+  "expected_error_code": "E0382",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 4,
+  "test_cases": []
+}

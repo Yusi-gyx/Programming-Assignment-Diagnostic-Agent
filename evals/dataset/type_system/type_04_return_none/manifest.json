@@ -1,0 +1,12 @@
+{
+  "id": "type_04_return_none",
+  "category": "type_system",
+  "title": "找第一个正数",
+  "bug_summary": "函数声明返回 i32 却在找不到时返回 None",
+  "kind": "compile",
+  "expected_error_code": "E0308",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 7,
+  "test_cases": [],
+  "notes": "主知识点为 TypeSystem；span label 中的 Option 类型还应补充 Option 关联知识点"
+}

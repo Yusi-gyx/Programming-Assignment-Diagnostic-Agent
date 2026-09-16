@@ -1,0 +1,11 @@
+{
+  "id": "own_02_move_into_fn",
+  "category": "ownership",
+  "title": "求平均分后还要打印原成绩",
+  "bug_summary": "Vec 按值传入函数被移动，调用方随后继续使用",
+  "kind": "compile",
+  "expected_error_code": "E0382",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 8,
+  "test_cases": []
+}

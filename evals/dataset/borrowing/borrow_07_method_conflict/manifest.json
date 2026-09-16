@@ -1,0 +1,11 @@
+{
+  "id": "borrow_07_method_conflict",
+  "category": "borrowing",
+  "title": "把计数翻倍",
+  "bug_summary": "double 持有 &mut self 期间又调用需要 &self 的 current",
+  "kind": "compile",
+  "expected_error_code": "E0506",
+  "expected_knowledge_point": "Borrowing",
+  "expected_root_line": 12,
+  "test_cases": []
+}

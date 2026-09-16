@@ -1,0 +1,11 @@
+{
+  "id": "pat_05_struct_missing_field",
+  "category": "pattern",
+  "title": "只取书名",
+  "bug_summary": "解构 Book 时未提及 pages 字段，也没有使用 ..",
+  "kind": "compile",
+  "expected_error_code": "E0027",
+  "expected_knowledge_point": "PatternMatching",
+  "expected_root_line": 8,
+  "test_cases": []
+}

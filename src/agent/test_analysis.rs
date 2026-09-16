@@ -133,7 +133,7 @@ pub fn mapping_messages(
         .join("\n\n");
     vec![
         ChatMessage::system(
-            "你负责把 Rust 程序的黑盒测试失败映射到知识点。只输出 JSON，不要给修改方案。knowledge_points 只能使用：TypeSystem, Syntax, NameResolution, Ownership, Borrowing, Lifetime, Trait, Generic, Iterator, Option, Result, PatternMatching, Collection, ErrorHandling, AlgorithmLogic。每个失败最多选择 3 个最相关知识点；证据不足时使用 AlgorithmLogic。格式：{\"mappings\":[{\"index\":0,\"knowledge_points\":[\"Iterator\"]}]}。",
+            "你负责把 Rust 程序的黑盒测试失败映射到知识点。只输出 JSON，不要给修改方案。knowledge_points 只能使用：TypeSystem, Mutability, Syntax, NameResolution, Ownership, Borrowing, Lifetime, Trait, Generic, Iterator, Option, Result, PatternMatching, Collection, ErrorHandling, AlgorithmLogic。每个失败最多选择 3 个最相关知识点；证据不足时使用 AlgorithmLogic。格式：{\"mappings\":[{\"index\":0,\"knowledge_points\":[\"Iterator\"]}]}。",
         ),
         ChatMessage::user(format!(
             "题目：{}\n{}\n\nRust 提交：\n```rust\n{}\n```\n\n失败用例：\n{}",
@@ -207,6 +207,7 @@ pub fn parse_mapping_response(content: &str, failures: &[TestResult]) -> Result<
 fn parse_knowledge_point(label: &str) -> Option<KnowledgePoint> {
     match label.trim() {
         "类型系统" => return Some(KnowledgePoint::TypeSystem),
+        "变量与可变性" | "可变性" => return Some(KnowledgePoint::Mutability),
         "语法" => return Some(KnowledgePoint::Syntax),
         "名称解析" | "模块" => return Some(KnowledgePoint::NameResolution),
         "所有权" => return Some(KnowledgePoint::Ownership),
@@ -225,6 +226,7 @@ fn parse_knowledge_point(label: &str) -> Option<KnowledgePoint> {
     }
     match label.trim().to_ascii_lowercase().as_str() {
         "typesystem" | "type_system" | "type system" => Some(KnowledgePoint::TypeSystem),
+        "mutability" => Some(KnowledgePoint::Mutability),
         "syntax" => Some(KnowledgePoint::Syntax),
         "nameresolution" | "name_resolution" | "name resolution" | "module" | "modules" => {
             Some(KnowledgePoint::NameResolution)

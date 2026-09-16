@@ -1,0 +1,11 @@
+{
+  "id": "type_03_annotation_needed",
+  "category": "type_system",
+  "title": "收集翻倍结果",
+  "bug_summary": "collect 的目标类型无法从上下文推断",
+  "kind": "compile",
+  "expected_error_code": "E0282",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 2,
+  "test_cases": []
+}

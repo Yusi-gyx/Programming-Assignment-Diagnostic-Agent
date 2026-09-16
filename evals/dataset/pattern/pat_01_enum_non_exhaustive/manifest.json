@@ -1,0 +1,11 @@
+{
+  "id": "pat_01_enum_non_exhaustive",
+  "category": "pattern",
+  "title": "计算图形面积",
+  "bug_summary": "match 未覆盖 Shape::Rect 分支",
+  "kind": "compile",
+  "expected_error_code": "E0004",
+  "expected_knowledge_point": "PatternMatching",
+  "expected_root_line": 7,
+  "test_cases": []
+}

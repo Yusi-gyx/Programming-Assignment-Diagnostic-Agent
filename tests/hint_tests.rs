@@ -122,6 +122,8 @@ fn test_format_location() {
 
 #[test]
 fn test_code_to_direction_known() {
+    assert!(code_to_direction("E0054").unwrap().contains("bool"));
+    assert!(code_to_direction("E0384").unwrap().contains("可变"));
     assert!(code_to_direction("E0382").is_some());
     assert!(code_to_direction("E0499").is_some());
     assert!(code_to_direction("E0277").is_some());

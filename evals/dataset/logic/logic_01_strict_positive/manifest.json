@@ -1,0 +1,14 @@
+{
+  "id": "logic_01_strict_positive",
+  "category": "logic",
+  "title": "统计严格正数",
+  "bug_summary": "题目要求统计严格大于 0 的数，实现使用了 >= 0",
+  "kind": "logic",
+  "expected_failing_tests": ["mixed_with_zero", "all_zeros"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "mixed_with_zero", "input": "1 2 0 -1\n", "expected_output": "2" },
+    { "name": "all_zeros", "input": "0 0\n", "expected_output": "0" },
+    { "name": "single_positive", "input": "5\n", "expected_output": "1" }
+  ]
+}

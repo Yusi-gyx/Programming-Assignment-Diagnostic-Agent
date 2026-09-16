@@ -27,9 +27,11 @@ use crate::models::{Diagnostic, ErrorCategory, KnowledgePoint, TestResult};
 pub fn code_to_knowledge_point(code: &str) -> Option<KnowledgePoint> {
     match code {
         // 函数调用、类型推断、运算、字段访问和转换。
-        "E0057" | "E0061" | "E0063" | "E0070" | "E0071" | "E0271" | "E0282" | "E0283" | "E0284"
-        | "E0308" | "E0368" | "E0369" | "E0600" | "E0605" | "E0606" | "E0608" | "E0609"
-        | "E0610" | "E0614" | "E0615" | "E0618" | "E0631" => Some(KnowledgePoint::TypeSystem),
+        "E0054" | "E0057" | "E0061" | "E0063" | "E0070" | "E0071" | "E0271" | "E0282" | "E0283"
+        | "E0284" | "E0308" | "E0368" | "E0369" | "E0600" | "E0605" | "E0606" | "E0608"
+        | "E0609" | "E0610" | "E0614" | "E0615" | "E0618" | "E0631" => {
+            Some(KnowledgePoint::TypeSystem)
+        }
 
         // 名称、作用域、导入、模块和可见性。
         "E0252" | "E0255" | "E0364" | "E0365" | "E0405" | "E0412" | "E0422" | "E0423" | "E0424"
@@ -53,9 +55,10 @@ pub fn code_to_knowledge_point(code: &str) -> Option<KnowledgePoint> {
         "E0106" | "E0309" | "E0310" | "E0311" | "E0515" | "E0521" | "E0597" | "E0621" | "E0623"
         | "E0716" => Some(KnowledgePoint::Lifetime),
 
-        // 可变性与借用冲突。
-        "E0384" | "E0499" | "E0500" | "E0501" | "E0502" | "E0503" | "E0505" | "E0506" | "E0510"
-        | "E0524" | "E0594" | "E0596" => Some(KnowledgePoint::Borrowing),
+        // 不可变绑定重新赋值与借用冲突是不同的学习概念。
+        "E0384" => Some(KnowledgePoint::Mutability),
+        "E0499" | "E0500" | "E0501" | "E0502" | "E0503" | "E0505" | "E0506" | "E0510" | "E0524"
+        | "E0594" | "E0596" => Some(KnowledgePoint::Borrowing),
 
         // 值的移动和从借用/特殊类型中移出。
         "E0381" | "E0382" | "E0507" | "E0508" | "E0509" => Some(KnowledgePoint::Ownership),
@@ -105,7 +108,20 @@ pub fn classify_compile_diagnostic(diag: &RustcDiagnostic) -> Diagnostic {
         knowledge_points.push(point);
         confidence = 0.75;
     }
-    for point in message_to_related_knowledge_points(&message) {
+    let related_text = std::iter::once(diag.message.as_str())
+        .chain(diag.spans.iter().filter_map(|span| span.label.as_deref()))
+        .chain(diag.children.iter().map(|child| child.message.as_str()))
+        .chain(
+            diag.children
+                .iter()
+                .flat_map(|child| child.spans.iter())
+                .filter_map(|span| span.label.as_deref()),
+        )
+        .chain(diag.notes.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    for point in message_to_related_knowledge_points(&related_text) {
         if !knowledge_points.contains(&point) {
             knowledge_points.push(point);
         }

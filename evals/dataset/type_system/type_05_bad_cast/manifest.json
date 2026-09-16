@@ -1,0 +1,12 @@
+{
+  "id": "type_05_bad_cast",
+  "category": "type_system",
+  "title": "判断是否通过",
+  "bug_summary": "f64 不能用 as 转换为 bool",
+  "kind": "compile",
+  "expected_error_code": "E0054",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 3,
+  "test_cases": [],
+  "notes": "E0054 为无效数值到布尔转换，主知识点为 TypeSystem"
+}

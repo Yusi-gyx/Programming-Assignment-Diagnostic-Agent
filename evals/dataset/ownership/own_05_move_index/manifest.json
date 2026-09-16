@@ -1,0 +1,11 @@
+{
+  "id": "own_05_move_index",
+  "category": "ownership",
+  "title": "取第一项但不交出所有权",
+  "bug_summary": "索引表达式 items[0] 尝试把 String 移出 Vec",
+  "kind": "compile",
+  "expected_error_code": "E0507",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 2,
+  "test_cases": []
+}

@@ -1,0 +1,14 @@
+{
+  "id": "logic_10_search_direction",
+  "category": "logic",
+  "title": "查找目标第一次出现的下标",
+  "bug_summary": "题目要求第一次出现，实现用了 rposition 返回最后一次",
+  "kind": "logic",
+  "expected_failing_tests": ["first_of_many", "all_same"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "first_of_many", "input": "3\n3 1 3\n", "expected_output": "0" },
+    { "name": "all_same", "input": "7\n7 7 7\n", "expected_output": "0" },
+    { "name": "absent", "input": "5\n1 2 3\n", "expected_output": "-1" }
+  ]
+}

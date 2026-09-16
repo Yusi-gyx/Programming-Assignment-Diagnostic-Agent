@@ -1,0 +1,11 @@
+{
+  "id": "type_01_literal_mismatch",
+  "category": "type_system",
+  "title": "保存答案文本",
+  "bug_summary": "把 &str 字面量绑定到 i32 类型的变量",
+  "kind": "compile",
+  "expected_error_code": "E0308",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 2,
+  "test_cases": []
+}

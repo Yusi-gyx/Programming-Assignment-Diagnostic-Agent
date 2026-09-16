@@ -1,0 +1,14 @@
+{
+  "id": "logic_08_u8_overflow",
+  "category": "logic",
+  "title": "求和（结果可能超过 255）",
+  "bug_summary": "用 u8 累加导致算术溢出 panic",
+  "kind": "logic",
+  "expected_failing_tests": ["overflow"],
+  "expected_runtime_error": true,
+  "test_cases": [
+    { "name": "overflow", "input": "200 100\n", "expected_output": "300" },
+    { "name": "small", "input": "10 20\n", "expected_output": "30" },
+    { "name": "max_u8", "input": "255\n", "expected_output": "255" }
+  ]
+}

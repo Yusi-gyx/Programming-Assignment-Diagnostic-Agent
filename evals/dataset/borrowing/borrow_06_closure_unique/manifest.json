@@ -1,0 +1,11 @@
+{
+  "id": "borrow_06_closure_unique",
+  "category": "borrowing",
+  "title": "记录命中次数",
+  "bug_summary": "可变闭包已经独占借用 hits，又手动创建第二个可变借用",
+  "kind": "compile",
+  "expected_error_code": "E0499",
+  "expected_knowledge_point": "Borrowing",
+  "expected_root_line": 4,
+  "test_cases": []
+}

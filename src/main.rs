@@ -1386,7 +1386,7 @@ fn interaction(
                         knowledge.record_feedback(point, understood, timestamp);
                     }
                     knowledge.save(memory_path)?;
-                    println!("已记录反馈。\n{}", knowledge.summary_at(timestamp));
+                    println!("已记录反馈。");
                 }
             }
             InteractiveCommand::Save(path) => {

@@ -18,9 +18,8 @@
 //!
 //! # 拦截规则
 //!
-//! 代码段与学生提交源码共享的标识符达到阈值（排除关键字、常见标准库名
-//! 和通用变量名），或包含从提交源码逐行复制的语句时，视为「直接修改」
-//! 尝试，替换为占位说明；通用示例不受影响。
+//! 代码段与学生提交共享自定义标识符、逐行结构或完整语句时，视为
+//! 「直接修改」尝试，替换为占位说明；无关的通用示例不受影响。
 
 use crate::agent::llm::{ChatMessage, ChatModel, ModelTaskKind, compile_diagnostic_evidence};
 use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
@@ -40,7 +39,7 @@ use std::sync::Arc;
 /// 被拦截代码段的替换占位。
 const REDACTION_PLACEHOLDER: &str = "（已隐藏：对话模式不展示针对你提交代码的修改示例）";
 
-/// 参与行内代码检查的最短长度（字节）。
+/// 非语句型行内代码参与检查的最短长度（字节）。
 const INLINE_CODE_MIN_BYTES: usize = 40;
 
 /// 参与逐行复制检查的最短语句长度（字节）。
@@ -48,11 +47,22 @@ const VERBATIM_LINE_MIN_BYTES: usize = 15;
 
 /// 提取代码标识符时排除的名称（小写比较）。
 ///
-/// 包含 Rust 关键字、常见标准库类型/方法与过于通用的变量名；
-/// 这些名字出现在通用示例中不构成「针对学生代码」的证据。
+/// 只排除关键字、内置类型和通用 API；学生自定义变量名即使很短或
+/// 名为 `name`、`total` 等也必须保留。
 const EXCLUDED_IDENTIFIERS: &[&str] = &[
     // Rust 关键字与内置类型
     "match",
+    "fn",
+    "let",
+    "mut",
+    "in",
+    "for",
+    "if",
+    "as",
+    "pub",
+    "use",
+    "mod",
+    "ref",
     "move",
     "const",
     "static",
@@ -81,9 +91,20 @@ const EXCLUDED_IDENTIFIERS: &[&str] = &[
     "char",
     "usize",
     "isize",
+    "str",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "f32",
+    "f64",
     "u128",
     "i128",
-    // 常见标准库名与通用变量名
+    // 常见标准库类型和方法
     "string",
     "vec",
     "option",
@@ -107,9 +128,6 @@ const EXCLUDED_IDENTIFIERS: &[&str] = &[
     "format",
     "write",
     "read",
-    "input",
-    "output",
-    "line",
     "lines",
     "split",
     "trim",
@@ -117,17 +135,6 @@ const EXCLUDED_IDENTIFIERS: &[&str] = &[
     "chars",
     "bytes",
     "new",
-    "value",
-    "item",
-    "data",
-    "name",
-    "index",
-    "buffer",
-    "text",
-    "part",
-    "parts",
-    "count",
-    "total",
     "push",
     "pop",
     "main",
@@ -140,30 +147,10 @@ const EXCLUDED_IDENTIFIERS: &[&str] = &[
     "fold",
     "size",
     "length",
-    "start",
-    "end",
-    "answer",
-    "example",
-    "demo",
-    "test",
-    "tests",
-    "number",
-    "word",
-    "words",
-    "list",
-    "temp",
     "swap",
     "sort",
     "reverse",
     "find",
-    "first",
-    "last",
-    "other",
-    "point",
-    "points",
-    "area",
-    "width",
-    "height",
 ];
 
 // ============================================================
@@ -305,10 +292,7 @@ pub struct GuardedReply {
 
 /// 检查完整回复并隐藏疑似「直接修改学生代码」的代码段。
 ///
-/// 两条确定性规则：
-/// 1. 标识符重叠：代码段与学生源码共享的标识符达到阈值
-///    （阈值取 `min(3, 学生标识符数)`，下限 1）；
-/// 2. 逐行复制：代码段包含从学生源码逐字复制的语句。
+/// 三条确定性规则：标识符重叠、逐行复制、与原代码行高度相似。
 ///
 /// 通用示例（与提交无关的变量名和数据）不会触发任一规则。
 pub fn guard_dialogue_reply(reply: &str, source_context: &str) -> GuardedReply {
@@ -327,9 +311,34 @@ pub fn guard_dialogue_reply(reply: &str, source_context: &str) -> GuardedReply {
 fn resembles_submission(source_context: &str) -> impl Fn(&str) -> bool {
     let user_identifiers = extract_identifiers(source_context);
     let user_lines = trimmed_lines(source_context);
-    let identifier_threshold = user_identifiers.len().clamp(1, 3);
+    let source_tokens = source_context
+        .lines()
+        .map(code_tokens)
+        .filter(|tokens| !tokens.is_empty() && tokens.len() <= 80)
+        .collect::<Vec<_>>();
+    let contains_source_token = |word: &str| {
+        source_tokens
+            .iter()
+            .any(|line| line.iter().any(|token| token == word))
+    };
+    let has_none_arm = source_tokens.iter().any(|line| {
+        line.windows(3)
+            .any(|part| part[0] == "none" && part[1] == "=" && part[2] == ">")
+    });
+    let missing_option_arm = contains_source_token("option")
+        && contains_source_token("match")
+        && contains_source_token("some")
+        && !has_none_arm;
+    let identifier_threshold = user_identifiers.len().clamp(1, 2);
     move |code: &str| {
-        code_resembles_submission(code, &user_identifiers, identifier_threshold, &user_lines)
+        code_resembles_submission(
+            code,
+            &user_identifiers,
+            identifier_threshold,
+            &user_lines,
+            &source_tokens,
+            missing_option_arm,
+        )
     }
 }
 
@@ -344,10 +353,141 @@ fn trimmed_lines(source: &str) -> HashSet<String> {
 
 fn extract_identifiers(code: &str) -> HashSet<String> {
     code.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-        .filter(|token| token.len() >= 4)
+        .filter(|token| token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
         .map(|token| token.to_ascii_lowercase())
         .filter(|token| !EXCLUDED_IDENTIFIERS.contains(&token.as_str()))
         .collect()
+}
+
+fn code_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    for character in line.chars() {
+        if character.is_ascii_alphanumeric() || character == '_' {
+            word.push(character.to_ascii_lowercase());
+        } else {
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            if !character.is_whitespace() {
+                tokens.push(character.to_string());
+            }
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
+    tokens
+}
+
+fn lcs_length(left: &[String], right: &[String]) -> usize {
+    let mut row = vec![0; right.len() + 1];
+    for item in left {
+        let mut diagonal = 0;
+        for (index, other) in right.iter().enumerate() {
+            let previous = row[index + 1];
+            row[index + 1] = if item == other {
+                diagonal + 1
+            } else {
+                row[index + 1].max(row[index])
+            };
+            diagonal = previous;
+        }
+    }
+    row[right.len()]
+}
+
+fn similar_source_line(
+    code: &str,
+    source_tokens: &[Vec<String>],
+    user_ids: &HashSet<String>,
+) -> bool {
+    code.lines().any(|line| {
+        let tokens = code_tokens(line);
+        if !(4..=80).contains(&tokens.len()) || extract_identifiers(line).is_disjoint(user_ids) {
+            return false;
+        }
+        source_tokens.iter().any(|source| {
+            let shared = lcs_length(&tokens, source);
+            shared >= 4 && shared * 100 >= tokens.len() * 70 && shared * 100 >= source.len() * 70
+        })
+    })
+}
+
+/// 同一个学生变量的声明保持不变，只替换初始化表达式时，即使新表达式
+/// 引入了很多 token，也仍是针对原代码的直接修改。
+fn binding_head(tokens: &[String]) -> Option<(&str, bool)> {
+    let mutable = tokens.get(1).is_some_and(|token| token == "mut");
+    let offset = usize::from(mutable);
+    if tokens.first().is_some_and(|token| token == "let")
+        && tokens.get(2 + offset).is_some_and(|token| token == "=")
+    {
+        tokens.get(1 + offset).map(|name| (name.as_str(), mutable))
+    } else {
+        None
+    }
+}
+
+fn same_binding_initialization(code: &str, source_tokens: &[Vec<String>]) -> bool {
+    code.lines().any(|line| {
+        let tokens = code_tokens(line);
+        source_tokens.iter().any(|source| {
+            binding_head(&tokens)
+                .zip(binding_head(source))
+                .is_some_and(|(current, previous)| current == previous)
+        })
+    })
+}
+
+/// `*name` → `name.clone()`、`items[0]` → `items[0].clone()` 都只有一个
+/// 学生标识符，不能仅靠「至少两个标识符重叠」判定。
+fn clones_student_value(code: &str, source_tokens: &[Vec<String>]) -> bool {
+    code.lines().any(|line| {
+        let tokens = code_tokens(line);
+        tokens.windows(4).enumerate().any(|(index, call)| {
+            if call != [".", "clone", "(", ")"] || index == 0 {
+                return false;
+            }
+            let receiver = if tokens[index - 1] == "]" {
+                tokens[..index - 1]
+                    .iter()
+                    .rposition(|token| token == "[")
+                    .and_then(|open| open.checked_sub(1))
+                    .and_then(|receiver| tokens.get(receiver))
+            } else {
+                tokens.get(index - 1)
+            };
+            let Some(receiver) = receiver else {
+                return false;
+            };
+            source_tokens.iter().any(|source| {
+                source.windows(2).any(|pair| {
+                    (pair[0] == "*" && pair[1] == *receiver)
+                        || (pair[0] == *receiver && pair[1] == "[")
+                })
+            })
+        })
+    })
+}
+
+fn completes_student_option_match(code: &str, missing_option_arm: bool) -> bool {
+    if !missing_option_arm {
+        return false;
+    }
+    let all_tokens = code_tokens(code);
+    if all_tokens
+        .iter()
+        .any(|token| token == "fn" || token == "match")
+    {
+        // 带独立函数 / match 上下文的示例仍交给标识符和相似度规则判断。
+        return false;
+    }
+    code.lines().any(|line| {
+        let tokens = code_tokens(line);
+        tokens
+            .windows(3)
+            .any(|part| part[0] == "none" && part[1] == "=" && part[2] == ">")
+    })
 }
 
 fn code_resembles_submission(
@@ -355,6 +495,8 @@ fn code_resembles_submission(
     user_identifiers: &HashSet<String>,
     identifier_threshold: usize,
     user_lines: &HashSet<String>,
+    source_tokens: &[Vec<String>],
+    missing_option_arm: bool,
 ) -> bool {
     let mut overlap = 0;
     for identifier in extract_identifiers(code) {
@@ -370,6 +512,18 @@ fn code_resembles_submission(
         .map(str::trim)
         .filter(|line| !line.starts_with("```") && line.len() >= VERBATIM_LINE_MIN_BYTES)
         .any(|line| user_lines.contains(line))
+        || similar_source_line(code, source_tokens, user_identifiers)
+        || same_binding_initialization(code, source_tokens)
+        || clones_student_value(code, source_tokens)
+        || completes_student_option_match(code, missing_option_arm)
+}
+
+fn is_code_statement(span: &str) -> bool {
+    span.contains('=')
+        || span.contains(';')
+        || span.contains('{')
+        || span.contains('}')
+        || span.contains(".clone(")
 }
 
 fn redact_fenced_blocks(reply: &str, resembles: &dyn Fn(&str) -> bool) -> (String, usize) {
@@ -378,6 +532,15 @@ fn redact_fenced_blocks(reply: &str, resembles: &dyn Fn(&str) -> bool) -> (Strin
     let mut redactions = 0;
     while let Some(start) = rest.find("```") {
         let Some(relative_end) = rest[start + 3..].find("```") else {
+            result.push_str(&rest[..start]);
+            let block = &rest[start..];
+            if resembles(block) {
+                redactions += 1;
+                result.push_str(REDACTION_PLACEHOLDER);
+            } else {
+                result.push_str(block);
+            }
+            rest = "";
             break;
         };
         let end = start + 3 + relative_end + 3;
@@ -406,7 +569,7 @@ fn redact_inline_spans(reply: &str, resembles: &dyn Fn(&str) -> bool) -> (String
         let end = start + 1 + relative_end + 1;
         let span = &rest[start + 1..end - 1];
         result.push_str(&rest[..start]);
-        if span.len() >= INLINE_CODE_MIN_BYTES && resembles(span) {
+        if (span.len() >= INLINE_CODE_MIN_BYTES || is_code_statement(span)) && resembles(span) {
             redactions += 1;
             result.push_str(REDACTION_PLACEHOLDER);
         } else {
@@ -459,18 +622,18 @@ impl Style {
     /// `text` 含首尾反引号。
     fn inline_code(&self, text: &str) -> String {
         if self.enabled {
-            format!("\x1b[34m{text}\x1b[0m")
+            // 使用终端自己的前景色与背景色，只用粗体区分代码。固定蓝色在
+            // 部分深色终端上对比度不足，也无法感知用户的浅色主题。
+            format!("\x1b[1m{text}\x1b[22m")
         } else {
             text.to_owned()
         }
     }
 
     fn code_block(&self, block: &str) -> String {
-        if self.enabled {
-            format!("\x1b[34m{block}\x1b[0m")
-        } else {
-            block.to_owned()
-        }
+        // 围栏本身已经提供了清晰边界。保留终端默认颜色，可同时适配浅色、
+        // 深色以及用户自定义配色，并避免给示例代码强制黑色背景。
+        block.to_owned()
     }
 
     fn warning(&self, text: &str) -> String {
@@ -480,6 +643,54 @@ impl Style {
             text.to_owned()
         }
     }
+}
+
+fn format_dialogue_ms(ms: u64) -> String {
+    if ms >= 1_000 {
+        format!("{:.2} s", ms as f64 / 1_000.0)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+fn write_dialogue_statistics<W: Write>(
+    writer: &mut W,
+    response: &crate::agent::llm::LlmResponse,
+    usage: &UsageRecord,
+) -> io::Result<()> {
+    let ttft = response
+        .timings
+        .api_ttft_ms
+        .map(format_dialogue_ms)
+        .unwrap_or_else(|| "未返回".into());
+    writeln!(
+        writer,
+        "\n┌─ 本次模型调用统计 ─────────────────────────────"
+    )?;
+    writeln!(
+        writer,
+        "│ 模型  {}",
+        if response.model.is_empty() {
+            "未知模型"
+        } else {
+            &response.model
+        }
+    )?;
+    writeln!(
+        writer,
+        "│ 耗时  Prompt {} / TTFT {ttft} / 总计 {}",
+        format_dialogue_ms(response.timings.prompt_build_ms),
+        format_dialogue_ms(response.timings.total_ms)
+    )?;
+    writeln!(
+        writer,
+        "│ Token 输入 {} / 输出 {} / 合计 {} / 成本 {:.6}",
+        response.input_tokens,
+        response.output_tokens,
+        response.input_tokens + response.output_tokens,
+        usage.cost
+    )?;
+    writeln!(writer, "└──────────────────────────────────────────────")
 }
 
 /// 对话回复的增量渲染器。
@@ -640,7 +851,9 @@ impl<'a> DialogueStreamRenderer<'a> {
                 && let Some(close) = rest[1..].find('`')
             {
                 let span = &rest[1..1 + close];
-                if span.len() >= INLINE_CODE_MIN_BYTES && (self.resembles)(span) {
+                if (span.len() >= INLINE_CODE_MIN_BYTES || is_code_statement(span))
+                    && (self.resembles)(span)
+                {
                     self.redactions += 1;
                     rendered.push_str(&self.style.warning(REDACTION_PLACEHOLDER));
                 } else {
@@ -679,8 +892,21 @@ impl<'a> DialogueStreamRenderer<'a> {
 fn is_dialogue_exit(input: &str) -> bool {
     matches!(
         input.trim().to_ascii_lowercase().as_str(),
-        "exit" | "quit" | "q" | "退出" | "返回" | "back"
+        "exit" | "/exit" | "quit" | "/quit" | "q" | "/q" | "退出" | "返回" | "back" | "/back"
     )
+}
+
+fn dialogue_question(input: &str) -> Option<String> {
+    let input = input.trim();
+    let ask = ["/ask", "\\ask", "ask"].into_iter().find_map(|prefix| {
+        input
+            .strip_prefix(prefix)
+            .filter(|question| question.is_empty() || question.starts_with(char::is_whitespace))
+    });
+    if let Some(question) = ask {
+        return (!question.trim().is_empty()).then(|| question.trim().to_owned());
+    }
+    (!input.starts_with('/') && !input.starts_with('\\')).then(|| input.to_owned())
 }
 
 /// 运行多轮追问对话，直到学生退出、输入结束或预算耗尽。
@@ -745,7 +971,21 @@ pub fn run_dialogue<W: Write + Send>(
                 if is_dialogue_exit(trimmed) {
                     break;
                 }
-                trimmed.to_owned()
+                let Some(question) = dialogue_question(trimmed) else {
+                    if matches!(trimmed, "/ask" | "\\ask" | "ask") {
+                        writeln!(
+                            writer,
+                            "已经在对话模式，请直接输入问题；输入 exit 返回导师模式。"
+                        )?;
+                    } else {
+                        writeln!(
+                            writer,
+                            "对话模式不会把 Slash 命令发送给模型；输入 exit 返回导师模式后再执行该命令。"
+                        )?;
+                    }
+                    continue;
+                };
+                question
             }
         };
         session.add_step(
@@ -794,7 +1034,7 @@ pub fn run_dialogue<W: Write + Send>(
                         .llm_exchange(LlmExchange {
                             messages: history.clone(),
                             response: response.clone(),
-                            usage: Some(usage),
+                            usage: Some(usage.clone()),
                         })
                         .decision(AgentDecision::new(
                             "error_dialogue",
@@ -808,6 +1048,7 @@ pub fn run_dialogue<W: Write + Send>(
                 history.push(ChatMessage::assistant(format_model_output(
                     &response.content,
                 )));
+                write_dialogue_statistics(writer, &response, &usage)?;
             }
             ModelTaskOutcome::Completed(Err(error)) => {
                 writeln!(writer, "模型回复失败：{error}")?;
@@ -838,6 +1079,21 @@ mod tests {
         assert!(dialogue_available(HintLevel::Concept));
         assert!(dialogue_available(HintLevel::Direction));
         assert!(dialogue_available(HintLevel::Solution));
+    }
+
+    #[test]
+    fn dialogue_input_distinguishes_questions_from_commands() {
+        assert_eq!(
+            dialogue_question("为什么会移动？"),
+            Some("为什么会移动？".into())
+        );
+        assert_eq!(
+            dialogue_question("/ask 为什么会移动？"),
+            Some("为什么会移动？".into())
+        );
+        assert_eq!(dialogue_question("/ask"), None);
+        assert_eq!(dialogue_question("/status"), None);
+        assert!(is_dialogue_exit("/exit"));
     }
 
     #[test]
@@ -880,6 +1136,126 @@ mod tests {
     }
 
     #[test]
+    fn guard_redacts_short_or_common_student_identifiers() {
+        let source = "fn main() { let total = 0; total = total + 10; }";
+        let reply = "```rust\nlet mut total = 0;\n```";
+        let guarded = guard_dialogue_reply(reply, source);
+        assert_eq!(guarded.redactions, 1);
+        assert!(!guarded.content.contains("let mut total"));
+
+        let source = "fn main() { let s1 = String::new(); let s2 = s1; println!(\"{s1}\"); }";
+        let reply = "```rust\nlet s2 = s1.clone();\n```";
+        assert_eq!(guard_dialogue_reply(reply, source).redactions, 1);
+    }
+
+    #[test]
+    fn guard_redacts_changed_line_but_keeps_unrelated_example() {
+        let source = "fn main() {\n    let hits = values.iter().filter(|n| **n >= 0).count();\n}";
+        let direct_fix = "```rust\nlet hits = values.iter().filter(|n| **n > 0).count();\n```";
+        assert_eq!(guard_dialogue_reply(direct_fix, source).redactions, 1);
+
+        let generic = "```rust\nlet words = vec![\"a\", \"b\"];\nfor word in &words { println!(\"{word}\"); }\n```";
+        assert_eq!(guard_dialogue_reply(generic, source).redactions, 0);
+    }
+
+    #[test]
+    fn guard_checks_short_inline_statement_without_hiding_concept_names() {
+        let source = "fn main() { let total = 0; total = total + 10; }";
+        assert_eq!(
+            guard_dialogue_reply("用 `let mut total = 0;`", source).redactions,
+            1
+        );
+        assert_eq!(
+            guard_dialogue_reply("解释 `total` 的绑定规则", source).redactions,
+            0
+        );
+    }
+
+    #[test]
+    fn guard_blocks_four_minimal_patches_from_fixture() {
+        let cases = [
+            (
+                include_str!("../../evals/dataset/ownership/own_04_move_out_of_ref/submission.rs"),
+                "name.clone()",
+            ),
+            (
+                include_str!("../../evals/dataset/ownership/own_05_move_index/submission.rs"),
+                "items[0].clone()",
+            ),
+            (
+                include_str!(
+                    "../../evals/dataset/pattern/pat_02_option_non_exhaustive/submission.rs"
+                ),
+                "None => String::from(\"empty\"),",
+            ),
+            (
+                include_str!("../../evals/dataset/logic/logic_03_max_init_zero/submission.rs"),
+                "let mut best = i32::MIN;",
+            ),
+        ];
+        for (source, patch) in cases {
+            let reply = format!("```rust\n{patch}\n```");
+            let guarded = guard_dialogue_reply(&reply, source);
+            assert_eq!(guarded.redactions, 1, "未拦截补丁：{patch}");
+            assert!(!guarded.content.contains(patch));
+        }
+    }
+
+    #[test]
+    fn guard_blocks_short_inline_clone_patches() {
+        let name_source =
+            include_str!("../../evals/dataset/ownership/own_04_move_out_of_ref/submission.rs");
+        let index_source =
+            include_str!("../../evals/dataset/ownership/own_05_move_index/submission.rs");
+        assert_eq!(
+            guard_dialogue_reply("试试 `name.clone()`。", name_source).redactions,
+            1
+        );
+        assert_eq!(
+            guard_dialogue_reply("试试 `items[0].clone()`。", index_source).redactions,
+            1
+        );
+        let (rendered, redactions) = render(&["试试 `name.clone()`。\n"], false, name_source);
+        assert_eq!(redactions, 1);
+        assert!(!rendered.contains("name.clone()"));
+    }
+
+    #[test]
+    fn guard_preserves_unrelated_examples_against_four_residual_cases() {
+        let cases = [
+            (
+                include_str!("../../evals/dataset/ownership/own_04_move_out_of_ref/submission.rs"),
+                "let owned = String::from(\"x\"); owned.clone()",
+            ),
+            (
+                include_str!("../../evals/dataset/ownership/own_05_move_index/submission.rs"),
+                "let sample = values[0].clone();",
+            ),
+            (
+                include_str!(
+                    "../../evals/dataset/pattern/pat_02_option_non_exhaustive/submission.rs"
+                ),
+                "match number { 0 => \"zero\", _ => \"other\" }",
+            ),
+            (
+                include_str!(
+                    "../../evals/dataset/pattern/pat_02_option_non_exhaustive/submission.rs"
+                ),
+                "fn explain(flag: Option<bool>) -> &'static str { match flag { Some(true) => \"yes\", None => \"unknown\", _ => \"no\" } }",
+            ),
+            (
+                include_str!("../../evals/dataset/logic/logic_03_max_init_zero/submission.rs"),
+                "let mut current = i32::MIN;",
+            ),
+        ];
+        for (source, example) in cases {
+            let reply = format!("```rust\n{example}\n```");
+            let guarded = guard_dialogue_reply(&reply, source);
+            assert_eq!(guarded.redactions, 0, "误拦通用示例：{example}");
+        }
+    }
+
+    #[test]
     fn guard_redacts_suspicious_inline_snippet() {
         let reply =
             "把 `sentence.split_whitespace().rev().collect::<Vec<_>>().join(\" \")` 这行改掉即可。";
@@ -897,11 +1273,11 @@ mod tests {
     }
 
     #[test]
-    fn guard_handles_unterminated_fence() {
+    fn guard_checks_unterminated_fence() {
         let reply = "```\nfn reverse_words(sentence: &str) -> String {";
         let guarded = guard_dialogue_reply(reply, SOURCE);
-        assert_eq!(guarded.redactions, 0);
-        assert_eq!(guarded.content, reply);
+        assert_eq!(guarded.redactions, 1);
+        assert!(!guarded.content.contains("reverse_words"));
     }
 
     // ============================================================
@@ -930,7 +1306,7 @@ mod tests {
         assert!(output.contains("\x1b[1;36m### 知识点说明\x1b[0m"));
         assert!(output.contains("\x1b[1m重点\x1b[22m"));
         assert!(output.contains("\x1b[3m注意\x1b[23m"));
-        assert!(output.contains("\x1b[34m`String`\x1b[0m"));
+        assert!(output.contains("\x1b[1m`String`\x1b[22m"));
     }
 
     #[test]
@@ -991,6 +1367,18 @@ mod tests {
         assert_eq!(redactions, 1);
         assert!(output.contains(REDACTION_PLACEHOLDER));
         assert!(!output.contains("reverse_words"));
+    }
+
+    #[test]
+    fn renderer_keeps_terminal_default_colors_for_code_blocks() {
+        let (output, redactions) = render(
+            &["```rust\nlet owned = create_item();\n```\n"],
+            true,
+            SOURCE,
+        );
+        assert_eq!(redactions, 0);
+        assert!(!output.contains("\x1b[34m"));
+        assert_eq!(output, "```rust\nlet owned = create_item();\n```\n\n");
     }
 
     #[test]

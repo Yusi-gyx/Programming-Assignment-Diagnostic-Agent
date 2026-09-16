@@ -1,0 +1,11 @@
+{
+  "id": "borrow_01_two_mut",
+  "category": "borrowing",
+  "title": "分两批追加成绩",
+  "bug_summary": "同一时间存在两个对 scores 的可变借用",
+  "kind": "compile",
+  "expected_error_code": "E0499",
+  "expected_knowledge_point": "Borrowing",
+  "expected_root_line": 4,
+  "test_cases": []
+}

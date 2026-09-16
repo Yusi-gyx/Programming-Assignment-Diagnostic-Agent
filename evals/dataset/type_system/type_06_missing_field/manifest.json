@@ -1,0 +1,11 @@
+{
+  "id": "type_06_missing_field",
+  "category": "type_system",
+  "title": "登记学生信息",
+  "bug_summary": "结构体字面量遗漏了 score 字段",
+  "kind": "compile",
+  "expected_error_code": "E0063",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 7,
+  "test_cases": []
+}

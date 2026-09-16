@@ -1,0 +1,15 @@
+{
+  "id": "logic_09_factorial_range",
+  "category": "logic",
+  "title": "计算 n!",
+  "bug_summary": "循环 2..n 漏掉了 n 本身",
+  "kind": "logic",
+  "expected_failing_tests": ["fact_5", "fact_6"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "fact_5", "input": "5\n", "expected_output": "120" },
+    { "name": "fact_6", "input": "6\n", "expected_output": "720" },
+    { "name": "fact_0", "input": "0\n", "expected_output": "1" },
+    { "name": "fact_1", "input": "1\n", "expected_output": "1" }
+  ]
+}

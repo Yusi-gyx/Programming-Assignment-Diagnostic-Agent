@@ -1,0 +1,11 @@
+{
+  "id": "own_04_move_out_of_ref",
+  "category": "ownership",
+  "title": "根据名字生成问候语",
+  "bug_summary": "对 &String 解引用返回等价于从共享引用中移出值",
+  "kind": "compile",
+  "expected_error_code": "E0507",
+  "expected_knowledge_point": "Ownership",
+  "expected_root_line": 2,
+  "test_cases": []
+}

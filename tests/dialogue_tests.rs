@@ -164,6 +164,51 @@ fn bare_ask_waits_for_a_new_question_before_calling_model() {
 }
 
 #[test]
+fn dialogue_never_sends_repeated_ask_or_slash_commands_to_model() {
+    struct InspectingModel(Arc<AtomicUsize>);
+
+    impl ChatModel for InspectingModel {
+        fn chat(&self, messages: &[ChatMessage]) -> pada::error::Result<LlmResponse> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(messages.last().unwrap().content, "这才是真正的问题");
+            Ok(LlmResponse {
+                content: "只回答真正的问题。".into(),
+                input_tokens: 5,
+                output_tokens: 5,
+                model: "dialogue-model".into(),
+                details: Default::default(),
+                timings: Default::default(),
+            })
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let assignment = assignment();
+    let report = failed_test_report();
+    let config = test_model_config();
+    let setup = setup_with(
+        Box::new(InspectingModel(Arc::clone(&calls))),
+        &config,
+        &assignment,
+        &report,
+        SOURCE,
+        None,
+    );
+    let mut tracker = UsageTracker::new();
+    let mut session = Session::new("test");
+    let mut output = Vec::new();
+    let mut input = scripted_input("/ask\n/status\n/ask 这才是真正的问题\n/exit\n");
+
+    run_dialogue(&mut input, &mut output, &setup, &mut tracker, &mut session).unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("已经在对话模式"));
+    assert!(output.contains("不会把 Slash 命令发送给模型"));
+    assert!(output.contains("只回答真正的问题"));
+}
+
+#[test]
 fn dialogue_records_usage_and_answers_question() {
     let assignment = assignment();
     let report = failed_test_report();
@@ -190,6 +235,8 @@ fn dialogue_records_usage_and_answers_question() {
 
     assert!(output.contains("对话模式（Level 4）"));
     assert!(output.contains("从哪一端开始读取"));
+    assert!(output.contains("本次模型调用统计"));
+    assert!(output.contains("Token 输入 30 / 输出 12 / 合计 42"));
     assert_eq!(tracker.session().total_tokens(), 42);
     assert_eq!(session.usage_records.len(), 1);
     let dialogue_steps = session

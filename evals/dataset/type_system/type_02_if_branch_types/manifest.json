@@ -1,0 +1,11 @@
+{
+  "id": "type_02_if_branch_types",
+  "category": "type_system",
+  "title": "奇偶标签",
+  "bug_summary": "if 与 else 分支产生了不同类型的值",
+  "kind": "compile",
+  "expected_error_code": "E0308",
+  "expected_knowledge_point": "TypeSystem",
+  "expected_root_line": 3,
+  "test_cases": []
+}

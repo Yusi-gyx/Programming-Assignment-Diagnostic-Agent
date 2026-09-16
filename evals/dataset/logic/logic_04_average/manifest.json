@@ -1,0 +1,14 @@
+{
+  "id": "logic_04_average",
+  "category": "logic",
+  "title": "计算平均值（保留一位小数）",
+  "bug_summary": "整数除法截断且未按一位小数格式输出",
+  "kind": "logic",
+  "expected_failing_tests": ["avg_two", "avg_four", "avg_one"],
+  "expected_runtime_error": false,
+  "test_cases": [
+    { "name": "avg_two", "input": "2 3\n", "expected_output": "2.5" },
+    { "name": "avg_four", "input": "1 2 3 4\n", "expected_output": "2.5" },
+    { "name": "avg_one", "input": "4\n", "expected_output": "4.0" }
+  ]
+}

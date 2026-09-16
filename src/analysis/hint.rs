@@ -99,6 +99,7 @@ pub fn error_category_text(category: ErrorCategory) -> &'static str {
 pub fn knowledge_point_text(point: KnowledgePoint) -> &'static str {
     match point {
         KnowledgePoint::TypeSystem => "类型系统 / TypeSystem",
+        KnowledgePoint::Mutability => "变量绑定与可变性 / Mutability",
         KnowledgePoint::Syntax => "语法 / Syntax",
         KnowledgePoint::NameResolution => "名称解析与模块 / NameResolution",
         KnowledgePoint::Ownership => "所有权 / Move",
@@ -313,6 +314,7 @@ pub fn code_to_direction(code: &str) -> Option<&'static str> {
             Some("核对表达式的期望类型与实际类型，并在数据产生处统一类型")
         }
         "E0282" | "E0284" | "E0283" => Some("补充必要的类型标注或泛型参数，消除类型推断歧义"),
+        "E0054" => Some("数值类型不能直接用 as 转为 bool；先明确判断条件，再得到布尔值"),
         "E0605" | "E0606" => Some("使用该类型支持的显式转换方式，避免无效的 as 转换"),
         "E0368" | "E0369" | "E0600" | "E0608" | "E0614" | "E0271" => {
             Some("检查运算对象是否实现所需能力，并核对两侧或关联类型的约束")
@@ -341,7 +343,8 @@ pub fn code_to_direction(code: &str) -> Option<&'static str> {
         "E0309" | "E0310" | "E0311" | "E0515" | "E0521" | "E0621" | "E0623" | "E0716" => {
             Some("核对引用来源与使用范围，调整生命周期标注或延长所有者作用域")
         }
-        "E0384" | "E0506" | "E0594" | "E0596" => Some("检查绑定的可变性，并在赋值前结束冲突的借用"),
+        "E0384" => Some("检查需要再次赋值的变量绑定是否声明为可变，并区分重新赋值与遮蔽"),
+        "E0506" | "E0594" | "E0596" => Some("检查绑定的可变性，并在赋值前结束冲突的借用"),
         "E0500" | "E0501" | "E0503" | "E0505" | "E0510" | "E0524" => {
             Some("调整闭包、使用或所有权转移的时机，使现有借用先结束")
         }

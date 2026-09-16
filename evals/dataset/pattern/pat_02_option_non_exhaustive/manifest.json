@@ -1,0 +1,11 @@
+{
+  "id": "pat_02_option_non_exhaustive",
+  "category": "pattern",
+  "title": "描述可选值",
+  "bug_summary": "match 只处理了 Some，未覆盖 None",
+  "kind": "compile",
+  "expected_error_code": "E0004",
+  "expected_knowledge_point": "PatternMatching",
+  "expected_root_line": 2,
+  "test_cases": []
+}

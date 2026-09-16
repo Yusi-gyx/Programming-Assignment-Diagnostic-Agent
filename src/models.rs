@@ -97,6 +97,7 @@ pub enum ErrorCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum KnowledgePoint {
     TypeSystem,
+    Mutability,
     Syntax,
     NameResolution,
     Ownership,
