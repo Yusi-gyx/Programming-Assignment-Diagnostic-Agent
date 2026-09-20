@@ -1,0 +1,50 @@
+[
+  {
+    "doc_id": "rust-official:what-is-ownership",
+    "source_id": "rust-official",
+    "title": "The Rust Programming Language",
+    "section": "What is Ownership?",
+    "url": "https://doc.rust-lang.org/stable/book/print.html#what-is-ownership",
+    "anchor": "what-is-ownership",
+    "version": "Thu, 03 Sep 2026 12:57:22 GMT",
+    "error_code": null,
+    "body": "Ownership is a set of rules that governs how a Rust program manages memory. All programs have to manage the way they use a computer's memory while running. Ownership moves a value out of its original variable, so the original can no longer be used.",
+    "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  {
+    "doc_id": "rust-official:references-and-borrowing",
+    "source_id": "rust-official",
+    "title": "The Rust Programming Language",
+    "section": "References and Borrowing",
+    "url": "https://doc.rust-lang.org/stable/book/print.html#references-and-borrowing",
+    "anchor": "references-and-borrowing",
+    "version": "Thu, 03 Sep 2026 12:57:22 GMT",
+    "error_code": null,
+    "body": "A reference is like a pointer in that it is an address we can follow to access the data stored at that address. Unlike a pointer, a reference is guaranteed to point to a valid value of a particular type for the life of that reference.",
+    "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  {
+    "doc_id": "rust-official:E0382",
+    "source_id": "rust-official",
+    "title": "rustc Error Index",
+    "section": "Error code E0382",
+    "url": "https://doc.rust-lang.org/error_codes/E0382.html",
+    "anchor": null,
+    "version": "Thu, 03 Sep 2026 13:00:45 GMT",
+    "error_code": "E0382",
+    "body": "A variable was used after its contents have been moved elsewhere. Since the type is not marked Copy, the data gets moved out. Sometimes we do not need to move the value; using a reference lets another function borrow the value without changing its ownership.",
+    "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  {
+    "doc_id": "rust-official:E0382-duplicate",
+    "source_id": "rust-official",
+    "title": "rustc Error Index",
+    "section": "Error code E0382",
+    "url": "https://doc.rust-lang.org/error_codes/E0382.html",
+    "anchor": null,
+    "version": "Thu, 03 Sep 2026 13:00:45 GMT",
+    "error_code": "E0382",
+    "body": "A variable was used after its contents have been moved elsewhere (duplicate entry used to verify deduplication of knowledge base search results).",
+    "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+  }
+]

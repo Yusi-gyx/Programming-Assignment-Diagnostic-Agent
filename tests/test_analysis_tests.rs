@@ -2,7 +2,7 @@ use pada::agent::llm::{ChatMessage, ChatModel, LlmResponse, ModelTaskKind};
 use pada::agent::test_analysis::{TestKnowledgeMapper, mapping_messages, parse_mapping_response};
 use pada::config::model::ModelConfig;
 use pada::history::Session;
-use pada::models::{Assignment, KnowledgePoint, TestResult};
+use pada::models::{Assignment, KnowledgePoint, RustKnowledgePoint, TestResult};
 use pada::telemetry::UsageTracker;
 
 fn failure(name: &str) -> TestResult {
@@ -25,12 +25,19 @@ fn parses_model_mappings_into_domain_knowledge_points() {
   {"index":1,"knowledge_points":["Option"]}
 ]}
 ```"#;
-    let mapped = parse_mapping_response(response, &failures).unwrap();
+    let mapped =
+        parse_mapping_response(response, &failures, pada::language::Language::Rust).unwrap();
     assert_eq!(
         mapped[0].knowledge_points,
-        vec![KnowledgePoint::Iterator, KnowledgePoint::AlgorithmLogic]
+        vec![
+            KnowledgePoint::Rust(RustKnowledgePoint::Iterator),
+            KnowledgePoint::Rust(RustKnowledgePoint::AlgorithmLogic)
+        ]
     );
-    assert_eq!(mapped[1].knowledge_points, vec![KnowledgePoint::Option]);
+    assert_eq!(
+        mapped[1].knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Option)]
+    );
     assert!(mapped[0].confidence > 0.3);
 }
 
@@ -38,10 +45,14 @@ fn parses_model_mappings_into_domain_knowledge_points() {
 fn parses_top_level_array_returned_by_local_models() {
     let failures = vec![failure("normal")];
     let response = r#"[{"index":0,"knowledge_points":["Iterator","AlgorithmLogic"]}]"#;
-    let mapped = parse_mapping_response(response, &failures).unwrap();
+    let mapped =
+        parse_mapping_response(response, &failures, pada::language::Language::Rust).unwrap();
     assert_eq!(
         mapped[0].knowledge_points,
-        vec![KnowledgePoint::Iterator, KnowledgePoint::AlgorithmLogic]
+        vec![
+            KnowledgePoint::Rust(RustKnowledgePoint::Iterator),
+            KnowledgePoint::Rust(RustKnowledgePoint::AlgorithmLogic)
+        ]
     );
 }
 
@@ -53,8 +64,12 @@ fn ignores_thinking_json_before_the_real_mapping() {
 ```json
 {"mappings":[{"index":0,"knowledge_points":["TypeSystem"]}]}
 ```"#;
-    let mapped = parse_mapping_response(response, &failures).unwrap();
-    assert_eq!(mapped[0].knowledge_points, vec![KnowledgePoint::TypeSystem]);
+    let mapped =
+        parse_mapping_response(response, &failures, pada::language::Language::Rust).unwrap();
+    assert_eq!(
+        mapped[0].knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem)]
+    );
 }
 
 struct MappingModel;
@@ -120,7 +135,10 @@ fn configured_mapper_calls_model_and_records_trajectory() {
         )
         .unwrap();
 
-    assert_eq!(mapped[0].knowledge_points, vec![KnowledgePoint::Iterator]);
+    assert_eq!(
+        mapped[0].knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Iterator)]
+    );
     assert_eq!(tracker.session().total_tokens(), 40);
     assert_eq!(session.usage_records.len(), 1);
     assert_eq!(
@@ -162,7 +180,12 @@ fn mapping_prompt_contains_problem_source_and_failed_cases() {
         title: "题目".into(),
         description: "描述".into(),
     };
-    let messages = mapping_messages(&assignment, "source code", &[failure("case_1")]);
+    let messages = mapping_messages(
+        &assignment,
+        "source code",
+        &[failure("case_1")],
+        pada::language::Language::Rust,
+    );
     assert!(messages[1].content.contains("source code"));
     assert!(messages[1].content.contains("case_1"));
     assert!(messages[1].content.contains("3 2 1"));

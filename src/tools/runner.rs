@@ -142,12 +142,24 @@ impl Runner {
     ///
     /// 返回程序的完整输出；超时或取消时终止并回收子进程。
     pub fn run(&self, program: &Path, input: &str) -> Result<RunOutput> {
-        if !program.is_file() {
-            return Err(PadaError::FileNotFound(program.display().to_string()));
-        }
+        self.run_invocation(
+            &crate::agent::workflow::ProgramInvocation::binary(program),
+            input,
+        )
+    }
+
+    /// 运行一次可执行调用（程序 + 参数），将 `input` 写入其标准输入。
+    pub fn run_invocation(
+        &self,
+        invocation: &crate::agent::workflow::ProgramInvocation,
+        input: &str,
+    ) -> Result<RunOutput> {
+        let program = resolve_program(&invocation.program)?;
+        let program = program.as_deref().unwrap_or(&invocation.program);
 
         use std::process::{Command, Stdio};
         let mut cmd = Command::new(program);
+        cmd.args(&invocation.args);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -169,6 +181,11 @@ impl Runner {
                     .iter()
                     .cloned()
                     .chain(std::iter::once(program.to_path_buf()))
+                    // 解释型语言：入口文件也必须对沙箱可读。
+                    .chain(invocation.args.iter().filter_map(|arg| {
+                        let path = Path::new(arg);
+                        path.is_file().then(|| path.to_path_buf())
+                    }))
                     .collect(),
                 writable_paths: Vec::new(),
                 clear_environment: self.sandbox != SandboxMode::Off,
@@ -183,6 +200,27 @@ impl Runner {
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
         })
     }
+}
+
+/// 解释器可能以 PATH 中的名称（如 `python3`）调用；既不是文件时查 PATH。
+fn resolve_program(program: &Path) -> Result<Option<PathBuf>> {
+    if program.is_file() {
+        return Ok(None);
+    }
+    if program.components().count() > 1 {
+        // 相对/绝对路径但不存在
+        return Err(PadaError::FileNotFound(program.display().to_string()));
+    }
+    let name = program.to_string_lossy();
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name.as_ref());
+            if candidate.is_file() {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    Err(PadaError::FileNotFound(name.into_owned()))
 }
 
 // ============================================================
@@ -223,21 +261,25 @@ impl TestRunner {
     ///
     /// 若程序运行失败（非零退出），该用例 passed = false，
     /// stdout 仍保存在 actual_output，运行错误单独保存在 runtime_error。
-    pub fn run_tests(&self, program: &Path, tests: &[TestCase]) -> Result<Vec<TestResult>> {
-        self.run_tests_with_progress(program, tests, |_, _, _| {})
+    pub fn run_tests(
+        &self,
+        invocation: &crate::agent::workflow::ProgramInvocation,
+        tests: &[TestCase],
+    ) -> Result<Vec<TestResult>> {
+        self.run_tests_with_progress(invocation, tests, |_, _, _| {})
     }
 
     /// 运行测试并在每个用例开始前报告当前位置。
     pub fn run_tests_with_progress(
         &self,
-        program: &Path,
+        invocation: &crate::agent::workflow::ProgramInvocation,
         tests: &[TestCase],
         mut on_case: impl FnMut(usize, usize, &TestCase),
     ) -> Result<Vec<TestResult>> {
         let mut vec: Vec<TestResult> = Vec::new();
         for (index, test) in tests.iter().enumerate() {
             on_case(index + 1, tests.len(), test);
-            let run = match self.runner.run(program, &test.input) {
+            let run = match self.runner.run_invocation(invocation, &test.input) {
                 Ok(result) => result,
                 Err(e) => match e {
                     PadaError::Cancelled => return Err(PadaError::Cancelled),

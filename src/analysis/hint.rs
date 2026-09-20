@@ -20,8 +20,10 @@
 //! | 4    | Direction| 修改方向            |
 //! | 5    | Solution | 参考方案            |
 
-use crate::analysis::error_parser::{RustcDiagnostic, SourceLocation};
-use crate::models::{Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestResult};
+use crate::analysis::error_parser::{CompilerDiagnostic, SourceLocation};
+use crate::models::{
+    Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint, TestResult,
+};
 
 // ============================================================
 // 提示级别控制（已实现，供上层调用）
@@ -96,24 +98,87 @@ pub fn error_category_text(category: ErrorCategory) -> &'static str {
 }
 
 /// 将知识点转为中文描述（供 Level 3 使用）。
-pub fn knowledge_point_text(point: KnowledgePoint) -> &'static str {
+pub fn knowledge_point_text(point: &KnowledgePoint) -> &'static str {
     match point {
-        KnowledgePoint::TypeSystem => "类型系统 / TypeSystem",
-        KnowledgePoint::Mutability => "变量绑定与可变性 / Mutability",
-        KnowledgePoint::Syntax => "语法 / Syntax",
-        KnowledgePoint::NameResolution => "名称解析与模块 / NameResolution",
-        KnowledgePoint::Ownership => "所有权 / Move",
-        KnowledgePoint::Borrowing => "借用 / Borrow",
-        KnowledgePoint::Lifetime => "生命周期 / Lifetime",
-        KnowledgePoint::Trait => "Trait",
-        KnowledgePoint::Generic => "泛型 / Generic",
-        KnowledgePoint::Iterator => "迭代器 / Iterator",
-        KnowledgePoint::Option => "Option",
-        KnowledgePoint::Result => "Result",
-        KnowledgePoint::PatternMatching => "模式匹配",
-        KnowledgePoint::Collection => "集合 / Collection",
-        KnowledgePoint::ErrorHandling => "错误处理",
-        KnowledgePoint::AlgorithmLogic => "算法逻辑",
+        KnowledgePoint::Rust(point) => rust_knowledge_point_text(*point),
+        KnowledgePoint::C(point) => c_knowledge_point_text(*point),
+        KnowledgePoint::Cpp(point) => cpp_knowledge_point_text(*point),
+        KnowledgePoint::Python(point) => python_knowledge_point_text(*point),
+    }
+}
+
+pub fn rust_knowledge_point_text(point: RustKnowledgePoint) -> &'static str {
+    match point {
+        RustKnowledgePoint::TypeSystem => "类型系统 / TypeSystem",
+        RustKnowledgePoint::Mutability => "变量绑定与可变性 / Mutability",
+        RustKnowledgePoint::Syntax => "语法 / Syntax",
+        RustKnowledgePoint::NameResolution => "名称解析与模块 / NameResolution",
+        RustKnowledgePoint::Ownership => "所有权 / Move",
+        RustKnowledgePoint::Borrowing => "借用 / Borrow",
+        RustKnowledgePoint::Lifetime => "生命周期 / Lifetime",
+        RustKnowledgePoint::Trait => "Trait",
+        RustKnowledgePoint::Generic => "泛型 / Generic",
+        RustKnowledgePoint::Iterator => "迭代器 / Iterator",
+        RustKnowledgePoint::Option => "Option",
+        RustKnowledgePoint::Result => "Result",
+        RustKnowledgePoint::PatternMatching => "模式匹配",
+        RustKnowledgePoint::Collection => "集合 / Collection",
+        RustKnowledgePoint::ErrorHandling => "错误处理",
+        RustKnowledgePoint::AlgorithmLogic => "算法逻辑",
+    }
+}
+
+pub fn c_knowledge_point_text(point: crate::models::CKnowledgePoint) -> &'static str {
+    use crate::models::CKnowledgePoint as P;
+    match point {
+        P::Syntax => "语法 / Syntax",
+        P::Types => "类型 / Types",
+        P::Declarations => "声明与作用域 / Declarations",
+        P::Pointers => "指针 / Pointers",
+        P::MemoryManagement => "内存管理 / MemoryManagement",
+        P::Arrays => "数组 / Arrays",
+        P::Strings => "字符串 / Strings",
+        P::Functions => "函数 / Functions",
+        P::Preprocessor => "预处理 / Preprocessor",
+        P::InputOutput => "输入输出 / IO",
+        P::Linkage => "链接 / Linkage",
+        P::AlgorithmLogic => "算法逻辑",
+    }
+}
+
+pub fn cpp_knowledge_point_text(point: crate::models::CppKnowledgePoint) -> &'static str {
+    use crate::models::CppKnowledgePoint as P;
+    match point {
+        P::Syntax => "语法 / Syntax",
+        P::Types => "类型 / Types",
+        P::Declarations => "声明与作用域 / Declarations",
+        P::Templates => "模板 / Templates",
+        P::Oop => "面向对象 / OOP",
+        P::Pointers => "指针 / Pointers",
+        P::References => "引用 / References",
+        P::MemoryManagement => "内存管理 / MemoryManagement",
+        P::Stl => "标准库 / STL",
+        P::Exceptions => "异常 / Exceptions",
+        P::ConstCorrectness => "常量正确性 / ConstCorrectness",
+        P::Linkage => "链接 / Linkage",
+        P::AlgorithmLogic => "算法逻辑",
+    }
+}
+
+pub fn python_knowledge_point_text(point: crate::models::PythonKnowledgePoint) -> &'static str {
+    use crate::models::PythonKnowledgePoint as P;
+    match point {
+        P::Syntax => "语法 / Syntax",
+        P::Indentation => "缩进 / Indentation",
+        P::Types => "类型 / Types",
+        P::Declarations => "名称与作用域 / Declarations",
+        P::DataStructures => "数据结构 / DataStructures",
+        P::Functions => "函数 / Functions",
+        P::Exceptions => "异常 / Exceptions",
+        P::Classes => "类与对象 / Classes",
+        P::Modules => "模块 / Modules",
+        P::Iterators => "迭代器与生成器 / Iterators",
+        P::AlgorithmLogic => "算法逻辑",
     }
 }
 
@@ -135,7 +200,7 @@ pub fn format_location(loc: &SourceLocation) -> String {
 /// - **Direction (4)**：来自 [`code_to_direction`] 基于错误码的通用方向
 /// - **Solution (5)**：先返回模型配置指引，上层配置模型时替换为实际生成内容
 pub fn generate_compile_hint(
-    diag: &RustcDiagnostic,
+    diag: &CompilerDiagnostic,
     classified: &Diagnostic,
     level: HintLevel,
 ) -> Hint {
@@ -155,20 +220,94 @@ pub fn generate_compile_hint(
                 let kps: Vec<_> = classified
                     .knowledge_points
                     .iter()
-                    .map(|k| knowledge_point_text(*k))
+                    .map(|k| knowledge_point_text(k))
                     .collect();
                 Hint::new(level, format!("知识点：{}", kps.join("、")))
             }
         }
-        HintLevel::Direction => match &diag.code {
-            Some(code) => match code_to_direction(code) {
-                Some(dir) => Hint::new(level, format!("修改方向：{}", dir)),
-                None => Hint::new(level, "修改方向待分析".to_string()),
-            },
+        HintLevel::Direction => match diagnostic_direction(diag) {
+            Some(dir) => Hint::new(level, format!("修改方向：{dir}")),
             None => Hint::new(level, "修改方向待分析".to_string()),
         },
         HintLevel::Solution => Hint::new(level, "参考方案待生成。"),
     }
+}
+
+/// 按诊断语言分派修改方向；Rust 用错误码表，其他语言用消息关键词表。
+pub fn diagnostic_direction(diag: &CompilerDiagnostic) -> Option<String> {
+    match diag.language {
+        crate::language::Language::Rust => diag
+            .code
+            .as_deref()
+            .and_then(code_to_direction)
+            .map(str::to_owned),
+        crate::language::Language::C => c_message_direction(&diag.message.to_lowercase()),
+        crate::language::Language::Cpp => cpp_message_direction(&diag.message.to_lowercase()),
+        crate::language::Language::Python => python_message_direction(&diag.message.to_lowercase()),
+    }
+}
+
+fn c_message_direction(message: &str) -> Option<String> {
+    if message.contains("expected ';'") {
+        return Some("检查上一条语句是否缺少分号".into());
+    }
+    if message.contains("undeclared") || message.contains("not declared") {
+        return Some("检查变量或函数名的拼写、声明位置与作用域".into());
+    }
+    if message.contains("incompatible pointer") {
+        return Some("核对指针指向的类型，必要时使用显式类型转换".into());
+    }
+    if message.contains("dereferenc") {
+        return Some("确认指针已正确初始化后再解引用".into());
+    }
+    if message.contains("conflicting types") || message.contains("incompatible type") {
+        return Some("核对函数或变量的声明与实际使用的类型是否一致".into());
+    }
+    if message.contains("undefined reference") || message.contains("undefined symbol") {
+        return Some("检查被调用函数是否已定义、是否漏写实现或链接目标".into());
+    }
+    if message.contains("implicit declaration") {
+        return Some("先声明或引入函数原型，再使用该函数".into());
+    }
+    if message.contains("format") && (message.contains("printf") || message.contains("scanf")) {
+        return Some("检查格式字符串与实际参数的类型和数量是否匹配".into());
+    }
+    None
+}
+
+fn cpp_message_direction(message: &str) -> Option<String> {
+    if message.contains("template") || message.contains("substitution") {
+        return Some("检查模板参数是否满足要求，以及实例化时传入的具体类型".into());
+    }
+    if message.contains("no match") {
+        return Some("核对函数或重载的参数类型，必要时进行显式转换".into());
+    }
+    if message.contains("std::") || message.contains("vector") || message.contains("map") {
+        return Some("检查标准库容器的头文件包含与元素类型".into());
+    }
+    if message.contains("cannot bind") || message.contains("lvalue") {
+        return Some("区分左值与右值；不能把临时值绑定到非 const 引用".into());
+    }
+    if message.contains("namespace") || message.contains("not declared") {
+        return Some("检查命名空间限定、头文件包含和标识符拼写".into());
+    }
+    c_message_direction(message)
+}
+
+fn python_message_direction(message: &str) -> Option<String> {
+    if message.starts_with("indentationerror")
+        || message.starts_with("taberror")
+        || message.contains("expected an indented block")
+    {
+        return Some("统一使用相同数量和类型的缩进（建议 4 个空格）".into());
+    }
+    if message.contains("never closed") || message.contains("invalid syntax") {
+        return Some("检查括号、引号是否闭合，以及该行附近的语句结构".into());
+    }
+    if message.contains("f-string") {
+        return Some("检查 f-string 的引号与表达式写法".into());
+    }
+    None
 }
 
 // ============================================================
@@ -207,7 +346,7 @@ pub fn generate_test_hint_with_points(
                         "知识点：{}",
                         points
                             .iter()
-                            .map(|point| knowledge_point_text(*point))
+                            .map(|point| knowledge_point_text(point))
                             .collect::<Vec<_>>()
                             .join("、")
                     ),
@@ -254,7 +393,7 @@ pub fn generate_test_result_hint(
                         classified
                             .knowledge_points
                             .iter()
-                            .map(|point| knowledge_point_text(*point))
+                            .map(|point| knowledge_point_text(point))
                             .collect::<Vec<_>>()
                             .join("、")
                     ),

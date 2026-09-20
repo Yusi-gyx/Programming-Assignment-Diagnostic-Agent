@@ -1,6 +1,8 @@
-# PADA — Rust 编程作业诊断 Agent
+# PADA — 多语言编程作业诊断 Agent
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向编程学习的 Rust 诊断 Agent，提供 CLI 和本地 Web 界面。它结合编译器错误、测试结果和可选的大模型分析，用分层提示帮助学习者理解代码为什么出错，以及需要补充哪些 Rust 知识。
+PADA（Programming Assignment Diagnostic Agent）是一个面向编程学习的诊断 Agent，支持 **Rust、C、C++ 和 Python**，提供 CLI 和本地 Web 界面。它结合编译器/解释器错误、测试结果和可选的大模型分析，用分层提示帮助学习者理解代码为什么出错，以及需要补充哪些知识。
+
+对 Rust，PADA 还内置本地官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），诊断时离线推荐与当前错误相关的官方资料。
 
 PADA 默认引导用户自行修改代码；只有最高提示等级才提供参考方案。
 
@@ -14,6 +16,16 @@ PADA 默认引导用户自行修改代码；只有最高提示等级才提供参
 rustc --version
 cargo --version
 ```
+
+PADA 自身使用 Rust 构建；按需诊断的语言还需要对应工具链（都不安装也不影响 PADA 构建与其他语言的诊断）：
+
+| 语言 | 需要 | 可配置 |
+|---|---|---|
+| Rust | `rustc` + `cargo` | — |
+| C | `clang` 或 `gcc` | `--cc`、`--c-std` |
+| C++ | `clang++` 或 `g++` | `--cxx`、`--cpp-std` |
+| C / C++ 多文件项目 | `cmake` | — |
+| Python | `python3` | `--python` |
 
 克隆仓库后，可在项目根目录构建发布版本：
 
@@ -31,7 +43,7 @@ pada --help
 
 ## 快速开始
 
-直接运行 `pada` 会进入终端引导，依次选择题目文件和 Rust 提交；这也是日常使用最短的入口：
+直接运行 `pada` 会进入终端引导，依次选择题目文件和源码提交（单文件或项目目录）；这也是日常使用最短的入口：
 
 ```bash
 pada
@@ -64,11 +76,27 @@ pada[3]> /recheck
 pada exec --problem problem.md --code student.rs
 ```
 
-诊断 Cargo 项目时，将 `--code` 换成包含 `Cargo.toml` 的项目目录：
+诊断其他语言的单文件时，语言按扩展名自动识别（`.rs`/`.c`/`.cc|.cpp|.cxx`/`.py`），也可以显式指定：
 
 ```bash
-pada diagnose --problem problem.md --project ./student_project
+pada diagnose --problem problem.md --code main.c
+pada diagnose --problem problem.md --code main.py --language python
 ```
+
+诊断项目时，将 `--code` 换成项目目录：
+
+```bash
+# Cargo 项目
+pada diagnose --problem problem.md --project ./student_project
+
+# CMake 项目（C 与 C++ 需显式指定语言）
+pada diagnose --problem problem.md --project ./student_project --language cpp
+
+# Python 项目（需显式入口文件）
+pada diagnose --problem problem.md --project ./student_project --entry main.py
+```
+
+CMake 项目包含多个可执行目标时，PADA 会列出候选并要求用 `--target` 显式选择，不会猜测。
 
 如果只需要执行一次并退出：
 
@@ -81,12 +109,13 @@ pada diagnose \
 
 ## 核心功能
 
-- 诊断 Rust 单文件和 Cargo 多文件项目
-- 解析 rustc/Cargo 错误位置、错误码及帮助信息
-- 对错误分类并映射相关 Rust 知识点
-- 运行 Cargo 原生测试和 stdin/stdout JSON 测试
+- 诊断 Rust（单文件/Cargo）、C、C++（单文件/CMake）和 Python（单文件/项目入口）提交
+- 解析 rustc/Cargo JSON、GCC/Clang 文本和 Python SyntaxError/IndentationError 的位置、错误码及帮助信息
+- 对错误分类并映射到**带语言命名空间**的知识点（Rust 的 Ownership 不会出现在 C/C++/Python 诊断中）
+- 运行原生测试（cargo test / ctest / pytest）和 stdin/stdout JSON 测试，四种语言共用超时、取消、输出限制和沙箱层
 - 提供五级教学提示，支持修改后的多轮重新诊断
 - `recheck` 展示已解决、新出现、仍存在的问题及测试状态变化
+- Rust 官方知识库：本地、离线、可追溯，Level 3+ 提示附带真实官方资料推荐
 - 可选接入 OpenAI Chat Completions 兼容模型，增强提示并生成边界测试
 - 导出 Markdown 报告，保存、恢复和回放诊断会话
 - 记录 Token 与成本，支持会话预算和跨会话预算
@@ -94,7 +123,7 @@ pada diagnose \
 - 隔离学生代码并限制内存、进程数、运行时间和输出大小
 - 提供与 CLI 功能一致的本地 Web 界面
 
-基础编译、测试、分类和提示不依赖模型；未配置模型时仍可正常使用。
+基础编译、测试、分类和提示不依赖模型；未配置模型、未同步知识库时仍可正常使用。
 
 ## Web 界面
 
@@ -104,7 +133,7 @@ pada diagnose \
 pada web
 ```
 
-然后访问 `http://127.0.0.1:7878`。Web 界面覆盖新诊断、单文件/Cargo 项目、导师会话、分层提示、自由追问、实时 `/` 命令候选、重新检查、测试、模型配置、历史、恢复、回放、导出、Token 用量、进度、取消和环境检查。右侧默认把诊断流渲染为错误卡片、阶段进度、状态消息、统计面板和 Markdown 代码块，也可以随时切换到“原始”视图查看完整 CLI 输出。标题栏的 `A− / px / A+` 控件可在 10–20 px 之间调整两种输出视图的字号，点击中间数值恢复默认值；偏好保存在浏览器本地。
+然后访问 `http://127.0.0.1:7878`。Web 界面覆盖新诊断（含语言选择）、单文件/项目提交、导师会话、分层提示、自由追问、实时 `/` 命令候选、重新检查、测试、模型配置、历史、恢复、回放、导出、Token 用量、进度、取消和环境检查。右侧默认把诊断流渲染为错误卡片、阶段进度、状态消息、统计面板和 Markdown 代码块，也可以随时切换到“原始”视图查看完整 CLI 输出。标题栏的 `A− / px / A+` 控件可在 10–20 px 之间调整两种输出视图的字号，点击中间数值恢复默认值；偏好保存在浏览器本地。
 
 诊断输出是流式显示的：会话运行期间，新输出以约 100 毫秒的粒度增量刷新，模型回复和工具进度会边生成边出现，而不是等待整段完成。页面右上角可以在浅色、深色和跟随系统三种主题之间切换；选择会保存在浏览器本地，下次打开时自动应用。
 
@@ -133,6 +162,18 @@ pada diagnose --problem problem.md --code student.rs
 # Cargo 项目
 pada diagnose --problem problem.md --project ./student_project
 ```
+
+### 语言识别与工具链
+
+`--language` 默认 `auto`，只做确定性识别：单文件按扩展名，项目按清单文件（`Cargo.toml` → Rust、`CMakeLists.txt` → C/C++）。无法唯一判断时（CMake 的 C/C++ 之别、未知扩展名、Python 项目入口）PADA 拒绝猜测并要求显式指定：
+
+```bash
+pada diagnose --problem problem.md --code mystery_file --language c
+pada diagnose --problem problem.md --project ./cmake_proj --language cpp --target app
+pada diagnose --problem problem.md --project ./py_proj --language python --entry main.py
+```
+
+工具链探测：C 依次探测 `clang`、`gcc`；C++ 依次探测 `clang++`、`g++`；Python 探测 `python3`。可用 `--cc`、`--cxx`、`--python` 指定路径，`--c-std`、`--cpp-std` 指定语言标准。工具不存在时诊断返回明确的环境错误（`pada doctor` 可按语言检查）。pytest 在项目声明测试（`pytest.ini`、`pyproject.toml [tool.pytest]` 或 `tests/` 目录）或用户通过 `--native-tests` 要求时运行；不可用时给出可操作的安装提示。
 
 可通过 `--tests`（或 `--test`）传入 JSON 测试。每项包含名称、标准输入和期望输出：
 
@@ -231,6 +272,24 @@ pada diagnose \
   --generate-tests
 ```
 
+### Rust 官方知识库
+
+知识库是本地、离线、可版本化的官方资料层，收录三个来源（均为 MIT OR Apache-2.0 许可）：The Rust Programming Language、Rust Reference 和 rustc Error Index：
+
+```bash
+# 查看状态（未同步时给出初始化指引）
+pada kb status
+
+# 显式同步（普通诊断绝不静默联网；支持进度显示和协作式取消）
+pada kb sync rust-official
+
+# 本地检索（错误码或关键词）
+pada kb search E0382
+pada kb search ownership
+```
+
+同步过程记录来源、官方 URL、版本（Last-Modified/ETag）、许可、同步时间和内容 SHA-256；下载与索引先写入临时目录，全部成功后原子替换，失败不会破坏已有索引。检索是确定性三级流水：rustc 错误码精确映射 → Rust 知识点策划映射 → 本地全文检索，结果去重并限制数量。诊断时，Level 3 及以上提示、CLI 报告、Web 卡片、Markdown 导出和会话历史都会附带真实可追溯的官方资料推荐；C/C++/Python 诊断不会收到 Rust 资料。
+
 ### 报告与会话
 
 导出 Markdown 报告或会话记录：
@@ -261,7 +320,7 @@ pada diagnose --problem problem.md --code main.rs --budget 10000
 pada diagnose --problem problem.md --code main.rs --period-budget 100000
 ```
 
-`--compile-timeout` 设置每个 rustc/Cargo 子进程的超时秒数，默认 120 秒；`--run-timeout` 设置每个外部测试的超时秒数，默认 10 秒。
+`--compile-timeout` 设置每个编译器/解释器子进程的超时秒数，默认 120 秒；`--run-timeout` 设置每个外部测试的超时秒数，默认 10 秒。
 
 学生代码默认使用 `--sandbox auto` 执行。在 Linux/WSL2 且 bubblewrap 可用时，PADA 会隐藏本机用户主目录、将提交目录设为只读、使用临时 Cargo target、隔离网络和进程命名空间；系统不支持时会明确警告，并保留资源限制后继续。需要保证绝不降级时使用：
 
@@ -269,7 +328,7 @@ pada diagnose --problem problem.md --code main.rs --period-budget 100000
 pada diagnose --problem problem.md --code main.rs --sandbox required
 ```
 
-`--sandbox off` 会关闭文件系统与网络隔离，适合明确可信且依赖特殊构建环境的代码；超时、内存和输出限制仍然生效，学生程序也保留新增进程/线程额度。默认边界为：编译内存 2048 MiB、学生程序内存 256 MiB、学生程序最多新增 64 个任务、stdout/stderr 每个流最多保留 1024 KiB。可以分别通过 `--compile-memory-mib`、`--run-memory-mib`、`--process-limit` 和 `--max-output-kib` 调整。沙箱内不允许联网，使用第三方依赖前应由用户在可信环境预先获取依赖。
+`--sandbox off` 会关闭文件系统与网络隔离，适合明确可信且依赖特殊构建环境的代码；超时、内存和输出限制仍然生效，学生程序也保留新增进程/线程额度。默认边界为：编译内存 4096 MiB、学生程序内存 256 MiB、学生程序最多新增 64 个任务、stdout/stderr 每个流最多保留 1024 KiB。可以分别通过 `--compile-memory-mib`、`--run-memory-mib`、`--process-limit` 和 `--max-output-kib` 调整。沙箱内不允许联网，使用第三方依赖前应由用户在可信环境预先获取依赖。
 
 长任务运行时，在终端输入 `q`、`cancel` 或 `exit` 并回车即可请求取消。使用 `--step` 可以在编译、测试和生成报告前逐阶段确认。
 
@@ -282,14 +341,15 @@ pada --data-dir ./pada-data diagnose --problem problem.md --code main.rs
 PADA_HOME=./pada-data pada history
 ```
 
-配置、报告、用量和会话记录均保存在该目录下。设置 `NO_COLOR=1` 可关闭终端颜色。
+配置、报告、用量、知识库（`kb/rust-official/`）和会话记录均保存在该目录下。设置 `NO_COLOR=1` 可关闭终端颜色。
 
-可以用 `-C/--cd` 在启动前切换工作目录。`pada config` 可在诊断前管理模型 profile，`pada doctor` 会检查 Rust 工具链、bubblewrap 和本地配置：
+可以用 `-C/--cd` 在启动前切换工作目录。`pada config` 可在诊断前管理模型 profile，`pada doctor` 会按语言检查工具链（rustc/cargo、clang/gcc、clang++/g++、cmake、python3）、bubblewrap 和本地配置——只有所有语言的工具链都不可用时才报错：
 
 ```bash
 pada -C ./assignment
 pada config
 pada doctor
+pada kb status
 pada web --help
 ```
 
@@ -303,23 +363,27 @@ pada diagnose --help
 pada resume --help
 pada history --help
 pada web --help
+pada kb --help
 pada doctor
 ```
 
 ## 开发
 
-核心业务使用 Rust 实现。`src/main.rs` 只负责 CLI/Web 启动和工作流编排，`src/web.rs` 负责本地界面适配，主要领域逻辑位于其他库模块：
+`src/main.rs` 只负责 CLI/Web 启动和工作流编排，`src/web.rs` 负责本地界面适配，主要领域逻辑位于其他库模块：
 
 ```text
 src/
 ├── agent/       # DiagnosticEngine、交互、模型任务、提示增强、导出与进度
-├── analysis/    # rustc 解析、分类、知识点映射、轮次差异和基础提示
+├── analysis/    # rustc/GCC/Clang/Python 解析、分类、知识点映射、轮次差异和基础提示
 ├── config/      # 模型 profile 与配置向导
 ├── history/     # 会话、轨迹和序列化
+├── kb/          # Rust 官方知识库（同步、索引、确定性检索）
+├── language.rs  # Language 枚举与确定性语言识别
+├── languages/   # 语言后端（rust / c / cpp / python）
 ├── memory/      # 学习画像与反馈
 ├── telemetry/   # Token、成本与预算
-├── tools/       # 编译、运行和测试生成
-├── models.rs    # 核心领域类型
+├── tools/       # rustc/cargo、clang/gcc/cmake、python、运行器和测试生成
+├── models.rs    # 核心领域类型（含带语言命名空间的知识点）
 ├── report.rs    # 终端与 Markdown 报告
 ├── storage.rs   # 数据目录与文件生命周期
 ├── web.rs       # 本地 Web 服务、页面与会话适配
@@ -333,7 +397,8 @@ src/
 | `clap` | CLI 参数和子命令解析 |
 | `serde`、`serde_json` | 配置、会话、模型响应和测试数据的序列化 |
 | `toml` | 读取和写入模型配置 |
-| `ureq` | 调用 OpenAI 兼容 HTTP 接口 |
+| `ureq` | 调用 OpenAI 兼容 HTTP 接口与知识库同步下载 |
+| `sha2` | 知识库来源内容哈希 |
 | `thiserror` | 定义项目错误类型 |
 | `indicatif` | 终端进度展示 |
 | `tempfile` | 管理编译和运行产生的临时文件 |
@@ -348,4 +413,4 @@ cargo fmt --check
 cargo clippy --all-targets --all-features
 ```
 
-测试使用的 Rust 样例位于 `tests/fixtures/rust/`。架构与实现约束参见 [DESIGN.md](DESIGN.md)，开发约定参见 [AGENTS.md](AGENTS.md)。
+测试样例按语言放在 `tests/fixtures/{rust,c,cpp,python}/`，知识库测试使用 `tests/fixtures/kb/` 中的固定小型 fixture，不依赖公网。真实工具链的集成测试先检测环境，不可用时显式跳过。架构与实现约束参见 [DESIGN.md](DESIGN.md)，开发约定参见 [AGENTS.md](AGENTS.md)。

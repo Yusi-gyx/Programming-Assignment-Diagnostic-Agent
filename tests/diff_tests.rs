@@ -1,13 +1,18 @@
 use pada::analysis::diff::DiagnosisSnapshot;
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, SourceLocation};
+use pada::analysis::error_parser::{CompilerDiagnostic, Severity, SourceLocation};
 use pada::analysis::hint::Hint;
-use pada::models::{Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestResult};
+use pada::models::{
+    Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint, TestResult,
+};
 use pada::report::{CompileReportEntry, DiagnosticReport};
 
 fn compile_report(code: &str, message: &str, line: usize) -> DiagnosticReport {
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
-        diag: RustcDiagnostic {
+        references: Vec::new(),
+        diag: CompilerDiagnostic {
+            language: pada::language::Language::Rust,
+            tool: "rustc".to_owned(),
             severity: Severity::Error,
             code: Some(code.into()),
             message: message.into(),
@@ -22,7 +27,7 @@ fn compile_report(code: &str, message: &str, line: usize) -> DiagnosticReport {
         },
         classified: Diagnostic {
             category: ErrorCategory::CompileError,
-            knowledge_points: vec![KnowledgePoint::Ownership],
+            knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
             confidence: 0.95,
         },
         hint: Hint::new(HintLevel::Category, "编译错误"),

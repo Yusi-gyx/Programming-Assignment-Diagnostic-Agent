@@ -1,8 +1,10 @@
 # PADA 设计文档
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust 编程学习的诊断 Agent，提供 CLI 和本地 Web 两种界面。它的目标不是尽快替学习者改好代码，而是把题目、编译器诊断、测试结果和可选的模型分析组织成一条可复查的教学证据链，帮助学习者回答两个问题：
+PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust、C、C++、Python 编程学习的诊断 Agent，提供 CLI 和本地 Web 两种界面。它的目标不是尽快替学习者改好代码，而是把题目、编译器/解释器诊断、测试结果和可选的模型分析组织成一条可复查的教学证据链，帮助学习者回答两个问题：
 
 > 代码为什么错？我还没有掌握什么知识？
+
+对 Rust，PADA 还维护一个本地、离线、可追溯的官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），把真实诊断与官方章节确定性关联起来。
 
 ---
 
@@ -97,23 +99,24 @@ PADA 的 `recheck` 使用不依赖行列号的编译问题指纹，并比较前�
 
 ## 2. 场景定制方案
 
-### 2.1 Rust 专用的证据优先诊断管线
+### 2.1 多语言共用的证据优先诊断管线
 
-PADA 没有让模型“阅读代码后猜错误”，而是先运行 Rust 工具链：
+PADA 没有让模型“阅读代码后猜错误”，而是先运行所选语言的真实工具链：
 
-- 单文件通过 `rustc --error-format=json` 编译；
-- Cargo 项目通过 `cargo check/build --message-format json` 检查，并从 artifact 消息中定位可执行目标；
-- Cargo 项目测试通过 `cargo test --no-fail-fast` 执行；
-- 外部作业用例使用 stdin/stdout 契约逐项运行。
+- Rust 单文件通过 `rustc --error-format=json` 编译；Cargo 项目通过 `cargo check/build --message-format json` 检查并从 artifact 消息中定位可执行目标；Cargo 项目测试通过 `cargo test --no-fail-fast` 执行；
+- C 单文件通过系统中的 Clang 或 GCC（优先 Clang）编译，CMake 项目先 `cmake` 配置到临时构建目录再构建，可执行目标有歧义时要求显式 `--target`；
+- C++ 使用独立模式（Clang++/G++），与 C 是不同的语言后端，不通过同一字符串模糊处理；
+- Python 单文件通过真实解释器 `python3 -m py_compile` 做语法检查，外部用例通过受控子进程以解释器运行入口文件；检测到 pytest 且项目声明或用户要求时运行 `pytest`，pytest 不可用时给出可操作提示；
+- 所有语言的外部作业用例都使用 stdin/stdout 契约逐项运行，共用超时、取消、输出限制和沙箱层。
 
-`analysis::error_parser` 将 JSON 诊断解析为 `RustcDiagnostic`，保留错误码、主位置、精确 span、源码高亮、note/help、建议替换及适用性。解析器也保留文本诊断回退路径，避免部分工具输出缺失 JSON 时完全失去诊断。
+`analysis::error_parser` 将 rustc/Cargo JSON 诊断解析为结构化的 `CompilerDiagnostic`，保留错误码、主位置、精确 span、源码高亮、note/help、建议替换及适用性，并附语言与工具名。解析器也保留文本诊断回退路径。GCC/Clang 文本诊断（`file:line:col: error: message` + `note:` 行）与 Python 的 `SyntaxError`/`IndentationError`/回溯由各自解析器归一化为同一 `CompilerDiagnostic` 结构。
 
-随后，`analysis::classifier` 使用 Rust 代码中的静态规则完成错误码到 `KnowledgePoint` 的映射。例如 E0382 映射为 `Ownership`，E0499/E0502 映射为 `Borrowing`，E0384 映射为独立的变量绑定 `Mutability`（不混同于借用），E0054 映射为 `TypeSystem`，E0004 映射为 `PatternMatching`。主错误码之外，span label 和 note/help 的类型信息也可补充 `Option`、`Result` 等关联知识点。未知错误允许保持“待分析”，而不是伪造高置信度标签。
+随后，`analysis::classifier` 按语言使用静态规则完成错误码/消息到带语言归属的 `KnowledgePoint` 的映射。例如 Rust E0382 映射为 `Rust::Ownership`，E0499/E0502 映射为 `Rust::Borrowing`；C 的解引用/声明冲突映射到 `C::Pointers`，C++ 的模板错误映射到 `Cpp::Templates`，Python 的缩进错误映射到 `Python::Syntax`。未知错误允许保持“待分析”，而不是伪造高置信度标签。知识点枚举按语言拆分，Rust 的 Ownership/Borrowing 等概念不会出现在 C/C++/Python 诊断中，反向亦然。
 
 证据优先级固定为：
 
 ```text
-rustc / Cargo 结果 > 实际测试结果 > 内置映射 > LLM 语义判断
+编译器 / 解释器结果 > 实际测试结果 > 内置映射 > LLM 语义判断
 ```
 
 低优先级信息只能增强解释，不能改写高优先级事实。
@@ -125,7 +128,7 @@ rustc / Cargo 结果 > 实际测试结果 > 内置映射 > LLM 语义判断
 | 等级 | 内容 | 主要数据来源 | 是否允许模型增强 |
 |---|---|---|---|
 | Level 1 `Category` | 编译错误或逻辑错误 | 编译状态、测试状态 | 否 |
-| Level 2 `Location` | 文件位置、span 或失败用例 | `RustcDiagnostic`、`TestResult` | 否 |
+| Level 2 `Location` | 文件位置、span 或失败用例 | `CompilerDiagnostic`、`TestResult` | 否 |
 | Level 3 `Concept` | 相关 Rust 知识点、通用例子、自检问题 | 静态映射；复杂测试失败可由模型补充 | 可选 |
 | Level 4 `Direction` | 针对当前证据的修改方向 | 错误码方向表、失败输入/期望/实际 | 可选 |
 | Level 5 `Solution` | 最小参考步骤与关键片段 | 已验证证据下的模型生成或编译器建议 | 可选 |
@@ -211,6 +214,45 @@ Web 安全边界如下：
 
 进度按“读取输入—编译—分析/测试—验证—报告/模型”等具体阶段展示。模型调用运行在工作线程中，主线程轮询终端取消命令；`AtomicBool` 将取消信号传给流式响应解析器。已完成的会话步骤会在取消前保存，便于恢复。
 
+### 2.8 语言后端与确定性语言识别
+
+多语言支持遵循“语言无关核心 + 语言后端”的架构：
+
+- `Language` 是强类型枚举（`Rust`、`C`、`Cpp`、`Python`），是所有公共结构（提交目标、诊断、知识点、报告、历史、LLM 上下文）的组成部分；
+- `SubmissionTarget` 覆盖四种单文件与三类项目（Cargo、CMake、Python 项目），C 与 C++ 共用 CMake 结构但语言归属不同；
+- 每种语言一个后端，覆盖：目标识别、工具链探测、语法/编译检查、构建、可执行目标发现、原生测试、诊断解析、知识点映射和源码上下文收集；
+- 诊断工作流、五级提示、差异诊断、报告、历史、预算和模型约束对所有语言共用。
+
+语言识别是确定性的：单文件按扩展名识别（`.rs`/`.c`/`.cc|.cpp|.cxx|.C`/`.py`）；项目按清单文件识别（`Cargo.toml` → Rust）。CMake 项目无法从清单唯一判断 C 或 C++，Python 项目无法唯一判断入口文件时，PADA 拒绝猜测，要求用户通过 `--language`、`--entry` 或 `--target` 显式指定。`--language auto` 是唯一默认值，且只执行上述确定性规则。
+
+工具链探测同样确定：C 依次探测 `clang`、`gcc`；C++ 依次探测 `clang++`、`g++`；Python 探测 `python3`（均可用 `--cc`、`--cxx`、`--python` 或等价配置覆盖）。工具不存在时返回明确的环境诊断，不 panic、不下载。
+
+读取旧会话与旧报告时，缺失的语言字段按 serde 默认回退为 Rust；重新保存时写入显式语言。
+
+### 2.9 Rust 官方本地知识库
+
+知识库是本地、可版本化、可追溯、诊断时离线可用的资料层，当前只收录 Rust 官方来源，但数据模型按“来源 + 文档 + 块”组织，允许未来增加 C/C++/Python 资料：
+
+| 来源 | 内容 | 官方地址 | 许可 |
+|---|---|---|---|
+| The Rust Programming Language | 官方教程整书 | `doc.rust-lang.org/stable/book/print.html` | MIT OR Apache-2.0 |
+| Rust Reference | 语言规范 | `doc.rust-lang.org/stable/reference/print.html` | MIT OR Apache-2.0 |
+| rustc Error Index | 全部错误码官方解释 | `doc.rust-lang.org/error_codes/E####.html` | MIT OR Apache-2.0 |
+
+管理入口是 `pada kb` 子命令：`status` 查看来源、版本与块数；`sync rust-official` 显式同步（普通诊断绝不静默联网）；`search <query>` 本地检索。同步过程记录来源名称、官方 URL、版本（Last-Modified/ETag）、许可、同步时间和内容 SHA-256；下载与索引使用临时目录，全部成功后原子替换，失败不破坏已有索引；支持进度显示与协作式取消；有下载总大小、文档数量和单文档大小上限。
+
+文档按标题层级切分（h1–h4），每块记录来源 ID、文档 ID、章节标题、URL、anchor、版本与内容哈希；错误码页面整页一块并附错误码标签。
+
+检索是确定性三级流水：
+
+1. rustc 错误码精确映射（E0382 → Error Index 对应块）；
+2. Rust 知识点到官方章节的策划映射（Ownership → Book 第 4.1 章）；
+3. 本地全文检索作为补充（标题/正文词频评分）。
+
+评分、去重（按文档 + anchor）和数量限制稳定确定，不依赖向量数据库或 embedding 服务。
+
+诊断集成：Rust 诊断完成知识点映射后检索资料，推荐进入 Level 3 及以上提示、CLI 报告、Web 诊断卡片、Markdown 导出和会话历史。每条推荐展示资料标题、章节、官方链接（含 anchor）、相关性原因、来源与版本。推荐必须来自本地索引的真实记录；知识库未同步时基础诊断照常工作并提示 `pada kb sync rust-official`；C/C++/Python 诊断不查询 Rust 知识库。历史轨迹记录检索查询、命中文档 ID 和评分，不复制整份文档。模型若使用知识库增强解释，只能引用本次检索返回的来源，程序侧对输出中的引用做校验。
+
 ---
 
 ## 3. 系统架构图
@@ -225,10 +267,11 @@ flowchart TB
 
     subgraph INPUT[输入与配置]
         A[题目 Markdown]
-        S[Rust 单文件 / Cargo 项目]
+        S[多语言单文件 / Cargo、CMake、Python 项目]
         T[stdin/stdout JSON 用例]
         C[config.toml / Model Profile]
         H[历史 Session]
+        KB[Rust 官方知识库<br/>本地索引]
     end
 
     A --> CLI
@@ -240,25 +283,40 @@ flowchart TB
     CLI --> WF[agent::workflow<br/>DiagnosticEngine]
 
     subgraph DET[确定性诊断核心]
+        LB[languages<br/>rust / c / cpp / python 后端]
         CT[tools::compiler<br/>rustc / cargo check/build/test]
+        NT[tools::native<br/>clang/gcc/cmake]
+        PT[tools::python<br/>py_compile / pytest]
         PS[tools::process<br/>超时、取消、资源限制、沙箱]
         RN[tools::runner<br/>外部用例执行与判定]
-        EP[analysis::error_parser<br/>JSON / 文本诊断解析]
-        CL[analysis::classifier<br/>错误分类与知识点映射]
+        EP[analysis::error_parser<br/>rustc JSON / 文本诊断解析]
+        NP[analysis::native_parser<br/>GCC/Clang 文本诊断解析]
+        PP[analysis::python_parser<br/>SyntaxError / 回溯解析]
+        CL[analysis::classifier<br/>错误分类与按语言知识点映射]
         HI[analysis::hint<br/>Level 1-5 基础提示]
         DF[analysis::diff<br/>跨轮稳定差异]
+        KBX[kb<br/>官方资料同步、索引、检索]
     end
 
-    WF --> CT
+    WF --> LB
+    LB --> CT
+    LB --> NT
+    LB --> PT
     CT --> PS
+    NT --> PS
+    PT --> PS
     WF --> RN
     RN --> PS
-    CT --> EP --> CL --> HI
+    CT --> EP --> CL
+    NT --> NP --> CL
+    PT --> PP --> CL
     RN --> CL
+    CL --> KBX
     CLI --> DF
 
     HI --> RP[report<br/>DiagnosticReport]
     DF --> RP
+    KBX --> RP
 
     subgraph SEM[可选语义增强]
         CX[agent::context<br/>题目规则压缩与源码裁剪]
@@ -308,11 +366,16 @@ flowchart TB
 
 | 模块 | 核心职责 | 明确不负责 |
 |---|---|---|
-| `main.rs` | CLI 启动引导、`diagnose/resume/history/replay/config/doctor/web` 子命令、导师交互、启动 Web 服务并调用库模块 | rustc 解析规则、错误码映射、测试判定等领域逻辑 |
+| `main.rs` | CLI 启动引导、`diagnose/resume/history/replay/config/doctor/web/kb` 子命令、导师交互、启动 Web 服务并调用库模块 | 解析规则、错误码映射、测试判定等领域逻辑 |
 | `web.rs` | 本地 HTTP、嵌入式浏览器页面、Web 会话及同源 CLI 子进程的输入输出适配 | 复制诊断、配置、历史、预算或提示业务逻辑 |
-| `models.rs` | `Assignment`、`TestResult`、`Diagnostic`、`ErrorCategory`、`KnowledgePoint`、`HintLevel` 等跨模块领域类型 | IO、网络和工作流 |
-| `agent::workflow` | 统一单文件/Cargo 两种提交，编排编译、测试与重复验证 | CLI 展示和模型提示生成 |
+| `language.rs` | `Language` 枚举、扩展名/清单文件识别与歧义拒绝 | 工具链探测与执行 |
+| `languages` | 各语言后端：工具链探测、检查、构建、目标发现、原生测试、诊断解析、知识点映射、源码上下文 | 提示分级、报告格式、模型调用 |
+| `models.rs` | `Assignment`、`TestResult`、`Diagnostic`、`ErrorCategory`、`KnowledgePoint`（带语言命名空间）、`HintLevel` 等跨模块领域类型 | IO、网络和工作流 |
+| `agent::workflow` | 统一多语言提交，通过语言后端编排编译、测试与重复验证 | CLI 展示和模型提示生成 |
 | `tools::compiler` | 构造 rustc/Cargo 命令，收集编译输出、Cargo artifact 和原生测试结果 | 解释错误含义 |
+| `tools::native` | 构造 clang/gcc/cmake 命令，收集 C/C++ 编译输出、CMake 目标与产物 | 解释错误含义 |
+| `tools::python` | 构造 python3 命令（py_compile、运行入口、pytest），收集解释器输出 | 解释错误含义 |
+| `kb` | Rust 官方资料同步、切块索引、确定性检索、来源与版本记录 | 诊断判断、网络代理、embedding |
 | `tools::runner` | 向学生程序传入 stdin、捕获输出、按退出状态与 stdout 判定用例 | 推断算法原因 |
 | `tools::process` | 所有子进程共享的超时、输出、资源、沙箱和回收策略 | Rust 诊断语义 |
 | `analysis::error_parser` | 将 rustc/Cargo JSON 或文本转换为结构化诊断 | 教学表达 |
@@ -343,26 +406,29 @@ sequenceDiagram
     participant Model as 可选 LLM
     participant Store as Session / Usage / Report
 
-    User->>CLI: 题目 + 单文件/Cargo 项目 + 可选测试
+    User->>CLI: 题目 + 多语言单文件/项目 + 可选测试
     CLI->>Store: 保存可恢复检查点
-    CLI->>Engine: DiagnosisRequest
-    Engine->>Tool: rustc 或 cargo check/build
+    CLI->>Engine: DiagnosisRequest（含语言与工具链）
+    Engine->>Tool: 按语言后端调用 rustc/cargo、clang/gcc、cmake 或 python3
     Tool-->>Engine: CompileOutput
 
-    alt 编译失败
-        Engine->>Analysis: 解析诊断、分类、映射知识点
-        Analysis-->>CLI: 编译诊断与基础提示
+    alt 编译/语法检查失败
+        Engine->>Analysis: 按语言解析诊断、分类、映射知识点
+        opt Rust 且知识库已同步且 Level 3+
+            Analysis->>Analysis: 本地知识库检索（错误码→策划→全文）
+        end
+        Analysis-->>CLI: 编译诊断、基础提示与官方资料推荐
     else 编译成功且策略允许测试
-        Engine->>Tool: cargo test 和/或外部用例
+        Engine->>Tool: 原生测试（cargo test/ctest/pytest）和/或外部用例
         Tool-->>Engine: Vec<TestResult>
         Engine->>Analysis: 失败分类与基础提示
         Analysis-->>CLI: 测试诊断
     end
 
     opt Level 3-5 且模型已配置且预算可用
-        CLI->>Model: 受限上下文 + 确定性证据
+        CLI->>Model: 受限上下文 + 确定性证据 + 允许引用的官方来源
         Model-->>CLI: 流式内容 + finish_reason + usage
-        CLI->>CLI: JSON/编号/锚点/完整性校验
+        CLI->>CLI: JSON/编号/锚点/完整性/引用校验
     end
 
     CLI->>Store: 工具轨迹 + 决策 + 用量 + 报告
@@ -378,10 +444,13 @@ sequenceDiagram
 | 类型 | 关键字段 | 架构作用 |
 |---|---|---|
 | `Assignment` | `title`, `description` | 题目语义上下文；不参与编译事实判断 |
-| `SubmissionTarget` | `SingleFile(PathBuf)` 或 `CargoProject { root, selected_bin }` | 用枚举保证提交模式互斥，决定 rustc/Cargo 路径 |
+| `SubmissionTarget` | `SingleFile { language, path }`、`CargoProject`、`CMakeProject { language, root, selected_target }`、`PythonProject { root, entry }` | 用枚举保证提交模式互斥，决定语言后端与工具链路径 |
 | `ExecutionLimits` | sandbox、编译/运行超时、内存、进程数、输出上限 | 从 CLI 一次性传入确定性执行层 |
 | `CompileOutput` | `success`, `stdout`, `stderr`, `exit_code` | 保留一次工具执行的原始事实；学生代码编译失败是正常结果而非 PADA 自身错误 |
-| `RustcDiagnostic` | `severity`, `code`, `message`, `location`, `spans`, `children` | 错误分类、位置展示和模型锚点的唯一编译证据对象 |
+| `Language` | `Rust`, `C`, `Cpp`, `Python` | 所有公共结构的语言归属；缺失时按 serde 默认回退 Rust，保证旧会话兼容 |
+| `CompilerDiagnostic` | `language`, `tool`, `severity`, `code`, `message`, `location`, `spans`, `children` | 错误分类、位置展示和模型锚点的在所有语言间统一的编译证据对象 |
+| `KnowledgePoint` | `Rust(RustKnowledgePoint)`、`C(..)`、`Cpp(..)`、`Python(..)` | 知识点的语言命名空间；Rust 变体序列化为历史同名字符串，旧学习画像可直接加载 |
+| `KbRecommendation` | 标题、章节、URL、anchor、相关性原因、来源、版本 | 报告、Web 与历史共用的官方资料推荐模型，只由本地索引产生 |
 | `DiagnosticSpan` | 文件、起止行列、主/次标记、标签、高亮、建议替换 | 区分根因位置和关联位置，约束模型不能虚构引用 |
 | `TestCase` | `name`, `input`, `expected_output` | stdin/stdout 黑盒测试契约 |
 | `TestResult` | `passed`, `actual_output`, `expected_output`, `runtime_error` | 统一 Cargo 测试和外部用例的可观察结果 |
@@ -402,10 +471,10 @@ sequenceDiagram
 Assignment + SubmissionTarget + ExecutionLimits
                     │
                     ▼
-            DiagnosticEngine
+            DiagnosticEngine ── LanguageBackend（rust / c / cpp / python）
           ┌─────────┴─────────┐
           ▼                   ▼
-   RustcDiagnostic         TestResult
+ CompilerDiagnostic         TestResult
           └─────────┬─────────┘
                     ▼
               Diagnostic
@@ -432,6 +501,8 @@ Assignment + SubmissionTarget + ExecutionLimits
 │   └── exported/
 ├── usage/
 │   └── history.json
+├── kb/
+│   └── rust-official/ # 知识库索引与文档块（显式同步后生成）
 └── learning/
     └── profile.json   # V2 实验数据
 ```
@@ -483,23 +554,29 @@ PADA 是本地、顺序交互为主的 CLI 与低并发 Web 工具，而不是�
 
 | 外部工具 | 用途 | 为什么采用 |
 |---|---|---|
-| `rustc` | 单文件编译与结构化错误输出 | 它是 Rust 语言事实的权威来源，JSON 诊断包含错误码和精确 span |
-| Cargo | 多文件项目检查、构建、artifact 发现和原生测试 | 遵循真实项目的 feature、依赖、target 和 test harness 行为，避免 PADA 重建一套不完整的构建系统 |
+| `rustc` | Rust 单文件编译与结构化错误输出 | 它是 Rust 语言事实的权威来源，JSON 诊断包含错误码和精确 span |
+| Cargo | Cargo 项目检查、构建、artifact 发现和原生测试 | 遵循真实项目的 feature、依赖、target 和 test harness 行为，避免 PADA 重建一套不完整的构建系统 |
+| Clang / GCC | C 与 C++ 单文件编译、CMake 项目构建 | 系统事实上的 C/C++ 编译器；文本诊断含位置、级别、消息；优先 Clang（默认开启列号），可配置路径与语言标准（`--cc`、`--cxx`、`--c-std`、`--cpp-std`） |
+| CMake | C/C++ 多文件项目检查与构建 | 遵循真实项目的构建系统；目标有歧义时要求显式 `--target`，不猜测 |
+| `python3` | Python 语法检查（`py_compile`）、入口运行与可选 pytest | 解释器是 Python 语义的权威来源；路径可配置（`--python`），默认探测 `python3` |
+| pytest（可选） | Python 项目原生测试 | 检测到且项目声明或用户要求时运行；不可用时给出清晰、可操作的提示 |
 | bubblewrap（可选，Linux） | 文件系统只读视图、隐藏用户目录、网络与命名空间隔离 | 单进程、无守护服务，适合本地 CLI；通过 `auto/required/off` 明确可用性与降级策略 |
 
-PADA 不自行下载依赖。沙箱中网络被隔离，Cargo 第三方依赖应由用户先在可信环境准备。bubblewrap 也不是 crate 依赖，系统未安装时 `auto` 会警告降级，`required` 会拒绝执行。
+PADA 不自行下载编译器、解释器、依赖或学生项目依赖。沙箱中网络被隔离，Cargo 第三方依赖应由用户先在可信环境准备。bubblewrap 也不是 crate 依赖，系统未安装时 `auto` 会警告降级，`required` 会拒绝执行。工具不存在时诊断返回明确的环境错误，而不是把“未安装”当作成功。
 
 ### 4.5 验证策略
 
-技术选型必须由自动测试兜底。当前测试按能力拆分为编译器、解析与分类、提示、运行器、工作流、LLM、配置、历史、进度、用量、报告、交互、存储和端到端测试；真实错误样例放在 `tests/fixtures/rust/`，覆盖所有权、借用、Option、迭代器、模式匹配、运行时异常、逻辑错误和 Cargo 多文件项目。
+技术选型必须由自动测试兜底。当前测试按能力拆分为语言识别、编译器（rustc/cargo、clang/gcc/cmake、python3/pytest）、解析与分类、提示、运行器、工作流、LLM、配置、历史、进度、用量、报告、交互、存储、知识库和端到端测试；真实错误样例放在 `tests/fixtures/{rust,c,cpp,python}/`，覆盖所有权、借用、Option、迭代器、模式匹配、运行时异常、逻辑错误、Cargo 多文件项目、C/C++ 语法与指针/模板问题、Python SyntaxError/IndentationError/运行时异常与输出不符。
+
+单元测试不依赖开发机安装 GCC、Clang、CMake、Python 或网络：语言后端测试通过可注入的假工具脚本和小型知识库 fixture 驱动；真实工具链集成测试先检测环境，不可用时显式跳过或单独标记，不静默当作成功。
 
 提交前的基线验证命令为：
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets --all-features
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets
 ```
 
-其中确定性逻辑——错误码映射、测试判定、提示级别、状态转换、配置 profile、Token/成本/预算和模型输出校验——必须优先拥有单元测试；涉及真实工具链的数据流再由 fixture 与集成测试覆盖。
+其中确定性逻辑——错误码映射、语言识别、测试判定、提示级别、状态转换、配置 profile、Token/成本/预算、知识库检索排序和模型输出校验——必须优先拥有单元测试；涉及真实工具链的数据流再由 fixture 与集成测试覆盖。
 `examples/reading_group_student.rs` 是故意有错的学生提交，Cargo 配置关闭了 example 自动发现，使它仅作为 PADA 的诊断输入，不阻断项目自身的全目标构建。

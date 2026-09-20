@@ -27,7 +27,7 @@
 //! Markdown 格式类似，使用代码块和列表语法。
 
 use crate::analysis::diff::DiagnosisDiff;
-use crate::analysis::error_parser::RustcDiagnostic;
+use crate::analysis::error_parser::CompilerDiagnostic;
 use crate::analysis::hint::{Hint, format_location, knowledge_point_text};
 use crate::models::{Diagnostic, TestResult};
 
@@ -38,12 +38,35 @@ use crate::models::{Diagnostic, TestResult};
 /// 一条编译诊断的报告条目。
 #[derive(Debug, Clone)]
 pub struct CompileReportEntry {
-    /// 原始 rustc 诊断（含位置、错误码、消息）
-    pub diag: RustcDiagnostic,
+    /// 原始编译器/解释器诊断（含语言、工具、位置、错误码、消息）
+    pub diag: CompilerDiagnostic,
     /// 分类结果（含错误类别、知识点、置信度）
     pub classified: Diagnostic,
     /// 分层提示
     pub hint: Hint,
+    /// 知识库推荐的官方资料（只来自本地索引的真实记录；可为空）。
+    pub references: Vec<KbRecommendation>,
+}
+
+/// 报告与 Web 共用的知识库推荐展示模型。
+#[derive(Debug, Clone)]
+pub struct KbRecommendation {
+    pub title: String,
+    pub section: String,
+    pub url: String,
+    pub reason: String,
+    pub source_name: String,
+    pub version: String,
+}
+
+impl KbRecommendation {
+    /// 单行终端摘要。
+    pub fn to_text(&self) -> String {
+        format!(
+            "官方资料：{} — {}（版本 {}）\n    {} \n    相关性：{}\n",
+            self.section, self.url, self.version, self.title, self.reason
+        )
+    }
 }
 
 /// 一条测试失败的报告条目。
@@ -319,7 +342,7 @@ fn stream_prefix_compile(entry: &CompileReportEntry, colored: bool) -> String {
         .classified
         .knowledge_points
         .iter()
-        .map(|point| knowledge_point_text(*point))
+        .map(|point| knowledge_point_text(point))
         .collect::<Vec<_>>()
         .join("、");
     let value = if knowledge.is_empty() {
@@ -443,7 +466,7 @@ fn format_compile_entry_text(entry: &CompileReportEntry) -> String {
     let kps: Vec<&str> = classified
         .knowledge_points
         .iter()
-        .map(|k| knowledge_point_text(*k))
+        .map(|k| knowledge_point_text(k))
         .collect();
     let kp_str = if kps.is_empty() {
         "待分析".to_string()
@@ -453,6 +476,10 @@ fn format_compile_entry_text(entry: &CompileReportEntry) -> String {
     out.push_str(&format!("  知识点：{}\n", kp_str));
 
     push_text_hint(&mut out, "  提示：", &entry.hint.content);
+
+    for reference in &entry.references {
+        out.push_str(&format!("  {}\n", reference.to_text()));
+    }
 
     out
 }
@@ -506,7 +533,7 @@ fn format_compile_entry_markdown(entry: &CompileReportEntry) -> String {
     let kps: Vec<&str> = classified
         .knowledge_points
         .iter()
-        .map(|k| knowledge_point_text(*k))
+        .map(|k| knowledge_point_text(k))
         .collect();
     let kp_str = if kps.is_empty() {
         "待分析".to_string()
@@ -515,6 +542,16 @@ fn format_compile_entry_markdown(entry: &CompileReportEntry) -> String {
     };
     out.push_str(&format!("- **知识点**: {}\n", kp_str));
     push_markdown_hint(&mut out, &entry.hint.content);
+    for reference in &entry.references {
+        out.push_str(&format!(
+            "- **官方资料**: [{}]({})（{}，版本 {}）— {}\n",
+            reference.section,
+            reference.url,
+            reference.source_name,
+            reference.version,
+            reference.reason
+        ));
+    }
 
     out
 }
@@ -552,7 +589,7 @@ fn knowledge_points_text(classified: &Diagnostic) -> String {
     let points = classified
         .knowledge_points
         .iter()
-        .map(|point| knowledge_point_text(*point))
+        .map(|point| knowledge_point_text(point))
         .collect::<Vec<_>>();
     if points.is_empty() {
         "待分析".into()

@@ -7,13 +7,15 @@
 //! ```
 
 use pada::analysis::classifier::classify_compile_diagnostics;
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, SourceLocation, parse_diagnostics};
+use pada::analysis::error_parser::{
+    CompilerDiagnostic, Severity, SourceLocation, parse_diagnostics,
+};
 use pada::analysis::hint::{
     code_to_direction, error_category_text, format_location, generate_compile_hint,
     generate_test_hint, hint_level_as_number, hint_level_from_number, knowledge_point_text,
     next_hint_level,
 };
-use pada::models::{Diagnostic, ErrorCategory, HintLevel, KnowledgePoint};
+use pada::models::{Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint};
 use pada::tools::compiler::CompilerTool;
 use std::path::PathBuf;
 
@@ -25,8 +27,10 @@ fn fixture(relative: &str) -> PathBuf {
 }
 
 /// 构造一条编译诊断用于测试
-fn make_diag(code: Option<&str>, loc: Option<SourceLocation>) -> RustcDiagnostic {
-    RustcDiagnostic {
+fn make_diag(code: Option<&str>, loc: Option<SourceLocation>) -> CompilerDiagnostic {
+    CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: code.map(String::from),
         message: "test error".into(),
@@ -97,11 +101,11 @@ fn test_error_category_text() {
 #[test]
 fn test_knowledge_point_text() {
     assert_eq!(
-        knowledge_point_text(KnowledgePoint::Ownership),
+        knowledge_point_text(&KnowledgePoint::Rust(RustKnowledgePoint::Ownership)),
         "所有权 / Move"
     );
     assert_eq!(
-        knowledge_point_text(KnowledgePoint::Borrowing),
+        knowledge_point_text(&KnowledgePoint::Rust(RustKnowledgePoint::Borrowing)),
         "借用 / Borrow"
     );
 }
@@ -195,7 +199,10 @@ fn test_compile_hint_location_missing() {
 #[test]
 fn test_compile_hint_concept_with_kp() {
     let diag = make_diag(Some("E0382"), None);
-    let classified = make_classified(ErrorCategory::CompileError, vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(
+        ErrorCategory::CompileError,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
+    );
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
 
     assert_eq!(hint.level, HintLevel::Concept);
@@ -312,7 +319,10 @@ fn test_compile_hint_levels_progress() {
             column: 5,
         }),
     );
-    let classified = make_classified(ErrorCategory::CompileError, vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(
+        ErrorCategory::CompileError,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
+    );
 
     let mut level = HintLevel::Category;
     loop {
@@ -347,7 +357,10 @@ fn test_hint_real_e0382_full_flow() {
         .expect("应解析出 E0382");
     let e0382_classified = diagnostics
         .iter()
-        .find(|d| d.knowledge_points.contains(&KnowledgePoint::Ownership))
+        .find(|d| {
+            d.knowledge_points
+                .contains(&KnowledgePoint::Rust(RustKnowledgePoint::Ownership))
+        })
         .expect("应分类出 Ownership");
 
     // Level 3 应包含「所有权」

@@ -5,7 +5,10 @@ use pada::analysis::hint::generate_test_result_hint;
 use pada::config::model::ModelConfig;
 use pada::history::Session;
 use pada::memory::KnowledgeProfile;
-use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestResult};
+use pada::models::{
+    Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint,
+    TestResult,
+};
 use pada::report::{DiagnosticReport, TestReportEntry};
 use pada::telemetry::UsageTracker;
 use std::sync::{
@@ -81,7 +84,7 @@ fn report(level: HintLevel, count: usize) -> DiagnosticReport {
         let result = failure(i);
         let classified = Diagnostic {
             category: ErrorCategory::LogicError,
-            knowledge_points: vec![KnowledgePoint::Iterator],
+            knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Iterator)],
             confidence: 0.8,
         };
         let hint = generate_test_result_hint(&result, &classified, level);

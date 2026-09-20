@@ -7,6 +7,7 @@
 //! cargo test --test runner_tests
 //! ```
 
+use pada::agent::workflow::ProgramInvocation;
 use pada::tools::compiler::CompilerTool;
 use pada::tools::process::SandboxMode;
 use pada::tools::runner::{Runner, TestCase, TestRunner};
@@ -108,7 +109,7 @@ fn test_run_tests_all_pass() {
     ];
 
     let results = test_runner
-        .run_tests(&program, &tests)
+        .run_tests(&ProgramInvocation::binary(&program), &tests)
         .expect("运行测试不应返回 IO 错误");
 
     assert_eq!(results.len(), 3);
@@ -127,7 +128,9 @@ fn test_run_tests_with_failure() {
         TestCase::new("wrong_expected", "1\n2\n\n", "100"), // 期望错误
     ];
 
-    let results = test_runner.run_tests(&program, &tests).unwrap();
+    let results = test_runner
+        .run_tests(&ProgramInvocation::binary(&program), &tests)
+        .unwrap();
     assert_eq!(results.len(), 2);
     assert!(results[0].passed, "正确用例应通过");
     assert!(!results[1].passed, "错误用例应失败");
@@ -139,7 +142,10 @@ fn test_run_tests_with_failure() {
 fn test_runtime_error_is_not_mixed_into_actual_stdout() {
     let program = compile_program("runtime/panic.rs", "panic");
     let results = TestRunner::new()
-        .run_tests(&program, &[TestCase::new("panic", "", "expected")])
+        .run_tests(
+            &ProgramInvocation::binary(&program),
+            &[TestCase::new("panic", "", "expected")],
+        )
         .unwrap();
 
     assert!(!results[0].passed);

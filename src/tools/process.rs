@@ -461,9 +461,13 @@ fn configure_child(command: &mut Command, policy: &CommandPolicy) -> Result<()> 
     let memory = policy.memory_limit_bytes;
     // RLIMIT_NPROC 按真实用户统计而非按子进程树统计。加上当前任务数，才不会在
     // IDE/并行测试已经拥有较多线程时让一个完全不创建子进程的 rustc 立即失败。
-    let processes = policy
-        .process_limit
-        .map(|additional| current_user_task_count().saturating_add(additional));
+    // 再留出一倍余量：Cargo/编译工具链会并行派生多个 rustc/ld 子进程，
+    // 每个都计入同一用户的任务数，紧贴当前值会让链接器线程创建失败。
+    let processes = policy.process_limit.map(|additional| {
+        current_user_task_count()
+            .saturating_mul(2)
+            .saturating_add(additional)
+    });
     let cpu = policy.timeout.map(|value| value.as_secs().max(1) + 1);
     unsafe {
         command.pre_exec(move || {

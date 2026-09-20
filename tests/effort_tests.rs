@@ -1,13 +1,15 @@
 use pada::agent::context::{limit_source, relevant_source_with_scope};
 use pada::agent::llm::{ChatMessage, ChatModel, LlmResponse};
 use pada::agent::solution::SolutionHintService;
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, SourceLocation};
+use pada::analysis::error_parser::{CompilerDiagnostic, Severity, SourceLocation};
 use pada::analysis::hint::generate_compile_hint;
 use pada::config::effort::{EffortMode, EffortPolicy, EffortSignals};
 use pada::config::model::ModelConfig;
 use pada::history::Session;
 use pada::memory::KnowledgeProfile;
-use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint};
+use pada::models::{
+    Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint,
+};
 use pada::report::{CompileReportEntry, DiagnosticReport};
 use pada::telemetry::UsageTracker;
 use std::sync::Arc;
@@ -117,10 +119,15 @@ fn low_effort_still_calls_model_for_every_distinct_issue() {
     );
     let mut report = DiagnosticReport::new();
     for (code, point) in [
-        ("E0308", KnowledgePoint::TypeSystem),
-        ("E0382", KnowledgePoint::Ownership),
+        (
+            "E0308",
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+        ),
+        ("E0382", KnowledgePoint::Rust(RustKnowledgePoint::Ownership)),
     ] {
-        let diagnostic = RustcDiagnostic {
+        let diagnostic = CompilerDiagnostic {
+            language: pada::language::Language::Rust,
+            tool: "rustc".to_owned(),
             severity: Severity::Error,
             code: Some(code.into()),
             message: "error".into(),
@@ -136,6 +143,7 @@ fn low_effort_still_calls_model_for_every_distinct_issue() {
         };
         let hint = generate_compile_hint(&diagnostic, &classified, HintLevel::Concept);
         report.add_compile(CompileReportEntry {
+            references: Vec::new(),
             diag: diagnostic,
             classified,
             hint,

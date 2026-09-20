@@ -1,12 +1,14 @@
 use pada::agent::llm::{ChatMessage, ChatModel, LlmResponse, ModelTaskKind};
 use pada::agent::solution::{SolutionHintService, format_model_output};
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, SourceLocation};
+use pada::analysis::error_parser::{CompilerDiagnostic, Severity, SourceLocation};
 use pada::analysis::hint::generate_compile_hint;
 use pada::config::effort::EffortMode;
 use pada::config::model::ModelConfig;
 use pada::history::Session;
 use pada::memory::KnowledgeProfile;
-use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint};
+use pada::models::{
+    Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint,
+};
 use pada::report::{CompileReportEntry, DiagnosticReport};
 use pada::telemetry::UsageTracker;
 
@@ -117,7 +119,9 @@ fn direction_report() -> (Assignment, DiagnosticReport) {
         title: "返回类型".into(),
         description: "返回整数".into(),
     };
-    let diag = RustcDiagnostic {
+    let diag = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0308".into()),
         message: "mismatched types".into(),
@@ -132,11 +136,12 @@ fn direction_report() -> (Assignment, DiagnosticReport) {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::TypeSystem],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem)],
         confidence: 1.0,
     };
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         hint: generate_compile_hint(&diag, &classified, HintLevel::Direction),
         diag,
         classified,
@@ -250,7 +255,9 @@ fn configured_level_five_uses_model_response_and_records_usage() {
         title: "所有权练习".into(),
         description: "修复移动后使用".into(),
     };
-    let diag = RustcDiagnostic {
+    let diag = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0382".into()),
         message: "borrow of moved value".into(),
@@ -261,12 +268,13 @@ fn configured_level_five_uses_model_response_and_records_usage() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.95,
     };
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Solution);
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -298,7 +306,9 @@ fn level_five_reports_configuration_state_only_in_the_model_service() {
         title: "所有权练习".into(),
         description: "修复移动后使用".into(),
     };
-    let diag = RustcDiagnostic {
+    let diag = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0382".into()),
         message: "borrow of moved value".into(),
@@ -309,11 +319,12 @@ fn level_five_reports_configuration_state_only_in_the_model_service() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.95,
     };
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         hint: generate_compile_hint(&diag, &classified, HintLevel::Solution),
         diag,
         classified,
@@ -345,7 +356,9 @@ fn configured_low_effort_still_generates_level_five_hint() {
         title: "所有权练习".into(),
         description: "修复移动后使用".into(),
     };
-    let diag = RustcDiagnostic {
+    let diag = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0382".into()),
         message: "borrow of moved value".into(),
@@ -356,11 +369,12 @@ fn configured_low_effort_still_generates_level_five_hint() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.95,
     };
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         hint: generate_compile_hint(&diag, &classified, HintLevel::Solution),
         diag,
         classified,
@@ -424,7 +438,9 @@ fn configured_level_three_adds_structured_model_explanation() {
         title: "所有权练习".into(),
         description: "修复移动后使用".into(),
     };
-    let diag = RustcDiagnostic {
+    let diag = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0382".into()),
         message: "borrow of moved value".into(),
@@ -435,12 +451,13 @@ fn configured_level_three_adds_structured_model_explanation() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.95,
     };
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,

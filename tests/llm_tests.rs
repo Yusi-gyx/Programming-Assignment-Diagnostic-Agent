@@ -13,11 +13,14 @@ use pada::agent::llm::{
 };
 use pada::analysis::classifier::classify_compile_diagnostic;
 use pada::analysis::error_parser::{
-    DiagnosticChild, DiagnosticSpan, DiagnosticSpanLine, RustcDiagnostic, Severity,
+    CompilerDiagnostic, DiagnosticChild, DiagnosticSpan, DiagnosticSpanLine, Severity,
 };
 use pada::config::effort::{EffortMode, EffortPolicy};
 use pada::config::model::{ModelConfig, ReasoningProtocol};
-use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestResult};
+use pada::models::{
+    Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint,
+    TestResult,
+};
 use pada::tools::compiler::CompilerTool;
 use serde_json::json;
 use std::io::Cursor;
@@ -601,7 +604,9 @@ fn level_five_prompts_include_real_diagnostic_context() {
         title: "移动值".into(),
         description: "修复所有权错误".into(),
     };
-    let diagnostic = RustcDiagnostic {
+    let diagnostic = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0382".into()),
         message: "borrow of moved value".into(),
@@ -612,7 +617,7 @@ fn level_five_prompts_include_real_diagnostic_context() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.95,
     };
     let messages = compile_solution_messages(
@@ -645,7 +650,9 @@ fn level_three_prompt_requires_generic_example_without_answer() {
         title: "移动值".into(),
         description: "修复所有权错误".into(),
     };
-    let diagnostic = RustcDiagnostic {
+    let diagnostic = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0382".into()),
         message: "borrow of moved value".into(),
@@ -656,7 +663,7 @@ fn level_three_prompt_requires_generic_example_without_answer() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.95,
     };
     let messages = compile_hint_messages(
@@ -689,7 +696,7 @@ fn level_four_test_prompt_requires_evidence_anchored_direction() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::LogicError,
-        knowledge_points: vec![KnowledgePoint::Iterator],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Iterator)],
         confidence: 0.7,
     };
     let messages = test_hint_messages(
@@ -715,7 +722,9 @@ fn level_four_compile_prompt_includes_spans_notes_and_json_anchor_contract() {
         title: "返回类型".into(),
         description: "返回一个整数".into(),
     };
-    let diagnostic = RustcDiagnostic {
+    let diagnostic = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0308".into()),
         message: "mismatched types".into(),
@@ -745,7 +754,7 @@ fn level_four_compile_prompt_includes_spans_notes_and_json_anchor_contract() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::TypeSystem],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem)],
         confidence: 1.0,
     };
     let messages = compile_hint_messages(
@@ -776,10 +785,12 @@ fn compile_prompts_do_not_carry_previous_diagnostic_or_partial_output() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::TypeSystem],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem)],
         confidence: 1.0,
     };
-    let diagnostic = |code: &str, message: &str| RustcDiagnostic {
+    let diagnostic = |code: &str, message: &str| CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some(code.into()),
         message: message.into(),

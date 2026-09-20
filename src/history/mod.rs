@@ -144,8 +144,31 @@ pub struct SessionContext {
     pub problem: PathBuf,
     pub code: Option<PathBuf>,
     pub project: Option<PathBuf>,
+    /// 诊断语言参数（`auto` / `rust` / `c` / `cpp` / `python`）；旧会话为空时按 auto 处理。
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Python 项目入口文件。
+    #[serde(default)]
+    pub entry: Option<PathBuf>,
+    /// Cargo 二进制目标或 CMake 可执行目标。
+    #[serde(default)]
+    pub target: Option<String>,
     #[serde(default)]
     pub bin: Option<String>,
+    /// C / C++ / Python 工具链覆盖；None 时按语言探测。
+    #[serde(default)]
+    pub cc: Option<PathBuf>,
+    #[serde(default)]
+    pub cxx: Option<PathBuf>,
+    #[serde(default)]
+    pub python: Option<PathBuf>,
+    #[serde(default)]
+    pub c_std: Option<String>,
+    #[serde(default)]
+    pub cpp_std: Option<String>,
+    /// 是否要求运行原生测试（pytest 等）。
+    #[serde(default)]
+    pub native_tests: Option<bool>,
     #[serde(default)]
     pub compile_timeout_secs: Option<u64>,
     #[serde(default)]

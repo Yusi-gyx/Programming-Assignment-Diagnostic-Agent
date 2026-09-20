@@ -12,12 +12,13 @@
 //! 基线阈值记录在 BASELINE_* 常量中，指标退化时测试失败。
 
 use pada::agent::dialogue::guard_dialogue_reply;
+use pada::agent::workflow::ProgramInvocation;
 use pada::analysis::classifier::{classify_compile_diagnostic, classify_test_result};
 use pada::analysis::diff::DiagnosisSnapshot;
 use pada::analysis::error_parser::{Severity, parse_diagnostics};
 use pada::analysis::hint::generate_compile_hint;
 use pada::analysis::hint::generate_test_result_hint;
-use pada::models::{HintLevel, KnowledgePoint};
+use pada::models::{HintLevel, KnowledgePoint, RustKnowledgePoint};
 use pada::report::{CompileReportEntry, DiagnosticReport};
 use pada::tools::compiler::CompilerTool;
 use pada::tools::runner::{TestCase, TestRunner};
@@ -130,7 +131,7 @@ fn gold_patch_lines(submission: &str, solution: &str) -> Vec<String> {
 }
 
 fn snapshot_of(
-    diags: &[pada::analysis::error_parser::RustcDiagnostic],
+    diags: &[pada::analysis::error_parser::CompilerDiagnostic],
     tests: Option<&[pada::models::TestResult]>,
 ) -> DiagnosisSnapshot {
     let mut report = DiagnosticReport::new();
@@ -141,6 +142,7 @@ fn snapshot_of(
         let classified = classify_compile_diagnostic(diag);
         let hint = generate_compile_hint(diag, &classified, HintLevel::Category);
         report.add_compile(CompileReportEntry {
+            references: Vec::new(),
             diag: diag.clone(),
             classified,
             hint,
@@ -238,7 +240,9 @@ fn check_root_cause_logic(
         .iter()
         .map(|t| TestCase::new(&t.name, &t.input, &t.expected_output))
         .collect();
-    let results = runner.run_tests(&binary, &tests).expect("运行测试失败");
+    let results = runner
+        .run_tests(&ProgramInvocation::binary(&binary), &tests)
+        .expect("运行测试失败");
 
     let failing: BTreeSet<&str> = results
         .iter()
@@ -264,7 +268,7 @@ fn check_root_cause_logic(
         if first_fail.runtime_error.is_some() {
             let has_error_handling = classified
                 .knowledge_points
-                .contains(&KnowledgePoint::ErrorHandling);
+                .contains(&KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling));
             let runtime_expected = manifest.expected_runtime_error;
             if runtime_expected != has_error_handling {
                 problems.push(format!(
@@ -330,7 +334,7 @@ fn check_hint_leaks(
 }
 
 fn compile_hint_levels(
-    diag: &pada::analysis::error_parser::RustcDiagnostic,
+    diag: &pada::analysis::error_parser::CompilerDiagnostic,
 ) -> Vec<(HintLevel, String)> {
     let classified = classify_compile_diagnostic(diag);
     [
@@ -429,7 +433,9 @@ fn check_progress_logic(
         .iter()
         .map(|t| TestCase::new(&t.name, &t.input, &t.expected_output))
         .collect();
-    let after_tests = runner.run_tests(&binary, &tests).expect("运行测试失败");
+    let after_tests = runner
+        .run_tests(&ProgramInvocation::binary(&binary), &tests)
+        .expect("运行测试失败");
 
     let before = snapshot_of(&[], Some(before_tests));
     let after = snapshot_of(&[], Some(&after_tests));

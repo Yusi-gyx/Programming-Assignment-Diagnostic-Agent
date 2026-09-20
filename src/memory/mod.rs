@@ -185,7 +185,7 @@ impl KnowledgeProfile {
         let weak: Vec<_> = self
             .weak_points_at(timestamp, 0.6)
             .into_iter()
-            .map(|(point, _)| knowledge_point_text(point))
+            .map(|(point, _)| knowledge_point_text(&point))
             .collect();
         out.push_str(&format!(
             "薄弱点: {}\n",
@@ -206,7 +206,7 @@ impl KnowledgeProfile {
             .map(|mastery| {
                 let score = mastery.effective_score_at(timestamp, DEFAULT_DECAY_SECS);
                 KnowledgeProgress {
-                    name: knowledge_point_text(mastery.point),
+                    name: knowledge_point_text(&mastery.point),
                     score_percent: (score * 100.0).round() as u8,
                     confidence_percent: (mastery.confidence * 100.0).round() as u8,
                     practice_count: mastery.history.len(),
@@ -222,7 +222,7 @@ impl KnowledgeProfile {
         let weak: Vec<_> = self
             .weak_points_at(timestamp, 0.6)
             .into_iter()
-            .map(|(p, s)| format!("{}({:.0}%)", knowledge_point_text(p), s * 100.0))
+            .map(|(p, s)| format!("{}({:.0}%)", knowledge_point_text(&p), s * 100.0))
             .collect();
         if weak.is_empty() {
             "学习画像：目前没有明确薄弱点。".into()

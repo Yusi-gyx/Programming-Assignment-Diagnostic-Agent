@@ -43,7 +43,7 @@ use unicode_width::UnicodeWidthStr;
 
 const DEFAULT_COMPILE_TIMEOUT_SECS: u64 = 120;
 const DEFAULT_RUN_TIMEOUT_SECS: u64 = 10;
-const DEFAULT_COMPILE_MEMORY_MIB: u64 = 2048;
+const DEFAULT_COMPILE_MEMORY_MIB: u64 = 4096;
 const DEFAULT_RUN_MEMORY_MIB: u64 = 256;
 const DEFAULT_PROCESS_LIMIT: u64 = 64;
 const DEFAULT_MAX_OUTPUT_KIB: usize = 1024;
@@ -58,7 +58,11 @@ struct DiagnosticTimings {
 }
 
 #[derive(Parser)]
-#[command(name = "pada", version, about = "Rust 编程作业诊断 Agent")]
+#[command(
+    name = "pada",
+    version,
+    about = "多语言编程作业诊断 Agent（Rust / C / C++ / Python）"
+)]
 struct Cli {
     /// 用户数据根目录（默认 ~/.pada，也可通过 PADA_HOME 设置）
     #[arg(long, global = true)]
@@ -110,8 +114,13 @@ enum Commands {
     },
     /// 配置或切换模型 profile
     Config,
-    /// 检查 Rust 工具链、沙箱和本地配置
+    /// 检查各语言工具链、沙箱和本地配置
     Doctor,
+    /// 管理本地官方知识库（status / sync / search）
+    Kb {
+        #[command(subcommand)]
+        command: KbCommand,
+    },
     /// 启动本地 Web 界面
     Web {
         /// Web 服务监听地址；默认仅本机可访问
@@ -120,6 +129,23 @@ enum Commands {
         /// 明确允许监听非回环地址（Web 界面不提供身份认证）
         #[arg(long)]
         allow_remote: bool,
+    },
+}
+
+/// `pada kb` 子命令。
+#[derive(Subcommand)]
+enum KbCommand {
+    /// 查看知识库来源、版本与块数
+    Status,
+    /// 显式同步指定来源（默认 rust-official）；普通诊断不会联网
+    Sync {
+        /// 来源 ID；当前支持 rust-official
+        source: Option<String>,
+    },
+    /// 本地检索知识库
+    Search {
+        /// 检索文本或 rustc 错误码（如 E0382）
+        query: String,
     },
 }
 
@@ -132,9 +158,36 @@ struct DiagnoseArgs {
     code: Option<PathBuf>,
     #[arg(long)]
     project: Option<PathBuf>,
-    /// Cargo 项目运行外部 stdin/stdout 测试时选择的二进制目标
+    /// 诊断语言：auto（默认，按扩展名/清单确定性识别）、rust、c、cpp、python
+    #[arg(long, default_value = "auto")]
+    language: String,
+    /// Python 项目的入口文件（相对项目根目录或绝对路径）
     #[arg(long, requires = "project")]
+    entry: Option<PathBuf>,
+    /// Cargo 二进制目标或 CMake 可执行目标的名称
+    #[arg(long, requires = "project")]
+    target: Option<String>,
+    /// Cargo 项目运行外部 stdin/stdout 测试时选择的二进制目标
+    #[arg(long, requires = "project", conflicts_with = "target")]
     bin: Option<String>,
+    /// C 编译器路径；默认依次探测 clang、gcc
+    #[arg(long)]
+    cc: Option<PathBuf>,
+    /// C++ 编译器路径；默认依次探测 clang++、g++
+    #[arg(long)]
+    cxx: Option<PathBuf>,
+    /// Python 解释器路径；默认探测 python3
+    #[arg(long)]
+    python: Option<PathBuf>,
+    /// C 语言标准（如 c11、c17）
+    #[arg(long)]
+    c_std: Option<String>,
+    /// C++ 语言标准（如 c++17、c++20）
+    #[arg(long)]
+    cpp_std: Option<String>,
+    /// 要求运行项目原生测试（Python 为 pytest；Cargo 与 CMake 默认在项目中运行）
+    #[arg(long)]
+    native_tests: bool,
     /// 每个 rustc/cargo 子进程的超时秒数
     #[arg(long, default_value_t = DEFAULT_COMPILE_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
     compile_timeout: u64,
@@ -234,6 +287,7 @@ fn run(cli: Cli) -> pada::error::Result<()> {
         Some(Commands::Replay { session }) => run_replay(&store, &session),
         Some(Commands::Config) => run_config(&store),
         Some(Commands::Doctor) => run_doctor(&store),
+        Some(Commands::Kb { command }) => run_kb(command, &store),
         Some(Commands::Web { bind, allow_remote }) => pada::web::serve(pada::web::WebOptions {
             bind,
             allow_remote,
@@ -261,7 +315,16 @@ fn run_diagnose_args(
             problem: args.problem,
             code: args.code,
             project: args.project,
+            language: args.language,
+            entry: args.entry,
+            target: args.target,
             bin: args.bin,
+            cc: args.cc,
+            cxx: args.cxx,
+            python: args.python,
+            c_std: args.c_std,
+            cpp_std: args.cpp_std,
+            native_tests: args.native_tests,
             compile_timeout: args.compile_timeout,
             run_timeout: args.run_timeout,
             sandbox: args.sandbox,
@@ -294,7 +357,16 @@ struct DiagnoseOptions {
     problem: PathBuf,
     code: Option<PathBuf>,
     project: Option<PathBuf>,
+    language: String,
+    entry: Option<PathBuf>,
+    target: Option<String>,
     bin: Option<String>,
+    cc: Option<PathBuf>,
+    cxx: Option<PathBuf>,
+    python: Option<PathBuf>,
+    c_std: Option<String>,
+    cpp_std: Option<String>,
+    native_tests: bool,
     compile_timeout: u64,
     run_timeout: u64,
     sandbox: SandboxMode,
@@ -322,7 +394,7 @@ fn run_startup(store: &DataStore) -> pada::error::Result<()> {
     let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     println!(
         "╭─ {} ──────────────────────────────────────╮\n\
-         │ Rust 编程作业诊断 · 证据优先 · 分层提示 │\n\
+         │ 多语言作业诊断 · 证据优先 · 分层提示 │\n\
          ╰────────────────────────────────────────────╯",
         style("PADA", "1;36", colored)
     );
@@ -332,14 +404,15 @@ fn run_startup(store: &DataStore) -> pada::error::Result<()> {
     let Some(problem) = startup_path("题目文件")? else {
         return Ok(());
     };
-    let Some(submission) = startup_path("Rust 文件或 Cargo 项目")? else {
+    let Some(submission) = startup_path("源码文件或项目目录")? else {
         return Ok(());
     };
     let submission = absolute_path(&submission)?;
-    let (code, project) = if submission.is_dir() {
+    let (code, project) = if submission.is_dir()
+        || submission.file_name().and_then(|name| name.to_str()) == Some("Cargo.toml")
+        || submission.file_name().and_then(|name| name.to_str()) == Some("CMakeLists.txt")
+    {
         (None, Some(submission))
-    } else if submission.file_name().and_then(|name| name.to_str()) == Some("Cargo.toml") {
-        (None, submission.parent().map(Path::to_path_buf))
     } else {
         (Some(submission), None)
     };
@@ -349,7 +422,16 @@ fn run_startup(store: &DataStore) -> pada::error::Result<()> {
             problem,
             code,
             project,
+            language: "auto".into(),
+            entry: None,
+            target: None,
             bin: None,
+            cc: None,
+            cxx: None,
+            python: None,
+            c_std: None,
+            cpp_std: None,
+            native_tests: false,
             compile_timeout: DEFAULT_COMPILE_TIMEOUT_SECS,
             run_timeout: DEFAULT_RUN_TIMEOUT_SECS,
             sandbox: SandboxMode::Auto,
@@ -413,20 +495,78 @@ fn run_config(store: &DataStore) -> pada::error::Result<()> {
     Ok(())
 }
 
+/// 取命令 --version 输出的第一行，避免多行许可文本刷屏。
+fn command_version_first_line(command: &std::path::Path) -> String {
+    std::process::Command::new(command)
+        .arg("--version")
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
 fn run_doctor(store: &DataStore) -> pada::error::Result<()> {
-    println!("PADA 环境检查\n");
-    let mut healthy = true;
+    println!("PADA 环境检查（按语言检查对应工具链）\n");
+    // 每种语言至少一个可用工具链即可继续；具体缺失项以警告列出。
+    let mut any_language = false;
     for tool in ["rustc", "cargo"] {
         match std::process::Command::new(tool).arg("--version").output() {
             Ok(output) if output.status.success() => {
                 let version = String::from_utf8_lossy(&output.stdout);
                 println!("✓ {tool:<8} {}", version.trim());
+                any_language = true;
             }
-            _ => {
-                healthy = false;
-                println!("✗ {tool:<8} 未找到或无法运行");
-            }
+            _ => println!("✗ {tool:<8} 未找到或无法运行（Rust 诊断需要 rustc/cargo）"),
         }
+    }
+    if let Some(cc) = pada::tools::native::detect_native_compiler(pada::language::Language::C) {
+        println!(
+            "✓ {:<8} {}（C 诊断）",
+            "cc",
+            command_version_first_line(&cc)
+        );
+        any_language = true;
+    } else {
+        println!("✗ {:<8} 未找到 Clang/GCC（C/C++ 诊断需要其一）", "cc");
+    }
+    if let Some(cxx) = pada::tools::native::detect_native_compiler(pada::language::Language::Cpp) {
+        println!(
+            "✓ {:<8} {}（C++ 诊断）",
+            "cxx",
+            command_version_first_line(&cxx)
+        );
+        any_language = true;
+    } else {
+        println!("✗ {:<8} 未找到 Clang++/G++（C++ 诊断需要其一）", "cxx");
+    }
+    match std::process::Command::new("cmake")
+        .arg("--version")
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout);
+            println!(
+                "✓ {:<8} {}（CMake 项目诊断）",
+                "cmake",
+                version.lines().next().unwrap_or("")
+            );
+        }
+        _ => println!("! {:<8} CMake 不可用；C/C++ 多文件项目诊断需要它", "cmake"),
+    }
+    if let Some(python) = pada::tools::python::detect_python_interpreter() {
+        println!(
+            "✓ {:<8} {}（Python 诊断）",
+            "python",
+            command_version_first_line(&python)
+        );
+        any_language = true;
+    } else {
+        println!("✗ {:<8} 未找到 python3（Python 诊断需要它）", "python");
     }
     match std::process::Command::new("bwrap")
         .arg("--version")
@@ -455,9 +595,9 @@ fn run_doctor(store: &DataStore) -> pada::error::Result<()> {
         }
     );
     println!("✓ data     {}", store.root().display());
-    if !healthy {
+    if !any_language {
         return Err(pada::error::PadaError::Config(
-            "Rust 工具链不完整；请安装 rustc 和 cargo 后重试".into(),
+            "没有任何可用语言工具链；请安装 rustc/cargo、Clang/GCC 或 python3 后重试".into(),
         ));
     }
     Ok(())
@@ -539,7 +679,16 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         problem: options.problem.clone(),
         code: options.code.clone(),
         project: options.project.clone(),
+        language: Some(options.language.clone()),
+        entry: options.entry.clone(),
+        target: options.target.clone(),
         bin: options.bin.clone(),
+        cc: options.cc.clone(),
+        cxx: options.cxx.clone(),
+        python: options.python.clone(),
+        c_std: options.c_std.clone(),
+        cpp_std: options.cpp_std.clone(),
+        native_tests: Some(options.native_tests),
         compile_timeout_secs: Some(options.compile_timeout),
         run_timeout_secs: Some(options.run_timeout),
         sandbox: options.sandbox,
@@ -591,6 +740,52 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         _ => pada::memory::KnowledgeProfile::default(),
     };
     eprintln!("学习画像: {}", memory_path.display());
+    let language = pada::language::resolve_language_arg(&options.language)?;
+    let target = SubmissionTarget::detect(
+        options.code.as_deref(),
+        options.project.as_deref(),
+        language,
+        options.entry.as_deref(),
+        options.bin.as_deref().or(options.target.as_deref()),
+    )?;
+    let engine = DiagnosticEngine::try_new(DiagnosisRequest {
+        target: target.clone(),
+        limits: ExecutionLimits {
+            sandbox: options.sandbox,
+            compile_timeout_secs: options.compile_timeout,
+            run_timeout_secs: options.run_timeout,
+            compile_memory_bytes: Some(options.compile_memory_mib.saturating_mul(1024 * 1024)),
+            run_memory_bytes: Some(options.run_memory_mib.saturating_mul(1024 * 1024)),
+            process_limit: Some(options.process_limit),
+            max_output_bytes: options.max_output_kib.saturating_mul(1024),
+        },
+        toolchain: pada::languages::ToolchainOverrides {
+            cc: options.cc.clone(),
+            cxx: options.cxx.clone(),
+            python: options.python.clone(),
+            c_std: options.c_std.clone(),
+            cpp_std: options.cpp_std.clone(),
+            run_pytest: options.native_tests,
+        },
+    })?;
+    eprintln!(
+        "诊断语言：{}（提交：{}）",
+        engine.language(),
+        match &target {
+            pada::agent::workflow::SubmissionTarget::SingleFile { path, .. } => {
+                format!("单文件 {}", path.display())
+            }
+            pada::agent::workflow::SubmissionTarget::CargoProject { root, .. } => {
+                format!("Cargo 项目 {}", root.display())
+            }
+            pada::agent::workflow::SubmissionTarget::CMakeProject { root, .. } => {
+                format!("CMake 项目 {}", root.display())
+            }
+            pada::agent::workflow::SubmissionTarget::PythonProject { root, entry } => {
+                format!("Python 项目 {}（入口 {}）", root.display(), entry.display())
+            }
+        }
+    );
     let mut solution_hints = SolutionHintService::with_effort(
         model_config.as_ref().map(|(_, config)| config.clone()),
         effective_policy,
@@ -598,7 +793,8 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
     let mut test_mapper = TestKnowledgeMapper::with_effort(
         model_config.as_ref().map(|(_, config)| config.clone()),
         effective_policy,
-    );
+    )
+    .with_language(engine.language());
     let mut stepper = StepController::new(options.step, options.interactive);
     if stepper.is_active() {
         println!(
@@ -636,8 +832,11 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             return Ok(());
         }
         let profile_summary = knowledge.prompt_summary_at(pada::memory::now_timestamp());
-        let messages =
-            pada::tools::test_gen::build_prompt_with_profile(&assignment, &profile_summary);
+        let messages = pada::tools::test_gen::build_prompt_with_profile_for_language(
+            &assignment,
+            &profile_summary,
+            engine.language(),
+        );
         let outcome = run_recorded_model_task(
             Arc::new(LlmClient::with_effort(config.clone(), effective_policy)),
             &messages,
@@ -677,22 +876,6 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         eprintln!("已生成 {} 个边界测试。", tests.len());
     }
 
-    let engine = DiagnosticEngine::new(DiagnosisRequest {
-        target: SubmissionTarget::from_paths(
-            options.code.as_deref(),
-            options.project.as_deref(),
-            options.bin.as_deref(),
-        )?,
-        limits: ExecutionLimits {
-            sandbox: options.sandbox,
-            compile_timeout_secs: options.compile_timeout,
-            run_timeout_secs: options.run_timeout,
-            compile_memory_bytes: Some(options.compile_memory_mib.saturating_mul(1024 * 1024)),
-            run_memory_bytes: Some(options.run_memory_mib.saturating_mul(1024 * 1024)),
-            process_limit: Some(options.process_limit),
-            max_output_bytes: options.max_output_kib.saturating_mul(1024),
-        },
-    });
     eprintln!(
         "执行保护：sandbox={}，编译内存={} MiB，运行内存={} MiB，进程≤{}，单流输出≤{} KiB",
         options.sandbox,
@@ -712,8 +895,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         } else {
             stepper.begin_round(3);
         }
-        let source_context =
-            submission_context(options.code.as_deref(), options.project.as_deref())?;
+        let source_context = engine.source_context()?;
         let discovery_policy = requested_effort.initial_policy();
         let mut timings = DiagnosticTimings {
             input_ms,
@@ -727,11 +909,10 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         if !step_gate(
             &mut stepper,
             "编译提交",
-            if options.code.is_some() {
-                "使用 rustc 检查单文件，并在成功时生成临时可执行程序。"
-            } else {
-                "使用 cargo check 检查整个多文件项目。"
-            },
+            format!(
+                "使用 {} 工具链检查提交，并在需要测试时产出可执行调用。",
+                engine.language()
+            ),
             &mut session,
         )? {
             return Ok(());
@@ -751,12 +932,9 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         session.add_step(
             StepBuilder::new(session.step_count())
                 .tool_call(ToolCall::new(
-                    if options.code.is_some() {
-                        "rustc"
-                    } else {
-                        "cargo check"
-                    },
+                    format!("{}_check", engine.language().to_string().to_lowercase()),
                     serde_json::json!({
+                        "language": engine.language().to_string(),
                         "target": options.code.as_ref().or(options.project.as_ref()),
                         "bin": options.bin,
                         "timeout_secs": options.compile_timeout,
@@ -792,10 +970,11 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                     tests.len()
                 )
             } else if options.project.is_some() && tests.is_empty() {
-                "解析编译器证据并运行 Cargo 原生测试。".into()
+                format!("解析编译器证据并运行 {} 项目原生测试。", engine.language())
             } else if options.project.is_some() {
                 format!(
-                    "解析编译器证据，运行 Cargo 原生测试及 {} 个外部 stdin/stdout 用例。",
+                    "解析编译器证据，运行 {} 项目原生测试及 {} 个外部 stdin/stdout 用例。",
+                    engine.language(),
                     tests.len()
                 )
             } else if model_config.is_some() {
@@ -833,6 +1012,81 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             );
         }
         let mut report = engine.build_compile_report(&compile_analysis, level);
+        // Rust 诊断完成知识点映射后，从本地知识库检索官方资料推荐。
+        // 知识库不存在时基础诊断照常工作，并提示初始化方法。
+        let kb = pada::kb::KbStore::new(store.root().join("kb"));
+        let references_level = matches!(
+            level,
+            HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+        );
+        if !compile_analysis.diagnostics.is_empty() {
+            let kb_status = kb.status()?;
+            if kb_status.synced && references_level {
+                for entry in &mut report.compile_entries {
+                    let query = pada::kb::KbQuery {
+                        language: engine.language(),
+                        error_code: entry.diag.code.clone(),
+                        knowledge_points: entry.classified.knowledge_points.clone(),
+                        text: Some(entry.diag.message.clone()),
+                    };
+                    let hits = kb.search(&query)?;
+                    entry.references = hits
+                        .iter()
+                        .map(|hit| pada::report::KbRecommendation {
+                            title: hit.title.clone(),
+                            section: hit.section.clone(),
+                            url: hit.url.clone(),
+                            reason: hit.reason.clone(),
+                            source_name: hit.source_name.clone(),
+                            version: hit.version.clone(),
+                        })
+                        .collect();
+                    // 历史轨迹记录检索查询与命中文档 ID / 评分，不复制整份文档。
+                    if !hits.is_empty() {
+                        session.add_step(
+                            StepBuilder::new(session.step_count())
+                                .tool_call(ToolCall::new(
+                                    "kb_search",
+                                    serde_json::json!({
+                                        "language": engine.language().to_string(),
+                                        "error_code": entry.diag.code,
+                                        "knowledge_points": entry
+                                            .classified
+                                            .knowledge_points
+                                            .iter()
+                                            .map(|point| point.label())
+                                            .collect::<Vec<_>>(),
+                                        "message": entry.diag.message,
+                                    })
+                                    .to_string(),
+                                    serde_json::json!({
+                                        "hits": hits
+                                            .iter()
+                                            .map(|hit| serde_json::json!({
+                                                "doc_id": hit.doc_id,
+                                                "score": hit.score,
+                                                "url": hit.url,
+                                                "version": hit.version,
+                                            }))
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .to_string(),
+                                ))
+                                .decision(AgentDecision::new(
+                                    "knowledge_base",
+                                    "从本地官方知识库检索与当前诊断相关的资料并校验来源",
+                                ))
+                                .build(),
+                        );
+                    }
+                }
+            } else if engine.language() == pada::language::Language::Rust && references_level {
+                eprintln!(
+                    "提示：Rust 官方知识库尚未同步；运行 `pada kb sync rust-official` 后，\
+                     Level 3 及以上提示会附带官方资料推荐。"
+                );
+            }
+        }
         let mut test_results = None;
         if output.success
             && (!tests.is_empty() || options.project.is_some())
@@ -840,8 +1094,9 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
         {
             if options.project.is_some() {
                 eprintln!(
-                    "思考模式 {} 已跳过 Cargo 原生测试和 {} 个外部测试；使用 effort medium 或更高模式可执行测试。",
+                    "思考模式 {} 已跳过 {} 项目原生测试和 {} 个外部测试；使用 effort medium 或更高模式可执行测试。",
                     requested_effort,
+                    engine.language(),
                     tests.len()
                 );
             } else {
@@ -856,15 +1111,17 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             && (!tests.is_empty() || options.project.is_some())
         {
             if options.project.is_some() {
-                eprintln!("正在运行 Cargo 原生测试…");
+                eprintln!("正在运行 {} 项目原生测试…", engine.language());
             }
             let execution = engine.run_tests(&compiled, &tests, |current, total, test| {
                 eprintln!("正在运行外部测试 {current}/{total}：{}", test.name);
             })?;
             if options.project.is_some() {
                 eprintln!(
-                    "Cargo 原生测试完成：{}/{} 通过。",
-                    execution.native_passed, execution.native_total
+                    "{} 项目原生测试完成：{}/{} 通过。",
+                    engine.language(),
+                    execution.native_passed,
+                    execution.native_total
                 );
             }
             let results = execution.results;
@@ -883,7 +1140,7 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                     ))
                     .decision(AgentDecision::new(
                         "testing",
-                        "运行 Cargo 原生测试和/或外部 stdin/stdout 用例并保存逐项结果",
+                        "运行项目原生测试和/或外部 stdin/stdout 用例并保存逐项结果",
                     ))
                     .build(),
             );
@@ -929,7 +1186,8 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
             test_mapper = TestKnowledgeMapper::with_effort(
                 model_config.as_ref().map(|(_, config)| config.clone()),
                 effective_policy,
-            );
+            )
+            .with_language(engine.language());
         }
         if let Some(results) = test_results.as_ref() {
             let failures = results
@@ -1194,7 +1452,8 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                         test_mapper = TestKnowledgeMapper::with_effort(
                             Some(configured.model),
                             effective_policy,
-                        );
+                        )
+                        .with_language(engine.language());
                     } else {
                         options.config = Some(
                             options
@@ -1205,7 +1464,8 @@ fn run_diagnose(mut options: DiagnoseOptions, store: &DataStore) -> pada::error:
                         options.profile = None;
                         model_config = None;
                         solution_hints = SolutionHintService::with_effort(None, effective_policy);
-                        test_mapper = TestKnowledgeMapper::with_effort(None, effective_policy);
+                        test_mapper = TestKnowledgeMapper::with_effort(None, effective_policy)
+                            .with_language(engine.language());
                     }
                     if let Some(context) = &mut session.context {
                         context.config = options.config.clone();
@@ -2471,7 +2731,16 @@ fn run_resume(
             problem: context.problem,
             code: context.code,
             project: context.project,
-            bin: context.bin,
+            language: context.language.clone().unwrap_or_else(|| "auto".into()),
+            entry: context.entry.clone(),
+            target: context.target.clone(),
+            bin: context.bin.clone(),
+            cc: context.cc.clone(),
+            cxx: context.cxx.clone(),
+            python: context.python.clone(),
+            c_std: context.c_std.clone(),
+            cpp_std: context.cpp_std.clone(),
+            native_tests: context.native_tests.unwrap_or(false),
             compile_timeout: context
                 .compile_timeout_secs
                 .unwrap_or(DEFAULT_COMPILE_TIMEOUT_SECS),
@@ -2519,15 +2788,6 @@ fn absolute_path(path: &Path) -> pada::error::Result<PathBuf> {
     }
 }
 
-fn submission_context(code: Option<&Path>, project: Option<&Path>) -> pada::error::Result<String> {
-    if let Some(path) = code {
-        return std::fs::read_to_string(path)
-            .map_err(|e| pada::error::PadaError::FileNotFound(format!("{}: {e}", path.display())));
-    }
-    let project = project.expect("clap 已保证 code/project 至少一个");
-    pada::agent::context::project_sources(project)
-}
-
 fn stable_evidence_key(value: &str) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     for byte in value.as_bytes() {
@@ -2537,12 +2797,143 @@ fn stable_evidence_key(value: &str) -> String {
     format!("{hash:016x}")
 }
 
+fn run_kb(command: KbCommand, store: &DataStore) -> pada::error::Result<()> {
+    let kb = pada::kb::KbStore::new(store.root().join("kb"));
+    match command {
+        KbCommand::Status => {
+            let status = kb.status()?;
+            if !status.synced {
+                println!(
+                    "知识库尚未同步。运行 `pada kb sync rust-official` 下载 Rust 官方资料；\
+                     未同步时 Rust 基础诊断照常工作。"
+                );
+                return Ok(());
+            }
+            println!("知识库目录 {}", status.root.display());
+            for source in &status.sources {
+                println!(
+                    "✓ {:<12} {} · {} 个章节 · 版本 {} · {} · 同步于 {}",
+                    source.id,
+                    source.url,
+                    source.chunks,
+                    source.version,
+                    source.license,
+                    source.synced_at
+                );
+            }
+            println!("共 {} 个文档块", status.total_chunks);
+            Ok(())
+        }
+        KbCommand::Sync { source } => {
+            let source = source.as_deref().unwrap_or(pada::kb::SOURCE_RUST_OFFICIAL);
+            let interactive = io::stdin().is_terminal();
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let progress_cancel = std::sync::Arc::clone(&cancel);
+            let progress = std::thread::spawn(move || {
+                if !interactive {
+                    return;
+                }
+                // 协作式取消：终端中输入 q / cancel / exit 停止同步。
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let command = line.trim().to_ascii_lowercase();
+                    if matches!(command.as_str(), "q" | "cancel" | "exit") {
+                        progress_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!("已请求取消同步…");
+                        return;
+                    }
+                }
+            });
+            let mut count = 0usize;
+            let report = match kb.sync(
+                source,
+                &mut |message: &str| {
+                    count += 1;
+                    if count.is_multiple_of(10) || count == 1 {
+                        eprintln!("{message}");
+                    }
+                },
+                &cancel,
+            ) {
+                Ok(report) => report,
+                Err(error) => {
+                    if matches!(error, pada::error::PadaError::Cancelled) {
+                        eprintln!("同步已取消；已有索引未受影响。");
+                    }
+                    return Err(error);
+                }
+            };
+            println!(
+                "同步完成：{} 个来源，{} 个文档块，下载 {} 字节。",
+                report.sources.len(),
+                report.total_chunks,
+                report.downloaded_bytes
+            );
+            for source in &report.sources {
+                println!(
+                    "  {} · {} · 许可 {} · 版本 {}",
+                    source.name, source.url, source.license, source.version
+                );
+            }
+            let _ = progress.join();
+            Ok(())
+        }
+        KbCommand::Search { query } => {
+            let error_code = query
+                .strip_prefix('E')
+                .filter(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+                .map(|_| query.to_ascii_uppercase());
+            let text = if error_code.is_some() {
+                None
+            } else {
+                Some(query.clone())
+            };
+            let hits = kb.search(&pada::kb::KbQuery {
+                language: pada::language::Language::Rust,
+                error_code,
+                knowledge_points: Vec::new(),
+                text,
+            })?;
+            if hits.is_empty() {
+                println!(
+                    "没有匹配结果。若尚未同步，可运行 `pada kb sync rust-official` 建立索引。"
+                );
+                return Ok(());
+            }
+            for hit in &hits {
+                println!(
+                    "[{:.1}] {} — {}",
+                    hit.score,
+                    hit.section,
+                    hit.url.as_str().split('#').next().unwrap_or(&hit.url)
+                );
+                if let Some(anchor) = &hit.anchor {
+                    println!("      anchor: {anchor}");
+                }
+                println!(
+                    "      来源：{}（{}，版本 {}）",
+                    hit.source_name, hit.license, hit.version
+                );
+                println!("      {}", hit.reason);
+                let summary: String = hit.summary.chars().take(160).collect();
+                println!("      {summary}…");
+                println!();
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pada::agent::llm::{ChatMessage, ChatModel, LlmResponse};
     use pada::config::model::{Config, ModelConfig};
-    use pada::models::KnowledgePoint;
+    use pada::models::RustKnowledgePoint;
 
     struct MappingModel;
 
@@ -2624,7 +3015,9 @@ mod tests {
 
         assert_eq!(
             report.test_entries[0].classified.knowledge_points,
-            vec![KnowledgePoint::Iterator]
+            vec![pada::models::KnowledgePoint::Rust(
+                RustKnowledgePoint::Iterator
+            )]
         );
         assert_eq!(tracker.session().total_tokens(), 28);
         assert_eq!(session.usage_records.len(), 1);

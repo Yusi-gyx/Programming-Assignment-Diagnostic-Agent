@@ -6,17 +6,21 @@
 //! cargo test --test report_tests
 //! ```
 
-use pada::analysis::error_parser::{RustcDiagnostic, Severity, SourceLocation};
+use pada::analysis::error_parser::{CompilerDiagnostic, Severity, SourceLocation};
 use pada::analysis::hint::{generate_compile_hint, generate_test_hint, generate_test_result_hint};
-use pada::models::{Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, TestResult};
+use pada::models::{
+    Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint, TestResult,
+};
 use pada::report::{CompileReportEntry, DiagnosticReport, TestReportEntry, format_test_run};
 
 // ============================================================
 // 辅助构造函数
 // ============================================================
 
-fn make_diag(code: Option<&str>, loc: Option<SourceLocation>) -> RustcDiagnostic {
-    RustcDiagnostic {
+fn make_diag(code: Option<&str>, loc: Option<SourceLocation>) -> CompilerDiagnostic {
+    CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: code.map(String::from),
         message: "borrow of moved value: `s`".into(),
@@ -99,10 +103,11 @@ fn test_report_is_empty() {
 #[test]
 fn test_compile_entry_text_format() {
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
 
     let entry = CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -125,10 +130,11 @@ fn test_compile_entry_text_format() {
 #[test]
 fn test_compile_entry_no_location() {
     let diag = make_diag(Some("E0382"), None);
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
 
     let entry = CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -149,6 +155,7 @@ fn test_compile_entry_no_knowledge_point() {
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
 
     let entry = CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -163,10 +170,11 @@ fn test_compile_entry_no_knowledge_point() {
 #[test]
 fn test_compile_entry_markdown_format() {
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
 
     let entry = CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -186,13 +194,14 @@ fn test_compile_entry_markdown_format() {
 #[test]
 fn multiline_model_hint_is_indented_in_text_and_block_formatted_in_markdown() {
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = pada::analysis::hint::Hint::new(
         HintLevel::Solution,
         "### 问题原因\n说明\n\n```rust\nlet x = 1;\n```",
     );
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -267,7 +276,7 @@ fn test_run_summary_and_runtime_error_are_visible() {
     };
     let classified = Diagnostic {
         category: ErrorCategory::LogicError,
-        knowledge_points: vec![KnowledgePoint::ErrorHandling],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling)],
         confidence: 0.9,
     };
     let hint = generate_test_result_hint(&result, &classified, HintLevel::Category);
@@ -291,7 +300,10 @@ fn test_failure_report_displays_model_mapped_knowledge_points() {
     let result = make_test_result("reverse", "1 2 3", "3 2 1");
     let classified = Diagnostic {
         category: ErrorCategory::LogicError,
-        knowledge_points: vec![KnowledgePoint::Iterator, KnowledgePoint::AlgorithmLogic],
+        knowledge_points: vec![
+            KnowledgePoint::Rust(RustKnowledgePoint::Iterator),
+            KnowledgePoint::Rust(RustKnowledgePoint::AlgorithmLogic),
+        ],
         confidence: 0.7,
     };
     let hint = generate_test_hint("reverse", "1 2 3", "3 2 1", HintLevel::Concept);
@@ -316,9 +328,10 @@ fn test_mixed_report_text() {
 
     // 添加编译诊断
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Location);
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -344,9 +357,10 @@ fn test_mixed_report_markdown_has_both_sections() {
     let mut report = DiagnosticReport::new();
 
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -378,6 +392,7 @@ fn test_multiple_compile_entries() {
         let classified = make_classified(vec![]);
         let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
         report.add_compile(CompileReportEntry {
+            references: Vec::new(),
             diag,
             classified,
             hint,
@@ -396,17 +411,19 @@ fn test_multiple_compile_entries() {
 fn test_hint_level_reflected_in_report() {
     // 不同提示等级应反映在报告内容中
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
 
     let hint_l1 = generate_compile_hint(&diag, &classified, HintLevel::Category);
     let hint_l3 = generate_compile_hint(&diag, &classified, HintLevel::Concept);
 
     let entry1 = CompileReportEntry {
+        references: Vec::new(),
         diag: diag.clone(),
         classified: classified.clone(),
         hint: hint_l1,
     };
     let entry3 = CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint: hint_l3,
@@ -430,10 +447,11 @@ fn test_hint_level_reflected_in_report() {
 #[test]
 fn colored_report_marks_errors_knowledge_and_hints() {
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -448,10 +466,11 @@ fn colored_report_marks_errors_knowledge_and_hints() {
 #[test]
 fn streamed_entry_prefix_and_remaining_report_do_not_duplicate_content() {
     let diag = make_diag(Some("E0382"), Some(make_loc()));
-    let classified = make_classified(vec![KnowledgePoint::Ownership]);
+    let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
     let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
     let mut report = DiagnosticReport::new();
     report.add_compile(CompileReportEntry {
+        references: Vec::new(),
         diag,
         classified,
         hint,
@@ -472,14 +491,14 @@ fn streamed_test_hint_starts_on_the_line_after_its_label() {
     report.add_test(TestReportEntry {
         classified: Diagnostic {
             category: ErrorCategory::LogicError,
-            knowledge_points: vec![KnowledgePoint::Iterator],
+            knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Iterator)],
             confidence: 0.7,
         },
         hint: generate_test_result_hint(
             &result,
             &Diagnostic {
                 category: ErrorCategory::LogicError,
-                knowledge_points: vec![KnowledgePoint::Iterator],
+                knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Iterator)],
                 confidence: 0.7,
             },
             HintLevel::Concept,
@@ -503,8 +522,9 @@ fn terminal_pages_keep_one_complete_diagnostic_per_page() {
                 column: 5,
             }),
         );
-        let classified = make_classified(vec![KnowledgePoint::Ownership]);
+        let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
         report.add_compile(CompileReportEntry {
+            references: Vec::new(),
             hint: generate_compile_hint(&diag, &classified, HintLevel::Direction),
             diag,
             classified,

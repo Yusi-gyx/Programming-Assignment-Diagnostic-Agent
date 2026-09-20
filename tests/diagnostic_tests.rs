@@ -253,7 +253,7 @@ fn rustc_json_summary_is_not_returned_as_a_separate_error() {
 
 #[test]
 fn old_serialized_diagnostic_defaults_new_evidence_fields_to_empty() {
-    let diagnostic: pada::analysis::error_parser::RustcDiagnostic = serde_json::from_str(
+    let diagnostic: pada::analysis::error_parser::CompilerDiagnostic = serde_json::from_str(
         r#"{"severity":"Error","code":"E0308","message":"mismatched types","location":null,"notes":[]}"#,
     )
     .unwrap();

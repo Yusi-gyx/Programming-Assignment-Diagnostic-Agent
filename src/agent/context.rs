@@ -48,8 +48,13 @@ pub fn compact_rules(description: &str) -> String {
     serde_json::json!({ "assignment_rules": sections }).to_string()
 }
 
+/// 按扩展名收集项目源码；Rust 项目默认收集 .rs。
 pub fn project_sources(root: &Path) -> Result<String> {
-    fn visit(root: &Path, dir: &Path, output: &mut String) -> Result<()> {
+    project_sources_with_extensions(root, &["rs"])
+}
+
+pub fn project_sources_with_extensions(root: &Path, extensions: &[&str]) -> Result<String> {
+    fn visit(root: &Path, dir: &Path, output: &mut String, extensions: &[&str]) -> Result<()> {
         if !dir.exists() {
             return Ok(());
         }
@@ -66,9 +71,13 @@ pub fn project_sources(root: &Path) -> Result<String> {
                     entry.file_name().to_str(),
                     Some("target" | ".git" | ".pada")
                 ) {
-                    visit(root, &path, output)?;
+                    visit(root, &path, output, extensions)?;
                 }
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| extensions.contains(&ext))
+            {
                 output.push_str(&format!(
                     "// file: {}\n{}\n",
                     path.strip_prefix(root).unwrap_or(&path).display(),
@@ -79,7 +88,7 @@ pub fn project_sources(root: &Path) -> Result<String> {
         Ok(())
     }
     let mut output = String::new();
-    visit(root, root, &mut output)?;
+    visit(root, root, &mut output, extensions)?;
     Ok(output)
 }
 

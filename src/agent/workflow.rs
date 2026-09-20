@@ -1,34 +1,174 @@
 //! 确定性诊断引擎：统一编译、测试和重复验证，不负责 CLI 展示或模型调用。
+//!
+//! 引擎本身是语言无关的；语言特有逻辑委托给 [`crate::languages`] 中
+//! 对应的 [`LanguageBackend`](crate::languages::LanguageBackend)。
+
 use crate::analysis::classifier::classify_compile_diagnostics;
-use crate::analysis::error_parser::{RustcDiagnostic, Severity, parse_diagnostics};
+use crate::analysis::error_parser::{CompilerDiagnostic, Severity};
 use crate::analysis::hint::generate_compile_hint;
 use crate::config::effort::EffortPolicy;
 use crate::error::{PadaError, Result};
+use crate::language::Language;
+use crate::languages::ToolchainOverrides;
 use crate::models::{Diagnostic, HintLevel, TestResult};
 use crate::report::{CompileReportEntry, DiagnosticReport};
-use crate::tools::compiler::{CargoBuildOutput, CompileOutput, CompilerTool};
+use crate::tools::compiler::CompileOutput;
 use crate::tools::process::SandboxMode;
 use crate::tools::runner::{Runner, TestCase, TestRunner};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
+/// 学生提交目标；单文件带语言，项目按构建系统区分。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmissionTarget {
-    SingleFile(PathBuf),
+    /// 单文件提交；语言由扩展名识别或显式指定。
+    SingleFile { language: Language, path: PathBuf },
+    /// Cargo 多文件项目。
     CargoProject {
         root: PathBuf,
         selected_bin: Option<String>,
     },
+    /// CMake 项目；C 与 C++ 是不同语言模式。
+    CMakeProject {
+        language: Language,
+        root: PathBuf,
+        selected_target: Option<String>,
+    },
+    /// Python 项目；必须显式指定入口文件。
+    PythonProject { root: PathBuf, entry: PathBuf },
 }
 
 impl SubmissionTarget {
+    /// 确定性识别提交目标。
+    ///
+    /// - 单文件按扩展名识别语言；未知扩展名且未显式指定语言时报错。
+    /// - 目录按清单文件识别：Cargo.toml → Cargo 项目；
+    ///   CMakeLists.txt → CMake 项目（需显式 C 或 C++）；
+    ///   其他目录视为 Python 项目，需显式入口文件。
+    pub fn detect(
+        code: Option<&Path>,
+        project: Option<&Path>,
+        language: Option<Language>,
+        entry: Option<&Path>,
+        target: Option<&str>,
+    ) -> Result<Self> {
+        match (code, project) {
+            (Some(path), None) => {
+                if path.is_dir() {
+                    return Self::detect_directory(path, language, entry, target);
+                }
+                let resolved = match language {
+                    Some(language) => {
+                        let extension = path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .unwrap_or_default();
+                        if !language.matches_extension(extension) {
+                            return Err(PadaError::Config(format!(
+                                "文件扩展名 .{extension} 与指定的语言 {language} 不一致"
+                            )));
+                        }
+                        language
+                    }
+                    None => crate::language::detect_single_file_language(path).ok_or_else(
+                        || {
+                            PadaError::Config(format!(
+                                "无法从文件 {} 的扩展名识别语言；请使用 --language rust|c|cpp|python 指定",
+                                path.display()
+                            ))
+                        },
+                    )?,
+                };
+                Ok(Self::SingleFile {
+                    language: resolved,
+                    path: path.to_path_buf(),
+                })
+            }
+            (None, Some(root)) => {
+                let root = if root.is_file() {
+                    root.parent().unwrap_or(root)
+                } else {
+                    root
+                };
+                Self::detect_directory(root, language, entry, target)
+            }
+            _ => Err(PadaError::Config(
+                "必须且只能提供一个源码文件或项目目录".into(),
+            )),
+        }
+    }
+
+    fn detect_directory(
+        root: &Path,
+        language: Option<Language>,
+        entry: Option<&Path>,
+        target: Option<&str>,
+    ) -> Result<Self> {
+        if !root.is_dir() {
+            return Err(PadaError::FileNotFound(root.display().to_string()));
+        }
+        if root.join("Cargo.toml").is_file() {
+            return Ok(Self::CargoProject {
+                root: root.to_path_buf(),
+                selected_bin: target.map(str::to_owned),
+            });
+        }
+        if root.join("CMakeLists.txt").is_file() {
+            let language = language.ok_or_else(|| {
+                PadaError::Config(
+                    "CMake 项目无法从清单唯一判断 C 还是 C++；请使用 --language c 或 --language cpp 指定"
+                        .into(),
+                )
+            })?;
+            if !matches!(language, Language::C | Language::Cpp) {
+                return Err(PadaError::Config(format!(
+                    "CMake 项目只支持 C 或 C++，不支持 {language}"
+                )));
+            }
+            return Ok(Self::CMakeProject {
+                language,
+                root: root.to_path_buf(),
+                selected_target: target.map(str::to_owned),
+            });
+        }
+        // Python 项目：显式入口文件
+        let entry = entry.ok_or_else(|| {
+            PadaError::Config(
+                "无法唯一判断该项目的入口文件；请使用 --entry <main.py> 指定，或直接用 --code 传入单文件"
+                    .into(),
+            )
+        })?;
+        let entry_path = if entry.is_absolute() {
+            entry.to_path_buf()
+        } else {
+            root.join(entry)
+        };
+        if !entry_path.is_file() {
+            return Err(PadaError::FileNotFound(entry_path.display().to_string()));
+        }
+        if entry_path.extension().and_then(|ext| ext.to_str()) != Some("py") {
+            return Err(PadaError::Config(format!(
+                "Python 项目入口必须是 .py 文件：{}",
+                entry_path.display()
+            )));
+        }
+        Ok(Self::PythonProject {
+            root: root.to_path_buf(),
+            entry: entry_path,
+        })
+    }
+
+    /// 兼容旧调用：按 Rust 单文件 / Cargo 项目解析。
     pub fn from_paths(
         code: Option<&Path>,
         project: Option<&Path>,
         selected_bin: Option<&str>,
     ) -> Result<Self> {
         match (code, project) {
-            (Some(path), None) => Ok(Self::SingleFile(path.to_path_buf())),
+            (Some(path), None) => Ok(Self::SingleFile {
+                language: Language::Rust,
+                path: path.to_path_buf(),
+            }),
             (None, Some(root)) => Ok(Self::CargoProject {
                 root: root.to_path_buf(),
                 selected_bin: selected_bin.map(str::to_owned),
@@ -39,10 +179,21 @@ impl SubmissionTarget {
         }
     }
 
+    /// 目标语言。
+    pub fn language(&self) -> Language {
+        match self {
+            Self::SingleFile { language, .. } | Self::CMakeProject { language, .. } => *language,
+            Self::CargoProject { .. } => Language::Rust,
+            Self::PythonProject { .. } => Language::Python,
+        }
+    }
+
     pub fn project_root(&self) -> Option<&Path> {
         match self {
-            Self::SingleFile(_) => None,
-            Self::CargoProject { root, .. } => Some(root),
+            Self::SingleFile { .. } => None,
+            Self::CargoProject { root, .. }
+            | Self::CMakeProject { root, .. }
+            | Self::PythonProject { root, .. } => Some(root),
         }
     }
 }
@@ -62,18 +213,37 @@ pub struct ExecutionLimits {
 pub struct DiagnosisRequest {
     pub target: SubmissionTarget,
     pub limits: ExecutionLimits,
+    /// 编译器 / 解释器路径与语言标准覆盖。
+    pub toolchain: ToolchainOverrides,
+}
+
+/// 外部用例的可执行调用；解释型语言是解释器 + 入口参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramInvocation {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl ProgramInvocation {
+    pub fn binary(path: impl Into<PathBuf>) -> Self {
+        Self {
+            program: path.into(),
+            args: Vec::new(),
+        }
+    }
 }
 
 pub struct CompiledSubmission {
     pub output: CompileOutput,
-    pub program: Option<PathBuf>,
-    _single_file_dir: Option<tempfile::TempDir>,
-    _cargo_build: Option<CargoBuildOutput>,
+    pub program: Option<ProgramInvocation>,
+    /// 保证临时产物在调用方使用期间仍存在（RAII 字段，不直接读取）。
+    #[allow(dead_code)]
+    pub(crate) keepalive: Vec<std::sync::Arc<tempfile::TempDir>>,
 }
 
 #[derive(Debug)]
 pub struct CompileAnalysis {
-    pub diagnostics: Vec<RustcDiagnostic>,
+    pub diagnostics: Vec<CompilerDiagnostic>,
     pub classified: Vec<Diagnostic>,
 }
 
@@ -94,18 +264,37 @@ pub struct TestExecution {
 pub struct DiagnosticEngine {
     request: DiagnosisRequest,
     interactive: bool,
+    backend: Box<dyn crate::languages::LanguageBackend>,
 }
 
 impl DiagnosticEngine {
+    /// 构造诊断引擎；工具链不可用时返回环境错误。
+    pub fn try_new(request: DiagnosisRequest) -> Result<Self> {
+        let interactive = std::io::stdin().is_terminal();
+        let backend = crate::languages::backend_for(&request, interactive)?;
+        Ok(Self {
+            request,
+            interactive,
+            backend,
+        })
+    }
+
     pub fn new(request: DiagnosisRequest) -> Self {
+        let interactive = std::io::stdin().is_terminal();
+        let backend = crate::languages::backend_for(&request, interactive)
+            .expect("语言后端构造失败在 try_new 中以错误返回");
         Self {
             request,
-            interactive: std::io::stdin().is_terminal(),
+            interactive,
+            backend,
         }
     }
 
     pub fn with_interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        let backend = crate::languages::backend_for(&self.request, interactive)
+            .expect("语言后端构造失败在 try_new 中以错误返回");
+        self.backend = backend;
         self
     }
 
@@ -113,64 +302,54 @@ impl DiagnosticEngine {
         &self.request
     }
 
+    pub fn language(&self) -> Language {
+        self.request.target.language()
+    }
+
+    pub fn check_toolchain(&self) -> Result<()> {
+        crate::languages::backend_for(&self.request, self.interactive)?;
+        Ok(())
+    }
+
     pub fn compile(&self, needs_binary: bool) -> Result<CompiledSubmission> {
-        let compiler = self.compiler();
-        match &self.request.target {
-            SubmissionTarget::SingleFile(source) => {
-                let artifact_dir = tempfile::tempdir()?;
-                let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-                let program = artifact_dir.path().join(format!("pada-{stem}"));
-                let output = compiler.compile_file(source, Some(&program))?;
-                Ok(CompiledSubmission {
-                    output,
-                    program: Some(program),
-                    _single_file_dir: Some(artifact_dir),
-                    _cargo_build: None,
-                })
+        if needs_binary {
+            self.backend.build()
+        } else {
+            Ok(CompiledSubmission {
+                output: self.backend.check()?,
+                program: None,
+                keepalive: Vec::new(),
+            })
+        }
+    }
+
+    /// 以显式覆盖的目标构建（CMake/Cargo 目标选择后重新构建）。
+    pub fn compile_with_target(
+        &self,
+        target: &str,
+        needs_binary: bool,
+    ) -> Result<CompiledSubmission> {
+        let mut request = self.request.clone();
+        match &mut request.target {
+            SubmissionTarget::CargoProject { selected_bin, .. } => {
+                *selected_bin = Some(target.to_owned());
             }
-            SubmissionTarget::CargoProject { root, selected_bin } if !needs_binary => {
-                Ok(CompiledSubmission {
-                    output: compiler.cargo_check(root)?,
-                    program: None,
-                    _single_file_dir: None,
-                    _cargo_build: None,
-                })
+            SubmissionTarget::CMakeProject {
+                selected_target, ..
+            } => {
+                *selected_target = Some(target.to_owned());
             }
-            SubmissionTarget::CargoProject { root, selected_bin } => {
-                let built = compiler.cargo_build(root, selected_bin.as_deref())?;
-                if !built.compile.success {
-                    return Ok(CompiledSubmission {
-                        output: built.compile.clone(),
-                        program: None,
-                        _single_file_dir: None,
-                        _cargo_build: Some(built),
-                    });
-                }
-                let program = match built.binaries.as_slice() {
-                    [binary] => binary.path.clone(),
-                    [] => {
-                        return Err(PadaError::Config(
-                            "Cargo 项目没有可运行的二进制目标，无法执行 stdin/stdout 测试".into(),
-                        ));
-                    }
-                    binaries => {
-                        let names = binaries
-                            .iter()
-                            .map(|binary| binary.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        return Err(PadaError::Config(format!(
-                            "Cargo 项目包含多个二进制目标（{names}）；请使用 --bin <名称> 选择"
-                        )));
-                    }
-                };
-                Ok(CompiledSubmission {
-                    output: built.compile.clone(),
-                    program: Some(program),
-                    _single_file_dir: None,
-                    _cargo_build: Some(built),
-                })
-            }
+            _ => return self.compile(needs_binary),
+        }
+        let backend = crate::languages::backend_for(&request, self.interactive)?;
+        if needs_binary {
+            backend.build()
+        } else {
+            Ok(CompiledSubmission {
+                output: backend.check()?,
+                program: None,
+                keepalive: Vec::new(),
+            })
         }
     }
 
@@ -181,15 +360,15 @@ impl DiagnosticEngine {
                 classified: Vec::new(),
             });
         }
-        let diagnostics = parse_diagnostics(&output.diagnostic_output());
+        let diagnostics = self.backend.parse_diagnostics(output);
         if diagnostics.is_empty() {
             let detail = if output.stderr.trim().is_empty() {
-                String::from("编译器未返回错误详情")
+                String::from("工具未返回错误详情")
             } else {
                 output.stderr.trim().chars().take(500).collect()
             };
             return Err(PadaError::Run(format!(
-                "编译工具异常退出（退出码：{}），且没有可解析的 Rust 诊断：{detail}",
+                "编译工具异常退出（退出码：{}），且没有可解析的诊断：{detail}",
                 output
                     .exit_code
                     .map(|code| code.to_string())
@@ -219,6 +398,7 @@ impl DiagnosticEngine {
                 diag: diagnostic.clone(),
                 classified: classified.clone(),
                 hint: generate_compile_hint(diagnostic, classified, level),
+                references: Vec::new(),
             });
         }
         report
@@ -233,8 +413,7 @@ impl DiagnosticEngine {
         let mut results = Vec::new();
         let mut native_total = 0;
         let mut native_passed = 0;
-        if let Some(project) = self.request.target.project_root() {
-            let native = self.compiler().cargo_test(project)?.results;
+        if let Some(native) = self.backend.native_tests()? {
             native_total = native.len();
             native_passed = native.iter().filter(|result| result.passed).count();
             results.extend(native);
@@ -246,7 +425,7 @@ impl DiagnosticEngine {
                 native_passed,
             });
         }
-        let program = compiled.program.as_deref().ok_or_else(|| {
+        let invocation = compiled.program.as_ref().ok_or_else(|| {
             PadaError::Config("没有可运行程序，无法执行 stdin/stdout 测试".into())
         })?;
         let limits = &self.request.limits;
@@ -259,11 +438,11 @@ impl DiagnosticEngine {
                 limits.run_memory_bytes,
                 limits.process_limit,
             );
-        if let Some(project) = self.request.target.project_root() {
-            runner = runner.with_workdir(project);
+        if let Some(workdir) = self.backend.workdir() {
+            runner = runner.with_workdir(workdir);
         }
         results.extend(TestRunner::with_runner(runner).run_tests_with_progress(
-            program,
+            invocation,
             tests,
             |a, b, c| {
                 on_case(a, b, c);
@@ -288,8 +467,8 @@ impl DiagnosticEngine {
         for pass in 1..=policy.verification_passes {
             on_pass(pass.into(), policy.verification_passes.into());
             let compiled = self.compile(!tests.is_empty())?;
-            let compile_consistent =
-                compile_signature(&compiled.output) == compile_signature(baseline_compile);
+            let compile_consistent = compile_signature(&compiled.output, self.backend.as_ref())
+                == compile_signature(baseline_compile, self.backend.as_ref());
             let mut tests_consistent = true;
             if compiled.output.success
                 && let Some(expected) = baseline_tests
@@ -309,27 +488,21 @@ impl DiagnosticEngine {
         Ok(outcomes)
     }
 
-    fn compiler(&self) -> CompilerTool {
-        let limits = &self.request.limits;
-        CompilerTool::new()
-            .with_interactive(self.interactive)
-            .with_timeout(limits.compile_timeout_secs)
-            .with_security(
-                limits.sandbox,
-                limits.max_output_bytes.saturating_mul(8),
-                limits.compile_memory_bytes,
-                // RLIMIT_NPROC 按真实用户而不是按进程树计数，会使并行诊断互相干扰。
-                // 编译阶段依靠沙箱 PID 隔离、内存和墙钟限制；进程额度仅用于学生程序。
-                None,
-            )
+    /// 供模型使用的源码上下文（按语言后端收集）。
+    pub fn source_context(&self) -> Result<String> {
+        self.backend.source_context()
     }
 }
 
-fn compile_signature(output: &CompileOutput) -> Vec<String> {
+fn compile_signature(
+    output: &CompileOutput,
+    backend: &dyn crate::languages::LanguageBackend,
+) -> Vec<String> {
     if output.success {
         return vec!["success".into()];
     }
-    parse_diagnostics(&output.diagnostic_output())
+    backend
+        .parse_diagnostics(output)
         .into_iter()
         .map(|diagnostic| {
             format!(
@@ -356,3 +529,6 @@ fn test_signature(results: &[TestResult]) -> Vec<(&str, bool, &str, &str, Option
         })
         .collect()
 }
+
+// 兼容旧测试与调用点的导出。
+pub use crate::tools::compiler::{CargoBinary, CargoBuildOutput};

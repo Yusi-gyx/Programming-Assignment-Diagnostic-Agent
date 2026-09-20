@@ -162,6 +162,11 @@ impl SolutionHintService {
                         &entry.hint.content,
                         &profile_summary,
                         self.policy,
+                        &entry
+                            .references
+                            .iter()
+                            .map(|reference| reference.url.clone())
+                            .collect::<Vec<_>>(),
                     )
                 };
             let key = serde_json::json!(messages).to_string();
@@ -235,6 +240,20 @@ impl SolutionHintService {
                     } else {
                         format_model_output(&response.content)
                     };
+                    // 知识库引用校验：模型输出中的 URL 只能来自本次检索返回的来源。
+                    if !entry.references.is_empty() {
+                        let allowed = entry
+                            .references
+                            .iter()
+                            .map(|reference| reference.url.clone())
+                            .collect::<Vec<_>>();
+                        if crate::agent::llm::validate_model_citations(&content, &allowed) > 0 {
+                            record_citation_validation_rejection(session, &content);
+                            println!("模型提示包含未经检索确认的资料链接，已拒绝该回复。");
+                            streamed.compile.retain(|i| *i != index);
+                            continue;
+                        }
+                    }
                     if validate_anchor && !streamed.paginated {
                         print!("\n{}", compile_prefixes[index]);
                         if colored {
@@ -395,6 +414,19 @@ fn record_cache_hit(session: &mut Session, level: HintLevel) {
     );
 }
 
+/// 记录知识库引用校验拒绝：模型输出了未经检索确认的 URL。
+fn record_citation_validation_rejection(session: &mut Session, content: &str) {
+    let preview: String = content.chars().take(200).collect();
+    session.add_step(
+        StepBuilder::new(session.step_count())
+            .decision(AgentDecision::new(
+                "kb_citation_validation",
+                format!("模型输出包含未在本次检索结果中的资料链接，已拒绝：{preview}"),
+            ))
+            .build(),
+    );
+}
+
 fn record_location_validation_rejection(session: &mut Session, error: &crate::error::PadaError) {
     session.add_step(
         StepBuilder::new(session.step_count())
@@ -533,7 +565,7 @@ pub fn format_model_output(content: &str) -> String {
 
 fn parse_anchored_compile_hint(
     response: &str,
-    diag: &crate::analysis::error_parser::RustcDiagnostic,
+    diag: &crate::analysis::error_parser::CompilerDiagnostic,
 ) -> crate::error::Result<String> {
     #[derive(serde::Deserialize)]
     struct AnchoredHint {

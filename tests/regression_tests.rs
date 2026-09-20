@@ -4,7 +4,7 @@ use pada::agent::llm::{LlmClient, StreamText, parse_stream_response_with_callbac
 use pada::analysis::classifier::classify_compile_diagnostic;
 use pada::analysis::error_parser::{SourceLocation, parse_diagnostics};
 use pada::history::{AgentDecision, Session, SessionContext, StepBuilder};
-use pada::models::{HintLevel, KnowledgePoint};
+use pada::models::{HintLevel, KnowledgePoint, RustKnowledgePoint};
 use pada::tools::{compiler::CompilerTool, test_gen::parse_test_cases};
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::sync::atomic::AtomicBool;
@@ -23,7 +23,7 @@ fn cargo_module_error_maps_without_a_model() {
     assert!(error.spans.iter().any(|span| span.is_primary));
     assert_eq!(
         classify_compile_diagnostic(error).knowledge_points,
-        vec![KnowledgePoint::TypeSystem]
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem)]
     );
     let source = project_sources(&root).unwrap();
     let relevant = relevant_source(&source, error.location.as_ref());

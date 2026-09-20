@@ -7,7 +7,7 @@ use crate::config::effort::{EffortMode, EffortPolicy};
 use crate::config::model::ModelConfig;
 use crate::error::{PadaError, Result};
 use crate::history::{AgentDecision, LlmExchange, Session, StepBuilder};
-use crate::models::{Assignment, Diagnostic, KnowledgePoint, TestResult};
+use crate::models::{Assignment, Diagnostic, KnowledgePoint, RustKnowledgePoint, TestResult};
 use crate::telemetry::{UsageRecord, UsageTracker};
 use serde::Deserialize;
 use std::io::IsTerminal;
@@ -17,6 +17,7 @@ pub struct TestKnowledgeMapper {
     config: Option<ModelConfig>,
     model: Option<Arc<dyn ChatModel>>,
     policy: EffortPolicy,
+    language: crate::language::Language,
     cache: std::cell::RefCell<std::collections::HashMap<String, Vec<Diagnostic>>>,
 }
 
@@ -33,6 +34,7 @@ impl TestKnowledgeMapper {
             config,
             model,
             policy,
+            language: crate::language::Language::Rust,
             cache: Default::default(),
         }
     }
@@ -42,8 +44,15 @@ impl TestKnowledgeMapper {
             config: Some(config),
             model: Some(Arc::from(model)),
             policy: EffortPolicy::for_mode(EffortMode::Medium),
+            language: crate::language::Language::Rust,
             cache: Default::default(),
         }
+    }
+
+    /// 指定诊断语言；非 Rust 语言的模型映射只能选择该语言的知识点。
+    pub fn with_language(mut self, language: crate::language::Language) -> Self {
+        self.language = language;
+        self
     }
 
     pub fn map_failures(
@@ -69,7 +78,7 @@ impl TestKnowledgeMapper {
         let full_source = source_context;
         let source_context =
             crate::agent::context::limit_source(source_context, self.policy.source);
-        let messages = mapping_messages(assignment, &source_context, failures);
+        let messages = mapping_messages(assignment, &source_context, failures, self.language);
         let key = serde_json::json!({"messages": messages, "failures": failures, "full_source": full_source}).to_string();
         if let Some(mapped) = self.cache.borrow().get(&key) {
             session.add_step(
@@ -99,7 +108,7 @@ impl TestKnowledgeMapper {
         };
         let mapped = response
             .ensure_complete()
-            .and_then(|()| parse_mapping_response(&response.content, failures));
+            .and_then(|()| parse_mapping_response(&response.content, failures, self.language));
         record_exchange(session, tracker, config, messages, response);
         if let Ok(mapped) = &mapped {
             let mut cache = self.cache.borrow_mut();
@@ -116,6 +125,7 @@ pub fn mapping_messages(
     assignment: &Assignment,
     source_context: &str,
     failures: &[TestResult],
+    language: crate::language::Language,
 ) -> Vec<ChatMessage> {
     let cases = failures
         .iter()
@@ -131,12 +141,13 @@ pub fn mapping_messages(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    let points = crate::models::knowledge_point_model_labels(language).join(", ");
     vec![
-        ChatMessage::system(
-            "你负责把 Rust 程序的黑盒测试失败映射到知识点。只输出 JSON，不要给修改方案。knowledge_points 只能使用：TypeSystem, Mutability, Syntax, NameResolution, Ownership, Borrowing, Lifetime, Trait, Generic, Iterator, Option, Result, PatternMatching, Collection, ErrorHandling, AlgorithmLogic。每个失败最多选择 3 个最相关知识点；证据不足时使用 AlgorithmLogic。格式：{\"mappings\":[{\"index\":0,\"knowledge_points\":[\"Iterator\"]}]}。",
-        ),
+        ChatMessage::system(format!(
+            "你负责把 {language} 程序的黑盒测试失败映射到知识点。只输出 JSON，不要给修改方案。knowledge_points 只能使用：{points}。每个失败最多选择 3 个最相关知识点；证据不足时使用 AlgorithmLogic。格式：{{\"mappings\":[{{\"index\":0,\"knowledge_points\":[\"AlgorithmLogic\"]}}]}}。",
+        )),
         ChatMessage::user(format!(
-            "题目：{}\n{}\n\nRust 提交：\n```rust\n{}\n```\n\n失败用例：\n{}",
+            "题目：{}\n{}\n\n{language} 提交：\n```\n{}\n```\n\n失败用例：\n{}",
             assignment.title, assignment.description, source_context, cases
         )),
     ]
@@ -160,7 +171,11 @@ struct MappingItem {
     knowledge_points: Vec<String>,
 }
 
-pub fn parse_mapping_response(content: &str, failures: &[TestResult]) -> Result<Vec<Diagnostic>> {
+pub fn parse_mapping_response(
+    content: &str,
+    failures: &[TestResult],
+    language: crate::language::Language,
+) -> Result<Vec<Diagnostic>> {
     let cleaned = crate::agent::solution::format_model_output(content);
     let payload = parse_mapping_payload(&cleaned).ok_or_else(|| {
         let preview = content.trim().chars().take(300).collect::<String>();
@@ -183,7 +198,7 @@ pub fn parse_mapping_response(content: &str, failures: &[TestResult]) -> Result<
         };
         let mut points = Vec::new();
         for label in item.knowledge_points {
-            if let Some(point) = parse_knowledge_point(&label)
+            if let Some(point) = parse_knowledge_point(&label, language)
                 && !points.contains(&point)
                 && points.len() < 3
             {
@@ -204,50 +219,79 @@ pub fn parse_mapping_response(content: &str, failures: &[TestResult]) -> Result<
     Ok(diagnostics)
 }
 
-fn parse_knowledge_point(label: &str) -> Option<KnowledgePoint> {
+fn parse_knowledge_point(
+    label: &str,
+    language: crate::language::Language,
+) -> Option<KnowledgePoint> {
+    // 非语言标签直接按 KnowledgePoint::from_label 解析（带命名空间前缀）
+    if let Some(point) = KnowledgePoint::from_label(label.trim())
+        && point.language() == language
+    {
+        return Some(point);
+    }
+    match language {
+        crate::language::Language::Rust => parse_rust_knowledge_point(label),
+        _ => parse_variant_label(label, language),
+    }
+}
+
+fn parse_variant_label(label: &str, language: crate::language::Language) -> Option<KnowledgePoint> {
+    let prefixed = format!("{language}:{label}");
+    KnowledgePoint::from_label(&prefixed)
+}
+
+fn parse_rust_knowledge_point(label: &str) -> Option<KnowledgePoint> {
     match label.trim() {
-        "类型系统" => return Some(KnowledgePoint::TypeSystem),
-        "变量与可变性" | "可变性" => return Some(KnowledgePoint::Mutability),
-        "语法" => return Some(KnowledgePoint::Syntax),
-        "名称解析" | "模块" => return Some(KnowledgePoint::NameResolution),
-        "所有权" => return Some(KnowledgePoint::Ownership),
-        "借用" | "可变借用" => return Some(KnowledgePoint::Borrowing),
-        "生命周期" => return Some(KnowledgePoint::Lifetime),
-        "泛型" => return Some(KnowledgePoint::Generic),
-        "特征" => return Some(KnowledgePoint::Trait),
-        "迭代器" => return Some(KnowledgePoint::Iterator),
-        "可选值" => return Some(KnowledgePoint::Option),
-        "结果" => return Some(KnowledgePoint::Result),
-        "模式匹配" => return Some(KnowledgePoint::PatternMatching),
-        "集合" => return Some(KnowledgePoint::Collection),
-        "错误处理" => return Some(KnowledgePoint::ErrorHandling),
-        "算法逻辑" => return Some(KnowledgePoint::AlgorithmLogic),
+        "类型系统" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem)),
+        "变量与可变性" | "可变性" => {
+            return Some(KnowledgePoint::Rust(RustKnowledgePoint::Mutability));
+        }
+        "语法" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Syntax)),
+        "名称解析" | "模块" => {
+            return Some(KnowledgePoint::Rust(RustKnowledgePoint::NameResolution));
+        }
+        "所有权" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Ownership)),
+        "借用" | "可变借用" => {
+            return Some(KnowledgePoint::Rust(RustKnowledgePoint::Borrowing));
+        }
+        "生命周期" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Lifetime)),
+        "泛型" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Generic)),
+        "特征" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Trait)),
+        "迭代器" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Iterator)),
+        "可选值" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Option)),
+        "结果" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Result)),
+        "模式匹配" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching)),
+        "集合" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::Collection)),
+        "错误处理" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling)),
+        "算法逻辑" => return Some(KnowledgePoint::Rust(RustKnowledgePoint::AlgorithmLogic)),
         _ => {}
     }
     match label.trim().to_ascii_lowercase().as_str() {
-        "typesystem" | "type_system" | "type system" => Some(KnowledgePoint::TypeSystem),
-        "mutability" => Some(KnowledgePoint::Mutability),
-        "syntax" => Some(KnowledgePoint::Syntax),
+        "typesystem" | "type_system" | "type system" => {
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem))
+        }
+        "mutability" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Mutability)),
+        "syntax" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Syntax)),
         "nameresolution" | "name_resolution" | "name resolution" | "module" | "modules" => {
-            Some(KnowledgePoint::NameResolution)
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::NameResolution))
         }
-        "ownership" => Some(KnowledgePoint::Ownership),
-        "borrowing" | "borrow" => Some(KnowledgePoint::Borrowing),
-        "lifetime" => Some(KnowledgePoint::Lifetime),
-        "trait" => Some(KnowledgePoint::Trait),
-        "generic" | "generics" => Some(KnowledgePoint::Generic),
-        "iterator" | "iterators" => Some(KnowledgePoint::Iterator),
-        "option" => Some(KnowledgePoint::Option),
-        "result" => Some(KnowledgePoint::Result),
+        "ownership" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Ownership)),
+        "borrowing" | "borrow" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Borrowing)),
+        "lifetime" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Lifetime)),
+        "trait" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Trait)),
+        "generic" | "generics" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Generic)),
+        "iterator" | "iterators" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Iterator)),
+        "option" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Option)),
+        "result" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Result)),
         "patternmatching" | "pattern_matching" | "pattern matching" => {
-            Some(KnowledgePoint::PatternMatching)
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching))
         }
-        "collection" | "collections" => Some(KnowledgePoint::Collection),
+        "collection" | "collections" => Some(KnowledgePoint::Rust(RustKnowledgePoint::Collection)),
         "errorhandling" | "error_handling" | "error handling" => {
-            Some(KnowledgePoint::ErrorHandling)
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling))
         }
         "algorithmlogic" | "algorithm_logic" | "algorithm logic" => {
-            Some(KnowledgePoint::AlgorithmLogic)
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::AlgorithmLogic))
         }
         _ => None,
     }

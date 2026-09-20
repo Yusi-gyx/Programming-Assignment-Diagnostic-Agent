@@ -16,16 +16,20 @@ fn fixture(relative: &str) -> PathBuf {
 
 fn engine(path: &str) -> DiagnosticEngine {
     DiagnosticEngine::new(DiagnosisRequest {
-        target: SubmissionTarget::SingleFile(fixture(path)),
+        target: SubmissionTarget::SingleFile {
+            language: pada::language::Language::Rust,
+            path: fixture(path),
+        },
         limits: ExecutionLimits {
             sandbox: SandboxMode::Off,
             compile_timeout_secs: 10,
             run_timeout_secs: 2,
-            compile_memory_bytes: Some(1024 * 1024 * 1024),
+            compile_memory_bytes: Some(4 * 1024 * 1024 * 1024),
             run_memory_bytes: Some(128 * 1024 * 1024),
             process_limit: Some(32),
             max_output_bytes: 64 * 1024,
         },
+        toolchain: Default::default(),
     })
     .with_interactive(false)
 }
@@ -36,7 +40,7 @@ fn engine_owns_temporary_program_through_test_execution() {
     let compiled = engine.compile(true).unwrap();
     assert!(compiled.output.success, "{}", compiled.output.stderr);
     let program = compiled.program.clone().unwrap();
-    assert!(program.is_file());
+    assert!(program.program.is_file());
 
     let execution = engine
         .run_tests(
@@ -47,7 +51,7 @@ fn engine_owns_temporary_program_through_test_execution() {
         .unwrap();
     assert!(execution.results[0].passed);
     drop(compiled);
-    assert!(!program.exists());
+    assert!(!program.program.exists());
 }
 
 #[test]

@@ -855,6 +855,7 @@ const WEB_PAGE: &str = r#"<!doctype html>
     .section-divider,.diagnostic-summary,.diagnostic-value,.progress-label,.output-line,.raw-output,.code-output,.output-notice,.prompt-tail { font-size:var(--output-font-size) }
     .output-line.heading { font-size:calc(var(--output-font-size) + 2px) }
     .diagnostic-badge,.progress-count,.code-language { font-size:max(8px,calc(var(--output-font-size) - 2px)) }
+.diagnostic-link { color:var(--accent,#7aa2f7); text-decoration:underline; word-break:break-all }
     .diagnostic-code,.diagnostic-key,.progress-detail,.summary-title,.summary-line,.prompt-label,.output-line code,.diagnostic-value code,.diagnostic-summary code,.prompt-tail code { font-size:max(9px,calc(var(--output-font-size) - 1px)) }
     .statistics-resizer { position:relative; min-height:0; cursor:col-resize; touch-action:none; background:var(--surface) }.statistics-resizer::after { content:""; position:absolute; top:0; bottom:0; left:3px; width:1px; background:var(--line) }.statistics-resizer:hover::after,.statistics-resizer.dragging::after,.statistics-resizer:focus-visible::after { left:2px; width:3px; background:var(--accent) }
     .statistics-panel { min-width:0; min-height:0; overflow:auto; padding:15px 13px; background:var(--surface); scrollbar-color:var(--line-strong) transparent }
@@ -976,7 +977,7 @@ const WEB_PAGE: &str = r#"<!doctype html>
 <main class="app-shell">
   <header class="topbar">
     <div class="brand-mark" aria-hidden="true">P</div>
-    <div class="brand-copy"><h1 class="brand">PADA</h1><p class="brand-subtitle">Rust 编程作业诊断工作台</p></div>
+    <div class="brand-copy"><h1 class="brand">PADA</h1><p class="brand-subtitle">多语言编程作业诊断工作台</p></div>
     <div class="topbar-note"><span class="lock">●</span>本地会话 · 代码不会上传到 Web 服务</div>
     <div class="theme-picker" role="group" aria-label="界面主题">
       <button data-theme-choice="light" onclick="setThemePreference('light')" title="浅色主题"><span class="theme-icon">☀</span><span class="theme-label">浅色</span></button>
@@ -999,11 +1000,12 @@ const WEB_PAGE: &str = r#"<!doctype html>
         <button id="learning-open" class="learning-action" type="button" onclick="openLearningProfile()"><span class="action-icon">◫</span><span class="action-copy"><strong>当前学习进度</strong><small>查看知识点掌握度与练习记录</small></span><span aria-hidden="true">↗</span></button>
       </div>
       <div class="panel-section">
-        <div class="section-heading"><h2>快速诊断</h2><span class="section-kicker">Rust</span></div>
+        <div class="section-heading"><h2>快速诊断</h2><span class="section-kicker">Rust / C / C++ / Python</span></div>
         <div class="field"><label for="problem">题目路径</label><input id="problem" spellcheck="false" placeholder="problem.md"></div>
-        <div class="field"><label for="submission">提交路径</label><input id="submission" spellcheck="false" placeholder="main.rs 或 Cargo 项目目录"></div>
+        <div class="field"><label for="submission">提交路径</label><input id="submission" spellcheck="false" placeholder="main.rs / main.c / main.py 或项目目录"></div>
         <div class="field-row">
-          <div class="field"><label for="kind">提交类型</label><select id="kind"><option value="--code">Rust 单文件</option><option value="--project">Cargo 项目</option></select></div>
+          <div class="field"><label for="language">语言</label><select id="language"><option value="auto">自动识别</option><option value="rust">Rust</option><option value="c">C</option><option value="cpp">C++</option><option value="python">Python</option></select></div>
+          <div class="field"><label for="kind">提交类型</label><select id="kind"><option value="--code">单文件</option><option value="--project">项目目录</option></select></div>
           <div class="field"><label for="hint">初始提示</label><select id="hint"><option value="1">Level 1 · 类别</option><option value="2">Level 2 · 位置</option><option value="3">Level 3 · 知识点</option><option value="4">Level 4 · 方向</option><option value="5">Level 5 · 参考</option></select></div>
         </div>
         <div class="field"><label for="tests">测试文件 <span class="section-kicker">可选</span></label><input id="tests" spellcheck="false" placeholder="tests.json"></div>
@@ -1015,7 +1017,7 @@ const WEB_PAGE: &str = r#"<!doctype html>
           <div class="advanced-body">
             <label for="args">参数</label>
             <div class="inline-run"><input id="args" spellcheck="false" placeholder="replay 1"><button onclick="runAdvanced()">运行</button></div>
-            <p class="helper">支持预算、沙箱、effort、报告和回放等参数；不接受 web 与 --data-dir。</p>
+            <p class="helper">支持预算、沙箱、effort、语言（--language/--entry/--target）、报告和回放等参数；不接受 web 与 --data-dir。</p>
           </div>
         </details>
       </div>
@@ -1197,7 +1199,7 @@ function renderFullTranscript(output,truncated=false){
     const divider=line.match(/^━+\s*(.*?)\s*━+$/);if(divider){if(divider[1])stack.append(element('div','section-divider',divider[1]));index++;continue}
     const diagnostic=line.match(/^\[(编译错误|测试失败|运行错误)\]\s*(.*)$/);if(diagnostic){
       const card=element('article','diagnostic-card'),head=element('div','diagnostic-head'),parsed=diagnostic[2].match(/^(.*?)\s+(E\d{4})\s+\((.*)\)$/),code=parsed?.[2]||diagnostic[2].match(/\bE\d{4}\b/)?.[0],summary=parsed?.[3]||diagnostic[2],body=element('div','diagnostic-body');head.append(element('span','diagnostic-badge',diagnostic[1]));if(code)head.append(element('span','diagnostic-code',code));head.append(richElement('div','diagnostic-summary',summary));card.append(head);if(parsed){const location=element('div','diagnostic-row');location.append(element('span','diagnostic-key','位置'),element('span','diagnostic-value',parsed[1]));body.append(location)}index++;
-      while(index<lines.length&&/^\s+\S/.test(lines[index])){const detail=lines[index].trim(),pair=detail.match(/^([^：:]{1,14})[：:]\s*(.*)$/);if(pair){const row=element('div','diagnostic-row');row.append(element('span','diagnostic-key',pair[1]),richElement('span','diagnostic-value',pair[2]));body.append(row)}else body.append(richElement('div','diagnostic-value',detail));index++}if(body.childNodes.length)card.append(body);stack.append(card);continue
+      while(index<lines.length&&/^\s+\S/.test(lines[index])){const detail=lines[index].trim(),pair=detail.match(/^([^：:]{1,14})[：:]\s*(.*)$/);if(pair){const row=element('div','diagnostic-row');const value=element('span','diagnostic-value');const urlMatch=pair[2].match(/^(.*?)\s*(https?:\/\/\S+?)(?:（(.*?))?$/);if(urlMatch){if(urlMatch[1])value.append(document.createTextNode(urlMatch[1]));const link=element('a','diagnostic-link');link.href=urlMatch[2];link.target='_blank';link.rel='noopener noreferrer';link.textContent=urlMatch[2];value.append(link);if(urlMatch[3])value.append(document.createTextNode('（'+urlMatch[3]))}else value.append(richElement('span','',pair[2]));row.append(element('span','diagnostic-key',pair[1]),value);body.append(row)}else body.append(richElement('div','diagnostic-value',detail));index++}if(body.childNodes.length)card.append(body);stack.append(card);continue
     }
     const progress=line.match(/^▶\s+\[(\d+)\/(\d+)\]\s+(.+?)(?:\s{2,}(.+))?$/);if(progress){const current=Number(progress[1]),total=Number(progress[2]),row=element('div','progress-row'),main=element('div','progress-main'),track=element('span','progress-track'),fill=element('span','progress-fill');fill.style.width=Math.min(100,current/total*100)+'%';track.append(fill);main.append(element('span','progress-label',progress[3]),track);row.append(element('span','progress-count',`${current}/${total}`),main,element('span','progress-detail',progress[4]||''));stack.append(row);index++;continue}
     if(line.startsWith('┌─')||line.startsWith('╭─')){const rounded=line.startsWith('╭'),end=rounded?'╰':'└',title=line.replace(/^[┌╭]─\s*/,'').replace(/─+[┐╮]?$/,'').trim(),content=[];index++;while(index<lines.length&&!lines[index].startsWith(end)){const text=lines[index].replace(/^[│]\s?/,'').trimEnd();if(text)content.push(text);index++}if(index<lines.length)index++;if(title.includes('统计')){appendStatistics(title,content);continue}if(title.includes('导师会话')){const hint=content.find(text=>text.startsWith('Hint '));updateSessionContext(hint?`导师模式 · ${hint}`:'导师模式');continue}const card=element('div','summary-card'),body=element('div','summary-lines');card.append(element('div','summary-title',title||'会话信息'));for(const text of content)body.append(element('div','summary-line',text));card.append(body);stack.append(card);continue}
@@ -1231,7 +1233,7 @@ async function poll(){if(!session)return;try{const data=await request('/api/sess
 async function sendLine(value){if(['/progress','/process','progress','process'].includes(value.trim().toLowerCase())){await openLearningProfile();return true}if(!session){toast('请先开始或恢复一个会话');return false}enableInput(false);setStatus('处理中','running');try{await request('/api/sessions/'+session+'/input',{method:'POST',body:JSON.stringify({input:value})});await poll();return true}catch(e){await poll();toast(e.message);return false}}
 async function sendInput(event){event.preventDefault();const value=input.value.trim();if(await sendLine(value)){input.value='';showSuggestions()}if(!input.disabled&&document.getElementById('learning-overlay').hidden)input.focus()}
 async function terminate(showNotice=true){if(!session)return;try{await request('/api/sessions/'+session,{method:'DELETE'})}catch(_){}clearInterval(timer);session=null;sessionReadOnly=false;sessionLabel.textContent='idle';enableInput(false);setStatus('已终止');updateSessionContext('会话已终止');if(showNotice)toast('会话已强制终止')}
-function diagnose(){const problem=document.getElementById('problem').value.trim(),submission=document.getElementById('submission').value.trim();if(!problem||!submission){toast('请填写题目路径和提交路径');return}const args=['diagnose','--problem',problem,document.getElementById('kind').value,submission,'--hint',document.getElementById('hint').value];const tests=document.getElementById('tests').value.trim();if(tests)args.push('--tests',tests);start(args)}
+function diagnose(){const problem=document.getElementById('problem').value.trim(),submission=document.getElementById('submission').value.trim();if(!problem||!submission){toast('请填写题目路径和提交路径');return}const args=['diagnose','--problem',problem,document.getElementById('kind').value,submission,'--language',document.getElementById('language').value,'--hint',document.getElementById('hint').value];const tests=document.getElementById('tests').value.trim();if(tests)args.push('--tests',tests);start(args)}
 function runAdvanced(){const value=document.getElementById('args').value.trim();if(!value){toast('请输入 CLI 参数');return}start(splitArgs(value))}
 function splitArgs(value){const result=[];let current='',quote=null;for(let i=0;i<value.length;i++){const c=value[i];if(quote){if(c===quote)quote=null;else current+=c}else if(c==='"'||c==="'")quote=c;else if(/\s/.test(c)){if(current){result.push(current);current=''}}else current+=c}if(current)result.push(current);return result}
 function chooseSuggestion(index=activeSuggestion){const row=suggestions.children[index];if(!row)return;input.value=row.querySelector('code').textContent+' ';suggestions.hidden=true;input.focus()}

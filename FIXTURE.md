@@ -180,3 +180,31 @@
 6. [x] [#2 残余] 4 例「最小一行补丁」已拦截；补充多个「通用示例不误拦」对照用例。
 7. [ ] [#6 可选] 高频失败模式（如「全负输入失败」→ 初始值边界）的确定性启发式关联。
 8. [ ] [#7 可选] 补充「只有 warning」提交的专项评测用例。
+
+
+## 多语言测试样例（2026-09 多语言升级新增）
+
+`tests/fixtures/` 下按语言划分，单元测试不依赖真实工具链（解析器测试
+直接使用字符串 fixture；后端测试先探测环境，不可用时 eprintln 跳过）：
+
+| 目录 | 内容 |
+|---|---|
+| `rust/` | 既有所有权、借用、Option、迭代器、模式匹配、运行时异常、逻辑错误与 Cargo 项目回归 |
+| `c/syntax/` | 缺分号的语法错误（GCC/Clang 文本诊断解析） |
+| `c/pointers/` | 指针初始化类型错误（映射 C::Pointers） |
+| `c/runnable/` | 可运行的 stdin/stdout 求和程序 |
+| `c/undefined_symbol.c` | 链接期 undefined reference（无位置诊断） |
+| `c/cmake/multi_target/` | CMake 多可执行目标（歧义拒绝 + `--target` 选择） |
+| `cpp/syntax/` | 缺分号 |
+| `cpp/templates/` | `push_back("string")` 模板/类型错误（映射 Cpp 命名空间知识点） |
+| `cpp/runnable/` | 可运行程序 |
+| `cpp/cmake/hello/` | CMake C++ 单目标项目 |
+| `python/syntax/` | 未闭合括号的 SyntaxError |
+| `python/indentation/` | 缩进不一致的 IndentationError（py_compile `Sorry:` 简式） |
+| `python/runtime/` | 运行时 ZeroDivisionError（runtime_error 证据） |
+| `python/project/` | 入口项目与 pytest 项目（声明 pytest、`--entry` 选择入口） |
+| `kb/` | 知识库固定 fixture（manifest + chunks，含错误码块与重复块），测试不依赖公网 |
+
+对应测试：`tests/language_tests.rs`（识别与歧义拒绝）、
+`tests/native_backend_tests.rs`、`tests/python_backend_tests.rs`、
+`tests/compat_tests.rs`（旧 Rust 会话/画像兼容加载）、`tests/kb_tests.rs`。

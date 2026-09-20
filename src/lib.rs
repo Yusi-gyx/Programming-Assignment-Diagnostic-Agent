@@ -15,6 +15,8 @@
 //! - [`telemetry`]:R6 token / 成本统计（后续步骤实现）
 
 pub mod error;
+pub mod language;
+pub mod languages;
 pub mod models;
 pub mod report;
 pub mod tools;
@@ -23,6 +25,7 @@ pub mod agent;
 pub mod analysis;
 pub mod config;
 pub mod history;
+pub mod kb;
 pub mod memory;
 pub mod storage;
 pub mod telemetry;

@@ -1,0 +1,25 @@
+{
+  "sources": [
+    {
+      "id": "rust-official:The Rust Programming Language",
+      "name": "The Rust Programming Language",
+      "url": "https://doc.rust-lang.org/stable/book/print.html",
+      "license": "MIT OR Apache-2.0",
+      "version": "Thu, 03 Sep 2026 12:57:22 GMT",
+      "synced_at": 1760000000,
+      "chunks": 2,
+      "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "id": "rust-official:error-index",
+      "name": "rustc Error Index",
+      "url": "https://doc.rust-lang.org/error_codes/error-index.html",
+      "license": "MIT OR Apache-2.0",
+      "version": "Thu, 03 Sep 2026 13:00:45 GMT",
+      "synced_at": 1760000000,
+      "chunks": 1,
+      "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "generated_at": 1760000000
+}

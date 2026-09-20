@@ -39,7 +39,7 @@ use crate::config::effort::{EffortMode, EffortPolicy, SourceScope};
 use crate::config::model::{ModelConfig, ReasoningProtocol};
 use crate::error::{PadaError, Result};
 use crate::{
-    analysis::error_parser::{DiagnosticSpan, RustcDiagnostic},
+    analysis::error_parser::{CompilerDiagnostic, DiagnosticSpan},
     analysis::hint::{error_category_text, format_location, knowledge_point_text},
     models::{Assignment, Diagnostic, HintLevel, TestResult},
 };
@@ -139,7 +139,7 @@ fn ceil_char_boundary(content: &str, mut index: usize) -> usize {
 pub fn compile_hint_messages(
     assignment: &Assignment,
     source_context: &str,
-    diag: &RustcDiagnostic,
+    diag: &CompilerDiagnostic,
     classified: &Diagnostic,
     level: HintLevel,
     deterministic_hint: &str,
@@ -154,6 +154,7 @@ pub fn compile_hint_messages(
         deterministic_hint,
         profile_summary,
         EffortPolicy::for_mode(EffortMode::Medium),
+        &[],
     )
 }
 
@@ -161,12 +162,13 @@ pub fn compile_hint_messages(
 pub fn compile_hint_messages_with_policy(
     assignment: &Assignment,
     source_context: &str,
-    diag: &RustcDiagnostic,
+    diag: &CompilerDiagnostic,
     classified: &Diagnostic,
     level: HintLevel,
     deterministic_hint: &str,
     profile_summary: &str,
     policy: EffortPolicy,
+    references: &[String],
 ) -> Vec<ChatMessage> {
     // Level 4 优先使用 rustc span 作证据；附近源码只保留小窗口，
     // 避免同一文件中的无关函数成为模型的注意力干扰项。
@@ -186,24 +188,25 @@ pub fn compile_hint_messages_with_policy(
     let points = classified
         .knowledge_points
         .iter()
-        .map(|point| knowledge_point_text(*point))
+        .map(|point| knowledge_point_text(point))
         .collect::<Vec<_>>()
         .join("、");
     let evidence = compile_diagnostic_evidence(diag, level);
+    let language = diag.language;
     let location_contract = if level == HintLevel::Direction && evidence.primary_id.is_some() {
         "只输出一个 JSON 对象且首字符必须是 `{`，不要使用 Markdown 代码围栏或添加解释。格式：{\"anchor\":\"P0\",\"related_spans\":[],\"content\":\"Markdown 提示\"}。anchor 必须是证据中的主位置 ID；related_spans 只能包含已给出的关联位置 ID，可为空；content 必须在“错误锚点”中显式引用 [anchor]，其中换行使用 JSON 转义。"
     } else {
         ""
     };
-    vec![
+    let mut messages = vec![
         ChatMessage::system(format!(
-            "你是 Rust 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}\n{}",
+            "你是 {language} 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}\n{}",
             hint_level_instruction(level),
             location_contract,
             profile_summary
         )),
         ChatMessage::user(format!(
-            "题目：{}\n题目描述：\n{}\n\n提交内容：\n```rust\n{}\n```\n\n诊断证据（位置 ID 由 Rust 确定）：\n{}\n\n错误类别：{}\n错误位置：{}\n错误码：{}\n错误消息：{}\n相关知识点：{}\nRust 基础提示：{}{}",
+            "题目：{}\n题目描述：\n{}\n\n提交内容：\n```\n{}\n```\n\n诊断证据（位置 ID 由程序确定）：\n{}\n\n错误类别：{}\n错误位置：{}\n错误码：{}\n错误消息：{}\n相关知识点：{}\n{language} 基础提示：{}{}",
             assignment.title,
             assignment.description,
             source_context,
@@ -227,7 +230,43 @@ pub fn compile_hint_messages_with_policy(
                 format!("\n\n再次确认输出协议：{location_contract}")
             },
         )),
-    ]
+    ];
+    // 知识库来源注入：只允许引用本次检索返回的 URL，程序侧校验输出引用。
+    if !references.is_empty() {
+        messages.push(ChatMessage::system(format!(
+            "可参考的官方资料来源（只允许引用下列 URL，禁止编造其他链接）：\n{}",
+            references
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )));
+    }
+    messages
+}
+
+/// 校验模型输出中的 URL 引用只来自允许列表；返回被移除的非法引用数。
+/// 不修改原文中的其他内容（链接本身由调用方决定是否展示）。
+pub fn validate_model_citations(content: &str, allowed: &[String]) -> usize {
+    let mut removed = 0;
+    for (start, _) in content
+        .match_indices("https://")
+        .chain(content.match_indices("http://"))
+    {
+        let url: String = content[start..]
+            .chars()
+            .take_while(|c| {
+                !c.is_whitespace() && !matches!(c, '）' | ')' | '】' | ']' | '"' | '\'' | '<')
+            })
+            .collect();
+        if url.is_empty() {
+            continue;
+        }
+        if !allowed.iter().any(|candidate| candidate == &url) {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// 构造测试失败的模型增强提示请求。
@@ -243,17 +282,22 @@ pub fn test_hint_messages(
     let points = classified
         .knowledge_points
         .iter()
-        .map(|point| knowledge_point_text(*point))
+        .map(|point| knowledge_point_text(point))
         .collect::<Vec<_>>()
         .join("、");
-    vec![
+    let language = classified
+        .knowledge_points
+        .first()
+        .map(|point| point.language())
+        .unwrap_or_default();
+    let messages = vec![
         ChatMessage::system(format!(
-            "你是 Rust 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}",
+            "你是 {language} 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}",
             hint_level_instruction(level),
             profile_summary
         )),
         ChatMessage::user(format!(
-            "题目：{}\n题目描述：\n{}\n\n提交内容：\n```rust\n{}\n```\n\n失败用例：{}\n期望输出：{}\n实际输出：{}\n运行错误：{}\n相关知识点：{}\nRust 基础提示：{}",
+            "题目：{}\n题目描述：\n{}\n\n提交内容：\n```\n{}\n```\n\n失败用例：{}\n期望输出：{}\n实际输出：{}\n运行错误：{}\n相关知识点：{}\n{language} 基础提示：{}",
             assignment.title,
             assignment.description,
             source_context,
@@ -268,14 +312,15 @@ pub fn test_hint_messages(
             },
             deterministic_hint,
         )),
-    ]
+    ];
+    messages
 }
 
 /// 保留旧调用入口：构造 Level 5 编译错误请求。
 pub fn compile_solution_messages(
     assignment: &Assignment,
     source_context: &str,
-    diag: &RustcDiagnostic,
+    diag: &CompilerDiagnostic,
     classified: &Diagnostic,
     profile_summary: &str,
 ) -> Vec<ChatMessage> {
@@ -336,7 +381,7 @@ pub(crate) struct CompileDiagnosticEvidence {
 }
 
 pub(crate) fn compile_diagnostic_evidence(
-    diag: &RustcDiagnostic,
+    diag: &CompilerDiagnostic,
     level: HintLevel,
 ) -> CompileDiagnosticEvidence {
     let mut rows: Vec<(String, &DiagnosticSpan)> = Vec::new();
@@ -438,16 +483,21 @@ fn format_span(id: &str, span: &DiagnosticSpan, level: HintLevel) -> String {
 
 /// Level 3 只讲授已确定的知识点；相同知识点可共享通用示例，原始证据留在报告。
 pub fn concept_hint_messages(classified: &Diagnostic, profile_summary: &str) -> Vec<ChatMessage> {
+    let language = classified
+        .knowledge_points
+        .first()
+        .map(|point| point.language())
+        .unwrap_or_default();
     let mut points = classified
         .knowledge_points
         .iter()
-        .map(|p| knowledge_point_text(*p))
+        .map(|p| knowledge_point_text(p))
         .collect::<Vec<_>>();
     points.sort_unstable();
     points.dedup();
     vec![
         ChatMessage::system(format!(
-            "你是 Rust 编程导师。不要输出思维链或 <think> 标签。{}\n{}",
+            "你是 {language} 编程导师。不要输出思维链或 <think> 标签。{}\n{}",
             hint_level_instruction(HintLevel::Concept),
             profile_summary
         )),

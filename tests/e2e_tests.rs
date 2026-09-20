@@ -8,6 +8,7 @@
 
 use pada::agent::llm::LlmResponse;
 use pada::agent::progress::{CancelToken, DiagnosticStage, ProgressReporter, SilentProgress};
+use pada::agent::workflow::ProgramInvocation;
 use pada::analysis::classifier::{classify_compile_diagnostics, classify_test_failure};
 use pada::analysis::error_parser::parse_diagnostics;
 use pada::analysis::hint::{
@@ -15,7 +16,7 @@ use pada::analysis::hint::{
 };
 use pada::config::model::{Config, ModelConfig};
 use pada::history::{AgentDecision, Session, StepBuilder, ToolCall};
-use pada::models::{Assignment, ErrorCategory, HintLevel, KnowledgePoint};
+use pada::models::{Assignment, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint};
 use pada::report::{CompileReportEntry, DiagnosticReport};
 use pada::telemetry::{UsageTracker, calculate_cost};
 use pada::tools::compiler::CompilerTool;
@@ -66,7 +67,10 @@ fn test_full_workflow_compile_error() {
     let classified = classify_compile_diagnostics(&diags);
     let ownership_diag = classified
         .iter()
-        .find(|d| d.knowledge_points.contains(&KnowledgePoint::Ownership))
+        .find(|d| {
+            d.knowledge_points
+                .contains(&KnowledgePoint::Rust(RustKnowledgePoint::Ownership))
+        })
         .expect("应映射到 Ownership 知识点");
     assert_eq!(ownership_diag.category, ErrorCategory::CompileError);
     assert!(ownership_diag.confidence >= 0.9, "已知错误码应高置信度");
@@ -110,6 +114,7 @@ fn test_full_workflow_compile_error() {
     for (d, c) in diags.iter().zip(classified.iter()) {
         let hint = generate_compile_hint(d, c, HintLevel::Concept);
         report.add_compile(CompileReportEntry {
+            references: Vec::new(),
             diag: d.clone(),
             classified: c.clone(),
             hint,
@@ -182,7 +187,7 @@ fn test_full_workflow_test_failure() {
     // 运行测试
     let test_runner = TestRunner::new();
     let results = test_runner
-        .run_tests(&program, &tests)
+        .run_tests(&ProgramInvocation::binary(&program), &tests)
         .expect("运行测试不应失败");
 
     // 至少有一个失败
@@ -354,7 +359,10 @@ fn test_full_workflow_cooperative_cancel() {
             progress.cancelled("用户取消");
             break;
         }
-        if let Ok(results) = test_runner.run_tests(&program, std::slice::from_ref(tc)) {
+        if let Ok(results) = test_runner.run_tests(
+            &ProgramInvocation::binary(&program),
+            std::slice::from_ref(tc),
+        ) {
             all_results.extend(results);
         }
         completed = i + 1;
@@ -420,6 +428,7 @@ fn test_report_follows_design_format() {
     for (d, c) in diags.iter().zip(classified.iter()) {
         let hint = generate_compile_hint(d, c, HintLevel::Concept);
         report.add_compile(CompileReportEntry {
+            references: Vec::new(),
             diag: d.clone(),
             classified: c.clone(),
             hint,

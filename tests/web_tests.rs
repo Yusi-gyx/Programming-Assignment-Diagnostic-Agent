@@ -1,6 +1,6 @@
 use pada::history::{Session, SessionContext};
 use pada::memory::KnowledgeProfile;
-use pada::models::KnowledgePoint;
+use pada::models::{KnowledgePoint, RustKnowledgePoint};
 use pada::storage::DataStore;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -256,7 +256,7 @@ fn web_learning_progress_is_available_without_a_tutor_session() {
     let store = DataStore::new(temp.path().to_path_buf());
     let mut profile = KnowledgeProfile::default();
     profile.record_feedback(
-        KnowledgePoint::Borrowing,
+        KnowledgePoint::Rust(RustKnowledgePoint::Borrowing),
         false,
         pada::memory::now_timestamp(),
     );

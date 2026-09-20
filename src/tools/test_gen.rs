@@ -71,6 +71,14 @@ pub fn boundary_case_types() -> Vec<&'static str> {
 ///
 /// 这是纯函数，便于离线测试提示词结构。
 pub fn build_prompt(assignment: &Assignment) -> Vec<ChatMessage> {
+    build_prompt_for_language(assignment, crate::language::Language::Rust)
+}
+
+/// 按诊断语言构造测试生成提示。
+pub fn build_prompt_for_language(
+    assignment: &Assignment,
+    language: crate::language::Language,
+) -> Vec<ChatMessage> {
     let types = boundary_case_types();
     let types_text = types
         .iter()
@@ -78,8 +86,8 @@ pub fn build_prompt(assignment: &Assignment) -> Vec<ChatMessage> {
         .collect::<Vec<_>>()
         .join("\n");
 
-    let system = ChatMessage::system(
-        "你是一位 Rust 编程作业的测试用例生成助手。\
+    let system = ChatMessage::system(format!(
+        "你是一位 {language} 编程作业的测试用例生成助手。\
          你的任务是根据题目描述，生成一组边界测试用例，\
          覆盖常见边界情况（空输入、单元素、重复、负数、边界值、大规模输入等）。\n\n\
          输出要求：\n\
@@ -91,13 +99,13 @@ pub fn build_prompt(assignment: &Assignment) -> Vec<ChatMessage> {
          3. 用 JSON 代码块包裹，格式如下：\n\
          ```json\n\
          [\n\
-           {\"name\": \"example\", \"input\": \"...\", \"expected_output\": \"...\"}\n\
+           {{\"name\": \"example\", \"input\": \"...\", \"expected_output\": \"...\"}}\n\
          ]\n\
          ```\n\
          4. 生成 5 到 8 个用例，覆盖尽可能多的边界类型\n\
          5. 期望输出必须是程序在正确实现下应产生的输出\n\
          6. 不要输出思考过程或 <think> 标签。只生成题目输入约束允许的用例；大规模场景用精简的代表性输入，禁止省略号代替实际输入。",
-    );
+    ));
 
     let user = ChatMessage::user(format!(
         "题目：{}\n\n描述：\n{}\n\n请生成覆盖以下边界类型的测试用例：\n{}",
@@ -112,7 +120,20 @@ pub fn build_prompt_with_profile(
     assignment: &Assignment,
     profile_summary: &str,
 ) -> Vec<ChatMessage> {
-    let mut messages = build_prompt(assignment);
+    build_prompt_with_profile_for_language(
+        assignment,
+        profile_summary,
+        crate::language::Language::Rust,
+    )
+}
+
+/// 在测试生成提示中注入学习画像，并按诊断语言构造提示。
+pub fn build_prompt_with_profile_for_language(
+    assignment: &Assignment,
+    profile_summary: &str,
+    language: crate::language::Language,
+) -> Vec<ChatMessage> {
+    let mut messages = build_prompt_for_language(assignment, language);
     messages.insert(1, ChatMessage::system(profile_summary));
     messages
 }

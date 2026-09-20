@@ -1,10 +1,10 @@
 use pada::memory::{DEFAULT_DECAY_SECS, KnowledgeProfile, Mastery, MasteryEvent, elapsed_text};
-use pada::models::KnowledgePoint;
+use pada::models::{KnowledgePoint, RustKnowledgePoint};
 use unicode_width::UnicodeWidthStr;
 
 #[test]
 fn failure_reduces_mastery() {
-    let mut m = Mastery::new(KnowledgePoint::Ownership, 100);
+    let mut m = Mastery::new(KnowledgePoint::Rust(RustKnowledgePoint::Ownership), 100);
     m.update(MasteryEvent::Diagnostic {
         passed: false,
         timestamp: 100,
@@ -13,7 +13,7 @@ fn failure_reduces_mastery() {
 }
 #[test]
 fn mastery_decays() {
-    let mut m = Mastery::new(KnowledgePoint::Borrowing, 0);
+    let mut m = Mastery::new(KnowledgePoint::Rust(RustKnowledgePoint::Borrowing), 0);
     m.score = 1.0;
     assert!(
         (m.effective_score_at(DEFAULT_DECAY_SECS as u64, DEFAULT_DECAY_SECS)
@@ -25,8 +25,15 @@ fn mastery_decays() {
 #[test]
 fn weak_points_roundtrip() {
     let mut p = KnowledgeProfile::default();
-    p.record_diagnostic(KnowledgePoint::Lifetime, false, 10);
-    assert_eq!(p.weak_points_at(10, 0.6)[0].0, KnowledgePoint::Lifetime);
+    p.record_diagnostic(
+        KnowledgePoint::Rust(RustKnowledgePoint::Lifetime),
+        false,
+        10,
+    );
+    assert_eq!(
+        p.weak_points_at(10, 0.6)[0].0,
+        KnowledgePoint::Rust(RustKnowledgePoint::Lifetime)
+    );
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("p.json");
     p.save(&f).unwrap();
@@ -35,7 +42,7 @@ fn weak_points_roundtrip() {
 #[test]
 fn summary_has_bar() {
     let mut p = KnowledgeProfile::default();
-    p.record_feedback(KnowledgePoint::Iterator, false, 1);
+    p.record_feedback(KnowledgePoint::Rust(RustKnowledgePoint::Iterator), false, 1);
     let s = p.summary_at(1);
     assert!(s.contains("███░░░░░░░░░") && s.contains("薄弱点"));
     assert!(s.contains("1 次练习"));
@@ -45,10 +52,10 @@ fn summary_has_bar() {
 fn summary_aligns_bars_for_chinese_and_ascii_labels() {
     let mut profile = KnowledgeProfile::default();
     for point in [
-        KnowledgePoint::Trait,
-        KnowledgePoint::Ownership,
-        KnowledgePoint::PatternMatching,
-        KnowledgePoint::NameResolution,
+        KnowledgePoint::Rust(RustKnowledgePoint::Trait),
+        KnowledgePoint::Rust(RustKnowledgePoint::Ownership),
+        KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching),
+        KnowledgePoint::Rust(RustKnowledgePoint::NameResolution),
     ] {
         profile.record_feedback(point, false, 1);
     }
@@ -75,8 +82,16 @@ fn summary_aligns_bars_for_chinese_and_ascii_labels() {
 #[test]
 fn structured_progress_uses_the_same_decayed_scores_as_cli_summary() {
     let mut profile = KnowledgeProfile::default();
-    profile.record_feedback(KnowledgePoint::Borrowing, false, 100);
-    profile.record_feedback(KnowledgePoint::Ownership, true, 100);
+    profile.record_feedback(
+        KnowledgePoint::Rust(RustKnowledgePoint::Borrowing),
+        false,
+        100,
+    );
+    profile.record_feedback(
+        KnowledgePoint::Rust(RustKnowledgePoint::Ownership),
+        true,
+        100,
+    );
 
     let progress = profile.progress_at(100);
     assert_eq!(progress.points.len(), 2);
@@ -107,32 +122,40 @@ fn structured_progress_uses_the_same_decayed_scores_as_cli_summary() {
 fn reopening_same_submission_does_not_reduce_mastery() {
     let mut profile = KnowledgeProfile::default();
     assert!(profile.record_diagnostic_once(
-        KnowledgePoint::Ownership,
+        KnowledgePoint::Rust(RustKnowledgePoint::Ownership),
         false,
         "same-source:E0382",
         100,
     ));
-    profile.record_feedback(KnowledgePoint::Ownership, true, 101);
-    let score_after_feedback = profile.mastery[&KnowledgePoint::Ownership].score;
+    profile.record_feedback(
+        KnowledgePoint::Rust(RustKnowledgePoint::Ownership),
+        true,
+        101,
+    );
+    let score_after_feedback =
+        profile.mastery[&KnowledgePoint::Rust(RustKnowledgePoint::Ownership)].score;
 
     assert!(!profile.record_diagnostic_once(
-        KnowledgePoint::Ownership,
+        KnowledgePoint::Rust(RustKnowledgePoint::Ownership),
         false,
         "same-source:E0382",
         102,
     ));
     assert_eq!(
-        profile.mastery[&KnowledgePoint::Ownership].score,
+        profile.mastery[&KnowledgePoint::Rust(RustKnowledgePoint::Ownership)].score,
         score_after_feedback
     );
 
     assert!(profile.record_diagnostic_once(
-        KnowledgePoint::Ownership,
+        KnowledgePoint::Rust(RustKnowledgePoint::Ownership),
         false,
         "changed-source:E0382",
         103,
     ));
-    assert!(profile.mastery[&KnowledgePoint::Ownership].score < score_after_feedback);
+    assert!(
+        profile.mastery[&KnowledgePoint::Rust(RustKnowledgePoint::Ownership)].score
+            < score_after_feedback
+    );
 }
 
 #[test]

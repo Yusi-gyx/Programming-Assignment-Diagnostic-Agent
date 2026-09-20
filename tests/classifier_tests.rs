@@ -11,9 +11,9 @@ use pada::analysis::classifier::{
     classify_test_result, code_to_knowledge_point,
 };
 use pada::analysis::error_parser::{
-    DiagnosticChild, DiagnosticSpan, RustcDiagnostic, Severity, parse_diagnostics,
+    CompilerDiagnostic, DiagnosticChild, DiagnosticSpan, Severity, parse_diagnostics,
 };
-use pada::models::{ErrorCategory, KnowledgePoint, TestResult};
+use pada::models::{ErrorCategory, KnowledgePoint, RustKnowledgePoint, TestResult};
 use pada::tools::compiler::CompilerTool;
 use std::path::PathBuf;
 
@@ -25,8 +25,10 @@ fn fixture(relative: &str) -> PathBuf {
 }
 
 /// 构造一条编译诊断用于测试
-fn make_diag(code: Option<&str>, severity: Severity) -> RustcDiagnostic {
-    RustcDiagnostic {
+fn make_diag(code: Option<&str>, severity: Severity) -> CompilerDiagnostic {
+    CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity,
         code: code.map(String::from),
         message: "test message".into(),
@@ -45,7 +47,7 @@ fn make_diag(code: Option<&str>, severity: Severity) -> RustcDiagnostic {
 fn test_code_to_knowledge_ownership() {
     assert_eq!(
         code_to_knowledge_point("E0382"),
-        Some(KnowledgePoint::Ownership)
+        Some(KnowledgePoint::Rust(RustKnowledgePoint::Ownership))
     );
 }
 
@@ -53,11 +55,11 @@ fn test_code_to_knowledge_ownership() {
 fn test_code_to_knowledge_borrowing() {
     assert_eq!(
         code_to_knowledge_point("E0499"),
-        Some(KnowledgePoint::Borrowing)
+        Some(KnowledgePoint::Rust(RustKnowledgePoint::Borrowing))
     );
     assert_eq!(
         code_to_knowledge_point("E0502"),
-        Some(KnowledgePoint::Borrowing)
+        Some(KnowledgePoint::Rust(RustKnowledgePoint::Borrowing))
     );
 }
 
@@ -65,11 +67,11 @@ fn test_code_to_knowledge_borrowing() {
 fn test_code_to_knowledge_lifetime() {
     assert_eq!(
         code_to_knowledge_point("E0106"),
-        Some(KnowledgePoint::Lifetime)
+        Some(KnowledgePoint::Rust(RustKnowledgePoint::Lifetime))
     );
     assert_eq!(
         code_to_knowledge_point("E0597"),
-        Some(KnowledgePoint::Lifetime)
+        Some(KnowledgePoint::Rust(RustKnowledgePoint::Lifetime))
     );
 }
 
@@ -77,7 +79,7 @@ fn test_code_to_knowledge_lifetime() {
 fn test_code_to_knowledge_trait() {
     assert_eq!(
         code_to_knowledge_point("E0277"),
-        Some(KnowledgePoint::Trait)
+        Some(KnowledgePoint::Rust(RustKnowledgePoint::Trait))
     );
 }
 
@@ -90,27 +92,57 @@ fn test_code_to_knowledge_unknown() {
 #[test]
 fn common_rustc_codes_have_deterministic_mappings() {
     for (code, expected) in [
-        ("E0054", KnowledgePoint::TypeSystem),
-        ("E0384", KnowledgePoint::Mutability),
-        ("E0063", KnowledgePoint::TypeSystem),
-        ("E0308", KnowledgePoint::TypeSystem),
-        ("E0618", KnowledgePoint::TypeSystem),
-        ("E0255", KnowledgePoint::NameResolution),
-        ("E0425", KnowledgePoint::NameResolution),
-        ("E0761", KnowledgePoint::NameResolution),
-        ("E0053", KnowledgePoint::Trait),
-        ("E0599", KnowledgePoint::Trait),
-        ("E0004", KnowledgePoint::PatternMatching),
-        ("E0027", KnowledgePoint::PatternMatching),
-        ("E0107", KnowledgePoint::Generic),
-        ("E0747", KnowledgePoint::Generic),
-        ("E0521", KnowledgePoint::Lifetime),
-        ("E0621", KnowledgePoint::Lifetime),
-        ("E0716", KnowledgePoint::Lifetime),
-        ("E0503", KnowledgePoint::Borrowing),
-        ("E0596", KnowledgePoint::Borrowing),
-        ("E0509", KnowledgePoint::Ownership),
-        ("E0762", KnowledgePoint::Syntax),
+        (
+            "E0054",
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+        ),
+        (
+            "E0384",
+            KnowledgePoint::Rust(RustKnowledgePoint::Mutability),
+        ),
+        (
+            "E0063",
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+        ),
+        (
+            "E0308",
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+        ),
+        (
+            "E0618",
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+        ),
+        (
+            "E0255",
+            KnowledgePoint::Rust(RustKnowledgePoint::NameResolution),
+        ),
+        (
+            "E0425",
+            KnowledgePoint::Rust(RustKnowledgePoint::NameResolution),
+        ),
+        (
+            "E0761",
+            KnowledgePoint::Rust(RustKnowledgePoint::NameResolution),
+        ),
+        ("E0053", KnowledgePoint::Rust(RustKnowledgePoint::Trait)),
+        ("E0599", KnowledgePoint::Rust(RustKnowledgePoint::Trait)),
+        (
+            "E0004",
+            KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching),
+        ),
+        (
+            "E0027",
+            KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching),
+        ),
+        ("E0107", KnowledgePoint::Rust(RustKnowledgePoint::Generic)),
+        ("E0747", KnowledgePoint::Rust(RustKnowledgePoint::Generic)),
+        ("E0521", KnowledgePoint::Rust(RustKnowledgePoint::Lifetime)),
+        ("E0621", KnowledgePoint::Rust(RustKnowledgePoint::Lifetime)),
+        ("E0716", KnowledgePoint::Rust(RustKnowledgePoint::Lifetime)),
+        ("E0503", KnowledgePoint::Rust(RustKnowledgePoint::Borrowing)),
+        ("E0596", KnowledgePoint::Rust(RustKnowledgePoint::Borrowing)),
+        ("E0509", KnowledgePoint::Rust(RustKnowledgePoint::Ownership)),
+        ("E0762", KnowledgePoint::Rust(RustKnowledgePoint::Syntax)),
     ] {
         assert_eq!(code_to_knowledge_point(code), Some(expected), "{code}");
     }
@@ -135,7 +167,10 @@ fn option_related_knowledge_uses_span_labels_and_child_messages() {
     let classified = classify_compile_diagnostic(&diag);
     assert_eq!(
         classified.knowledge_points,
-        vec![KnowledgePoint::TypeSystem, KnowledgePoint::Option]
+        vec![
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+            KnowledgePoint::Rust(RustKnowledgePoint::Option)
+        ]
     );
 
     diag.spans.clear();
@@ -147,7 +182,10 @@ fn option_related_knowledge_uses_span_labels_and_child_messages() {
     let classified = classify_compile_diagnostic(&diag);
     assert_eq!(
         classified.knowledge_points,
-        vec![KnowledgePoint::TypeSystem, KnowledgePoint::Result]
+        vec![
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+            KnowledgePoint::Rust(RustKnowledgePoint::Result)
+        ]
     );
 }
 
@@ -161,7 +199,10 @@ fn test_classify_with_known_code() {
     let diag = make_diag(Some("E0382"), Severity::Error);
     let result = classify_compile_diagnostic(&diag);
     assert_eq!(result.category, ErrorCategory::CompileError);
-    assert_eq!(result.knowledge_points, vec![KnowledgePoint::Ownership]);
+    assert_eq!(
+        result.knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]
+    );
     assert!(
         result.confidence >= 0.9,
         "已知映射应高置信度，实际: {}",
@@ -212,19 +253,19 @@ fn no_code_messages_use_specific_rules_without_treating_every_expected_as_syntax
     for (message, expected) in [
         (
             "this file contains an unclosed delimiter",
-            Some(KnowledgePoint::Syntax),
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::Syntax)),
         ),
         (
             "cannot find value `answer` in this scope",
-            Some(KnowledgePoint::NameResolution),
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::NameResolution)),
         ),
         (
             "cannot borrow `items` as mutable",
-            Some(KnowledgePoint::Borrowing),
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::Borrowing)),
         ),
         (
             "non-exhaustive patterns: `None` not covered",
-            Some(KnowledgePoint::PatternMatching),
+            Some(KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching)),
         ),
         ("expected i32, found String", None),
     ] {
@@ -241,7 +282,9 @@ fn no_code_messages_use_specific_rules_without_treating_every_expected_as_syntax
 
 #[test]
 fn method_diagnostics_can_add_container_specific_knowledge() {
-    let diag = RustcDiagnostic {
+    let diag = CompilerDiagnostic {
+        language: pada::language::Language::Rust,
+        tool: "rustc".to_owned(),
         severity: Severity::Error,
         code: Some("E0599".into()),
         message: "no method named `map` found for struct `Vec<i32>`; Vec is not an iterator".into(),
@@ -253,7 +296,10 @@ fn method_diagnostics_can_add_container_specific_knowledge() {
     let result = classify_compile_diagnostic(&diag);
     assert_eq!(
         result.knowledge_points,
-        vec![KnowledgePoint::Trait, KnowledgePoint::Iterator]
+        vec![
+            KnowledgePoint::Rust(RustKnowledgePoint::Trait),
+            KnowledgePoint::Rust(RustKnowledgePoint::Iterator)
+        ]
     );
 }
 
@@ -271,8 +317,14 @@ fn test_classify_batch_filters_warnings() {
     ];
     let results = classify_compile_diagnostics(&diags);
     assert_eq!(results.len(), 2, "应只分类 2 条 error（跳过 warning）");
-    assert_eq!(results[0].knowledge_points, vec![KnowledgePoint::Ownership]);
-    assert_eq!(results[1].knowledge_points, vec![KnowledgePoint::Borrowing]);
+    assert_eq!(
+        results[0].knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]
+    );
+    assert_eq!(
+        results[1].knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Borrowing)]
+    );
 }
 
 #[test]
@@ -304,7 +356,10 @@ fn test_classify_runtime_failure_as_logic_error_from_execution_metadata() {
         runtime_error: Some("thread 'main' panicked".into()),
     });
     assert_eq!(result.category, ErrorCategory::LogicError);
-    assert_eq!(result.knowledge_points, vec![KnowledgePoint::ErrorHandling]);
+    assert_eq!(
+        result.knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling)]
+    );
 }
 
 #[test]
@@ -333,9 +388,10 @@ fn test_classify_real_e0382() {
     let diagnostics = classify_compile_diagnostics(&parsed);
 
     // 应至少有一条 Ownership 诊断
-    let ownership = diagnostics
-        .iter()
-        .find(|d| d.knowledge_points.contains(&KnowledgePoint::Ownership));
+    let ownership = diagnostics.iter().find(|d| {
+        d.knowledge_points
+            .contains(&KnowledgePoint::Rust(RustKnowledgePoint::Ownership))
+    });
     assert!(ownership.is_some(), "E0382 应映射到 Ownership");
     assert_eq!(ownership.unwrap().category, ErrorCategory::CompileError);
 }
@@ -349,28 +405,41 @@ fn test_classify_real_e0499() {
     let parsed = parse_diagnostics(&output.stderr);
     let diagnostics = classify_compile_diagnostics(&parsed);
 
-    let borrowing = diagnostics
-        .iter()
-        .find(|d| d.knowledge_points.contains(&KnowledgePoint::Borrowing));
+    let borrowing = diagnostics.iter().find(|d| {
+        d.knowledge_points
+            .contains(&KnowledgePoint::Rust(RustKnowledgePoint::Borrowing))
+    });
     assert!(borrowing.is_some(), "E0499 应映射到 Borrowing");
 }
 
 #[test]
 fn real_fixtures_cover_common_compile_categories_and_no_code_syntax() {
     for (path, code, point) in [
-        ("option/e0308.rs", Some("E0308"), KnowledgePoint::TypeSystem),
-        ("iterator/e0599.rs", Some("E0599"), KnowledgePoint::Trait),
+        (
+            "option/e0308.rs",
+            Some("E0308"),
+            KnowledgePoint::Rust(RustKnowledgePoint::TypeSystem),
+        ),
+        (
+            "iterator/e0599.rs",
+            Some("E0599"),
+            KnowledgePoint::Rust(RustKnowledgePoint::Trait),
+        ),
         (
             "pattern/e0004.rs",
             Some("E0004"),
-            KnowledgePoint::PatternMatching,
+            KnowledgePoint::Rust(RustKnowledgePoint::PatternMatching),
         ),
         (
             "name_resolution/e0425.rs",
             Some("E0425"),
-            KnowledgePoint::NameResolution,
+            KnowledgePoint::Rust(RustKnowledgePoint::NameResolution),
         ),
-        ("syntax/unclosed_delimiter.rs", None, KnowledgePoint::Syntax),
+        (
+            "syntax/unclosed_delimiter.rs",
+            None,
+            KnowledgePoint::Rust(RustKnowledgePoint::Syntax),
+        ),
     ] {
         let output = CompilerTool::new()
             .compile_file(&fixture(path), None)

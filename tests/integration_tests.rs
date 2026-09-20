@@ -8,8 +8,12 @@
 //! cargo test --test integration_tests
 //! ```
 
+use pada::agent::workflow::ProgramInvocation;
 use pada::analysis::classifier::classify_test_result;
-use pada::models::{Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, Submission};
+use pada::models::{
+    Assignment, Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint,
+    Submission,
+};
 use pada::tools::compiler::CompilerTool;
 use pada::tools::runner::{TestCase, TestRunner};
 use std::path::PathBuf;
@@ -38,11 +42,14 @@ fn test_data_structures_basic_usage() {
 
     let diagnostic = Diagnostic {
         category: ErrorCategory::CompileError,
-        knowledge_points: vec![KnowledgePoint::Ownership],
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)],
         confidence: 0.9,
     };
     assert_eq!(diagnostic.category, ErrorCategory::CompileError);
-    assert_eq!(diagnostic.knowledge_points, vec![KnowledgePoint::Ownership]);
+    assert_eq!(
+        diagnostic.knowledge_points,
+        vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]
+    );
 
     let hint = HintLevel::Category;
     assert_eq!(hint, HintLevel::Category);
@@ -60,7 +67,12 @@ fn test_full_flow_valid_program() {
 
     let test_runner = TestRunner::new();
     let tests = vec![TestCase::new("hello", "", "Hello, world!")];
-    let results = test_runner.run_tests(&program, &tests).unwrap();
+    let results = test_runner
+        .run_tests(
+            &pada::agent::workflow::ProgramInvocation::binary(&program),
+            &tests,
+        )
+        .unwrap();
 
     assert_eq!(results.len(), 1);
     assert!(results[0].passed, "hello 用例应通过");
@@ -81,7 +93,12 @@ fn test_compile_then_run_workflow() {
         TestCase::new("case_a", "10\n20\n\n", "30"),
         TestCase::new("case_b", "5\n5\n5\n\n", "15"),
     ];
-    let results = test_runner.run_tests(&program, &tests).unwrap();
+    let results = test_runner
+        .run_tests(
+            &pada::agent::workflow::ProgramInvocation::binary(&program),
+            &tests,
+        )
+        .unwrap();
     assert!(results.iter().all(|r| r.passed), "全部用例应通过");
 }
 
@@ -94,7 +111,10 @@ fn real_logic_fixture_is_reported_as_logic_error() {
     assert!(compile.success, "{}", compile.stderr);
 
     let results = TestRunner::new()
-        .run_tests(&program, &[TestCase::new("inclusive_sum", "3\n", "6")])
+        .run_tests(
+            &ProgramInvocation::binary(&program),
+            &[TestCase::new("inclusive_sum", "3\n", "6")],
+        )
         .unwrap();
     assert_eq!(results.len(), 1);
     assert!(!results[0].passed);

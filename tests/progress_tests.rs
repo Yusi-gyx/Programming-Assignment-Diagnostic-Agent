@@ -197,6 +197,7 @@ fn test_diagnostic_stage_eq() {
 
 #[test]
 fn test_cooperative_cancellation_in_batch() {
+    use pada::agent::workflow::ProgramInvocation;
     use pada::tools::runner::{TestCase, TestRunner};
 
     // 编译一个测试程序
@@ -238,7 +239,10 @@ fn test_cooperative_cancellation_in_batch() {
             progress.cancelled("用户取消");
             break;
         }
-        let _ = test_runner.run_tests(&program, std::slice::from_ref(tc));
+        let _ = test_runner.run_tests(
+            &ProgramInvocation::binary(&program),
+            std::slice::from_ref(tc),
+        );
         completed = i + 1;
         progress.tick(completed, &format!("第 {}/{} 组", completed, tests.len()));
 

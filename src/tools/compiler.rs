@@ -65,6 +65,13 @@ pub struct CargoBuildOutput {
     _target_dir: Option<tempfile::TempDir>,
 }
 
+impl CargoBuildOutput {
+    /// 取出临时构建目录的所有权，供调用方延长产物生命周期。
+    pub fn take_target_dir(&mut self) -> Option<tempfile::TempDir> {
+        self._target_dir.take()
+    }
+}
+
 /// `cargo test` 的确定性执行结果。
 #[derive(Debug, Clone)]
 pub struct CargoTestOutput {

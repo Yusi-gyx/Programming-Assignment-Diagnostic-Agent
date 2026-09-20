@@ -105,12 +105,18 @@ pub struct DiagnosticChild {
     pub spans: Vec<DiagnosticSpan>,
 }
 
-/// 单条 rustc 诊断（解析后的结构化形式）
+/// 单条编译器/解释器诊断（解析后的结构化形式，所有语言共用）
 ///
-/// 第 6 步的错误分类与知识点映射将基于此结构，
+/// 错误分类与知识点映射基于此结构，
 /// 例如用 `code` 字段（E0382）映射到 [`crate::models::KnowledgePoint`]。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RustcDiagnostic {
+pub struct CompilerDiagnostic {
+    /// 诊断来源语言；旧会话缺失时默认 Rust。
+    #[serde(default)]
+    pub language: crate::language::Language,
+    /// 产生诊断的工具名称（如 `"rustc"`、`"clang"`、`"gcc"`、`"python3"`）。
+    #[serde(default = "default_tool")]
+    pub tool: String,
     /// 严重级别
     pub severity: Severity,
     /// 错误码，如 `"E0382"`；warning 或无码错误为 `None`
@@ -121,12 +127,39 @@ pub struct RustcDiagnostic {
     pub location: Option<SourceLocation>,
     /// 附注与帮助信息
     pub notes: Vec<String>,
-    /// rustc 输出的主/次源码范围；旧历史可为空。
+    /// 工具输出的主/次源码范围；旧历史可为空。
     #[serde(default)]
     pub spans: Vec<DiagnosticSpan>,
     /// 带类型和可选位置的 note/help 子诊断。
     #[serde(default)]
     pub children: Vec<DiagnosticChild>,
+}
+
+fn default_tool() -> String {
+    "rustc".into()
+}
+
+impl CompilerDiagnostic {
+    /// 以指定语言和工具构造一条仅含严重级别、错误码、消息的骨架诊断。
+    pub fn new(
+        language: crate::language::Language,
+        tool: impl Into<String>,
+        severity: Severity,
+        code: Option<String>,
+        message: String,
+    ) -> Self {
+        Self {
+            language,
+            tool: tool.into(),
+            severity,
+            code,
+            message,
+            location: None,
+            notes: Vec::new(),
+            spans: Vec::new(),
+            children: Vec::new(),
+        }
+    }
 }
 
 // ============================================================
@@ -223,7 +256,7 @@ pub fn parse_note(line: &str) -> Option<String> {
 /// 5. 末尾同样处理最后一条。
 ///
 /// 这样末尾的 `error: aborting due to ...` 因无位置而被自动忽略。
-pub fn parse_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
+pub fn parse_diagnostics(stderr: &str) -> Vec<CompilerDiagnostic> {
     let json = parse_json_diagnostics(stderr);
     if !json.is_empty() {
         return json;
@@ -231,9 +264,9 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
     parse_human_diagnostics(stderr)
 }
 
-fn parse_human_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
-    let mut result: Vec<RustcDiagnostic> = Vec::new();
-    let mut pending: Option<RustcDiagnostic> = None;
+fn parse_human_diagnostics(stderr: &str) -> Vec<CompilerDiagnostic> {
+    let mut result: Vec<CompilerDiagnostic> = Vec::new();
+    let mut pending: Option<CompilerDiagnostic> = None;
     for line in stderr.lines() {
         if let Some((severity, code, message)) = parse_header(line) {
             if let Some(diag) = pending.take()
@@ -241,7 +274,9 @@ fn parse_human_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
             {
                 result.push(diag);
             }
-            pending = Some(RustcDiagnostic {
+            pending = Some(CompilerDiagnostic {
+                language: crate::language::Language::Rust,
+                tool: "rustc".into(),
                 severity,
                 code,
                 message,
@@ -273,7 +308,7 @@ fn parse_human_diagnostics(stderr: &str) -> Vec<RustcDiagnostic> {
     result
 }
 
-fn parse_json_diagnostics(output: &str) -> Vec<RustcDiagnostic> {
+fn parse_json_diagnostics(output: &str) -> Vec<CompilerDiagnostic> {
     output
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -289,7 +324,7 @@ fn parse_json_diagnostics(output: &str) -> Vec<RustcDiagnostic> {
         .collect()
 }
 
-fn parse_json_diagnostic(value: &serde_json::Value) -> Option<RustcDiagnostic> {
+fn parse_json_diagnostic(value: &serde_json::Value) -> Option<CompilerDiagnostic> {
     let level = value.get("level")?.as_str()?;
     let severity = match level {
         "error" | "error: internal compiler error" => Severity::Error,
@@ -344,7 +379,9 @@ fn parse_json_diagnostic(value: &serde_json::Value) -> Option<RustcDiagnostic> {
         .iter()
         .map(|child| format!("{}: {}", child.level, child.message))
         .collect();
-    Some(RustcDiagnostic {
+    Some(CompilerDiagnostic {
+        language: crate::language::Language::Rust,
+        tool: "rustc".into(),
         severity,
         code,
         message: message.to_owned(),
