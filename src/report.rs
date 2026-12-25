@@ -676,6 +676,35 @@ fn format_test_entry_text(entry: &TestReportEntry, disclosure: DisclosureMode) -
 
     push_text_hint(&mut out, "  提示：", &entry.hint.content);
 
+    let trace_lang = entry
+        .classified
+        .knowledge_points
+        .first()
+        .map(|p| p.language())
+        .unwrap_or(crate::language::Language::Rust);
+    if let Some(guide) = crate::analysis::trace::build_logic_trace_guide(
+        trace_lang,
+        None,
+        &result.expected_output,
+        &result.actual_output,
+        result.runtime_error.as_deref(),
+        entry.hint.level,
+        disclosure,
+    ) {
+        if let Some(diff_hint) = &guide.output_diff_hint {
+            out.push_str(&format!("  差异观察：{diff_hint}\n"));
+        }
+        if !guide.boundary_checks.is_empty() {
+            out.push_str(&format!("  边界自检：{}\n", guide.boundary_checks[0]));
+        }
+        if !guide.trace_steps.is_empty() {
+            out.push_str("  手推追踪：\n");
+            for (idx, step) in guide.trace_steps.iter().enumerate() {
+                out.push_str(&format!("    {}. {step}\n", idx + 1));
+            }
+        }
+    }
+
     if matches!(
         stage,
         HintLevel::Concept | HintLevel::Direction | HintLevel::Solution

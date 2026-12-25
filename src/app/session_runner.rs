@@ -1341,13 +1341,56 @@ impl TutorSession {
             }
             InteractiveCommand::Config => SessionFlow::NeedConfigWizard,
             InteractiveCommand::Learn(topic) => {
-                let hint = topic
-                    .map(|t| format!("pada learn {t}"))
-                    .unwrap_or_else(|| "pada learn".into());
-                sink.emit(SessionEvent::Notice {
-                    level: NoticeLevel::Info,
-                    message: format!("请在终端运行 `{hint}` 或在 Web 端切换至「概念学习」标签页查看完整交互式课程。"),
-                });
+                let lang = self.engine.language();
+                let show_concept = self.disclosure == DisclosureMode::FullEvidence
+                    || matches!(
+                        self.level,
+                        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+                    );
+                let query = match topic {
+                    Some(t) => Some(t),
+                    None if show_concept => self.active_learning_query(),
+                    None => None,
+                };
+                if let Some(q) = query {
+                    if let Some(lesson) = crate::learn::find_lesson(&q, Some(lang))
+                        .or_else(|| crate::learn::find_lesson(&q, None))
+                    {
+                        let refs =
+                            crate::learn::enrich_lesson_with_kb(lesson, &self.store.kb_dir());
+                        let detail = crate::learn::LessonDetail {
+                            knowledge_point_name: knowledge_point_text(&lesson.knowledge_point),
+                            references: refs,
+                            lesson: lesson.clone(),
+                        };
+                        let mut card = crate::learn::format_lesson_card(&detail);
+                        card.push_str(&format!(
+                            "\n交互沙箱实验：在终端运行 `pada learn lab {}`",
+                            lesson.id
+                        ));
+                        sink.emit(SessionEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: card,
+                        });
+                    } else {
+                        sink.emit(SessionEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: format!(
+                                "未找到与「{q}」精确匹配的课程；可运行 `pada learn --language {}` 浏览该语言全部课程。",
+                                lang.cli_name()
+                            ),
+                        });
+                    }
+                } else {
+                    sink.emit(SessionEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: format!(
+                            "当前处于逐级提示第 {} 级（知识点尚未解锁）。可先输入 `/next` 解锁知识点后自动匹配课程，或运行 `/learn <主题>` / `pada path --language {}`。",
+                            hint_level_as_number(self.level),
+                            lang.cli_name()
+                        ),
+                    });
+                }
                 SessionFlow::Continue
             }
             InteractiveCommand::Notebook(note) => {
@@ -1383,15 +1426,64 @@ impl TutorSession {
                 SessionFlow::Continue
             }
             InteractiveCommand::Practice(topic) => {
-                let cmd = topic
-                    .map(|t| format!("pada practice --topic {t}"))
-                    .unwrap_or_else(|| "pada practice".into());
-                sink.emit(SessionEvent::Notice {
-                    level: NoticeLevel::Info,
-                    message: format!(
-                        "请运行 `{cmd}` 或在 Web「针对练习」标签页开启间隔复习微练习。"
-                    ),
-                });
+                let lang = self.engine.language();
+                let show_concept = self.disclosure == DisclosureMode::FullEvidence
+                    || matches!(
+                        self.level,
+                        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+                    );
+                let query = match topic {
+                    Some(t) => Some(t),
+                    None if show_concept => self.active_knowledge_point_query(),
+                    None => None,
+                };
+                if let Some(q) = query {
+                    let matching: Vec<_> = crate::practice::drills_for_language(Some(lang))
+                        .into_iter()
+                        .filter(|d| {
+                            let ql = q.to_ascii_lowercase();
+                            d.id.to_ascii_lowercase().contains(&ql)
+                                || d.knowledge_point.label().to_ascii_lowercase().contains(&ql)
+                                || knowledge_point_text(&d.knowledge_point)
+                                    .to_ascii_lowercase()
+                                    .contains(&ql)
+                                || d.title.to_ascii_lowercase().contains(&ql)
+                        })
+                        .collect();
+                    if !matching.is_empty() {
+                        let mut msg = format!(
+                            "已为当前知识点匹配 {} 道 {} 隔离微练习（不修改原作业）：\n",
+                            matching.len(),
+                            lang.label()
+                        );
+                        for d in matching.iter().take(4) {
+                            msg.push_str(&format!(
+                                "  - {}  [{}]  运行：`pada practice start {}`\n",
+                                d.id, d.title, d.id
+                            ));
+                        }
+                        sink.emit(SessionEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: msg.trim_end().to_owned(),
+                        });
+                    } else {
+                        sink.emit(SessionEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: format!(
+                                "暂无「{q}」的直接配套微练习；运行 `pada practice list --language {}` 浏览该语言题库。",
+                                lang.cli_name()
+                            ),
+                        });
+                    }
+                } else {
+                    sink.emit(SessionEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: format!(
+                            "运行 `pada practice start --language {}` 开启推荐练习（升级到第 3 级后输入 `/practice` 将自动匹配当前错误知识点）。",
+                            lang.cli_name()
+                        ),
+                    });
+                }
                 SessionFlow::Continue
             }
             InteractiveCommand::Help => {
@@ -2159,6 +2251,37 @@ impl TutorSession {
             });
         }
         Ok(())
+    }
+
+    fn active_learning_query(&self) -> Option<String> {
+        if let Some(entry) = self.report.compile_entries.first() {
+            if let Some(code) = &entry.diag.code {
+                return Some(code.clone());
+            }
+            if let Some(kp) = entry.classified.knowledge_points.first() {
+                return Some(kp.label());
+            }
+        }
+        if let Some(entry) = self.report.test_entries.first()
+            && let Some(kp) = entry.classified.knowledge_points.first()
+        {
+            return Some(kp.label());
+        }
+        None
+    }
+
+    fn active_knowledge_point_query(&self) -> Option<String> {
+        if let Some(entry) = self.report.compile_entries.first()
+            && let Some(kp) = entry.classified.knowledge_points.first()
+        {
+            return Some(kp.label());
+        }
+        if let Some(entry) = self.report.test_entries.first()
+            && let Some(kp) = entry.classified.knowledge_points.first()
+        {
+            return Some(kp.label());
+        }
+        None
     }
 
     fn emit_awaiting_input(&self, sink: &mut dyn EventSink) {

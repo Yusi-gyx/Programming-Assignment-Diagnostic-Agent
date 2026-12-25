@@ -13,3 +13,4 @@ pub mod error_parser;
 pub mod hint;
 pub mod native_parser;
 pub mod python_parser;
+pub mod trace;

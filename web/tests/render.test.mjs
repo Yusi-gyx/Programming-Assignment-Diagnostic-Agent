@@ -91,12 +91,20 @@ test('renderIssueReadingHtml enforces Level 1-5 disclosure boundaries and render
       input: '0\n',
       expected_output: '0',
       actual_output: '',
+      trace_guide: {
+        boundary_checks: ['检查空输入时的分支条件。'],
+        output_diff_hint: '实际输出为空，检查是否遗漏打印语句。',
+        trace_steps: ['写入输入', '手推循环变量', '定位首次分歧'],
+      },
       hint: '核对空列表分支。',
     },
   });
   assert.match(l4Logic, /测试输入/);
   assert.match(l4Logic, /期望输出/);
   assert.match(l4Logic, /空输出/);
+  assert.match(l4Logic, /差异观察/);
+  assert.match(l4Logic, /手推追踪步骤/);
+  assert.doesNotMatch(l4Logic, /style=/);
 });
 
 test('renderHintStepperHtml, nextStepAction, renderDiffHtml, and formatOutputValueHtml match design spec', () => {

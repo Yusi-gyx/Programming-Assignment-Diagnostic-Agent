@@ -248,6 +248,35 @@ export function renderIssueReadingHtml({
     }
   }
 
+  // 6.5 逻辑错误手推追踪引导（L3 仅边界自检，L4+ 含确定性差异观察与 3 步手推清单）
+  if (kind === 'test' && showConcept && entry.trace_guide) {
+    const tg = entry.trace_guide;
+    const checks = Array.isArray(tg.boundary_checks) ? tg.boundary_checks : [];
+    const steps = showEvidence && Array.isArray(tg.trace_steps) ? tg.trace_steps : [];
+    const diffHint = showEvidence && tg.output_diff_hint ? tg.output_diff_hint : null;
+    if (diffHint || checks.length > 0 || steps.length > 0) {
+      const inner = [];
+      if (diffHint) {
+        inner.push(`<div><strong>差异观察：</strong>${escapeHtml(diffHint)}</div>`);
+      }
+      if (steps.length > 0) {
+        inner.push(
+          `<div class="stack-sm"><strong>手推追踪步骤</strong><ol class="trace-list">${steps
+            .map((s) => `<li>${escapeHtml(s)}</li>`)
+            .join('')}</ol></div>`
+        );
+      }
+      if (checks.length > 0) {
+        inner.push(
+          `<div class="stack-sm"><strong>边界自检</strong><ul class="trace-list">${checks
+            .map((c) => `<li>${escapeHtml(c)}</li>`)
+            .join('')}</ul></div>`
+        );
+      }
+      parts.push(`<div class="surface-card stack-sm">${inner.join('')}</div>`);
+    }
+  }
+
   // 7. Level 5 编辑器修改提醒
   if (level >= 5) {
     parts.push('<div class="editor-reminder">请在编辑器里修改并保存，再回来点击「重新检查」。</div>');

@@ -105,6 +105,12 @@ enum Commands {
         #[arg(long, default_value_t = SandboxMode::Auto)]
         sandbox: SandboxMode,
     },
+    /// 按语言查看基于前置依赖与掌握度的分阶段新手学习路径
+    Path {
+        /// 指定语言（rust / c / cpp / python）；省略则默认展示 Rust 路径
+        #[arg(long)]
+        language: Option<String>,
+    },
     /// 自动错题本：查看历史错题、前后修复 Diff、反思笔记与 Markdown 导出
     Notebook {
         #[command(subcommand)]
@@ -346,6 +352,7 @@ pub fn run_cli() -> Result<()> {
             sandbox,
             &store,
         ),
+        Some(Commands::Path { language }) => run_path(language.as_deref(), &store),
         Some(Commands::Notebook { command }) => run_notebook(command, &store),
         Some(Commands::Practice { command }) => run_practice(command, &store),
         Some(Commands::Web { bind, allow_remote }) => crate::web::serve(crate::web::WebOptions {
@@ -1028,6 +1035,30 @@ fn run_practice(command: Option<PracticeCommand>, store: &DataStore) -> Result<(
                     "✓ 全部通过！({}/{}) 已按提示等级 {} 结算并更新学习画像掌握度。",
                     result.passed_count, result.total_count, hint_level
                 );
+                if let Ok(nb) = crate::notebook::NotebookStore::load(&store.notebook_path()) {
+                    let related: Vec<_> = nb
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            e.status == crate::notebook::MistakeStatus::Open
+                                && e.language == drill.language
+                                && e.knowledge_points.contains(&drill.knowledge_point)
+                        })
+                        .collect();
+                    if !related.is_empty() {
+                        let titles: Vec<&str> = related
+                            .iter()
+                            .take(3)
+                            .map(|e| e.assignment_title.as_str())
+                            .collect();
+                        println!(
+                            "\n关联提醒：错题本中还有 {} 条同知识点的待巩固作业（{}）。\n\
+                             现在可以回到原作业修正代码并运行 `/recheck`（或 `pada resume --last`）验证修复！",
+                            related.len(),
+                            titles.join("、")
+                        );
+                    }
+                }
             } else {
                 println!(
                     "✗ 测试通过 {}/{}：",
@@ -1040,6 +1071,22 @@ fn run_practice(command: Option<PracticeCommand>, store: &DataStore) -> Result<(
             }
         }
     }
+    Ok(())
+}
+
+fn run_path(language_arg: Option<&str>, store: &DataStore) -> Result<()> {
+    let language = match language_arg {
+        Some(raw) => crate::language::resolve_language_arg(raw)?.unwrap_or(Language::Rust),
+        None => Language::Rust,
+    };
+    let profile_path = store.learning_profile_path();
+    let profile = if profile_path.is_file() {
+        crate::memory::KnowledgeProfile::load(&profile_path)?
+    } else {
+        crate::memory::KnowledgeProfile::default()
+    };
+    let path = crate::learn::build_learning_path_now(language, &profile);
+    print!("{}", crate::learn::format_path_text(&path));
     Ok(())
 }
 

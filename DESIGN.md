@@ -197,7 +197,7 @@ Web 模式通过 `pada web` 启动。核心会话编排已下沉到 `app::TutorS
 
 - **HTTP SSE 实时事件流**：每个会话维护有界 `EventRingBuffer`（`Mutex + Condvar`）；浏览器通过 `GET /api/sessions/{id}/events` 订阅，支持 `Last-Event-ID` 断线续传和 15 秒 `: heartbeat` 保活；会话状态、阶段进度、严格按 `DisclosureMode` 门控后的结构化诊断卡片、模型流式输出、用量统计和等待输入状态均通过事件驱动推送；
 - **带外取消与会话回收**：`POST /api/sessions/{id}/cancel` 直接触发该会话的 `CancelToken`，无需排队等待输入提示即可立即打断卡住的编译、测试或模型调用；后台 reaper 线程按 TTL 自动回收空闲已结束会话；
-- **模块化前端资产（`web/`）**：浏览器 UI 拆分为 `web/index.html`、`web/styles.css` 与 `web/js/{app,sse,render,config,kb,learn,notebook,practice}.js`（原生 ES2022 模块，经 `include_str!` 嵌入二进制），配合严格 CSP（无内联脚本），并由 `node --test web/tests/*.test.mjs` 提供前端单测覆盖。页面集成六大工作区视图：**作业诊断、概念学习、错题本、间隔练习、学习进度、历史与回放**，并保留浅色/深色/跟随系统主题和 10–20 px 字号调节。
+- **模块化前端资产（`web/`）**：浏览器 UI 拆分为 `web/index.html`、`web/styles.css` 与 `web/js/{app,icons,sse,render,diagnose,config,kb,learn,notebook,practice,history,progress}.js`（原生 ES2022 模块，经 `include_str!` 嵌入二进制），全站零内联脚本与零内联 `style="..."` 属性（严格满足 `Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'`），并由 `node --test web/tests/*.test.mjs` 提供前端单测覆盖。页面采用左侧 216 px 导航栏（6 项主视图：作业诊断、概念学习、错题本、针对练习、官方知识库、历史与环境；底部 2 项独立页：学习画像、设置），作业诊断同页切换「新建诊断」与「五步进度条 + 65/35 读懂提示」双版面，错题本采用 Master-Detail 并列复盘视图，并支持跟随系统/浅色/深色主题、10–20 px 代码字号与窄屏响应式适配。
 
 Web 安全边界如下：
 
@@ -253,10 +253,12 @@ Web 安全边界如下：
 
 在作业诊断的基础上，PADA 扩展了三个确定性优先的伴学模块，形成“概念学习 → 作业诊断 → 错题沉淀 → 间隔复习微练习”的完整闭环：
 
-1. **概念学习与预测实验（`src/learn/`，`pada learn`，Web `/api/learn/*`）**：
-   - `content/lessons/{rust,c,cpp,python}.json` 提供 34 篇离线结构化概念课（Rust 10、C 8、C++ 8、Python 8），每篇包含核心直觉、错误/正确对照示例、常见陷阱、自检问题和 1–2 道 Predict-the-Output 实验题；严格遵守语言命名空间；
+1. **概念学习、学习路径与预测实验（`src/learn/`，`pada learn` / `pada path`，Web `/api/learn/*`）**：
+   - `content/lessons/{rust,c,cpp,python}.json` 提供 34 篇离线结构化概念课（Rust 10、C 8、C++ 8、Python 8），每篇包含核心直觉、错误/正确对照示例、常见陷阱、前置依赖（`prerequisites`）和 1–2 道 Predict-the-Output 实验题；严格遵守语言命名空间；
    - 支持按课程 ID、知识点名、错误码（如 `E0382`）或关键词检索；Rust 课程自动融合本地官方知识库条目；
-   - `pada learn lab <topic>` 与 Web 沙箱实验用真实工具链执行代码并比对学生预测，答题结果以 `LearnQuiz` 事件写入 `KnowledgeProfile`。
+   - `src/learn/path.rs` 基于 `prerequisites` DAG 做确定性拓扑分层并结合 `KnowledgeProfile` 遗忘衰减掌握度，提供 `pada path [--language ...]` 与 Web `GET /api/learn/path` 阶段路径与下一步建议；
+   - `pada learn lab <topic>` 与 Web 沙箱实验用真实工具链执行代码并分开呈现“预测是否正确”和“程序是否编译/运行成功”，答题结果以 `LearnQuiz` 事件写入 `KnowledgeProfile`。
+   - 诊断与伴学全链路联动：导师模式 `/learn` 与 `/practice` 在 Level 3+（或 `FullEvidence`）下自动匹配当前诊断语言与知识点；Web 诊断右侧「继续学习」与错题本「同类练习 →」基于 `(language, knowledge_point_key)` 精确导航；逻辑错误（`LogicError`）由 `src/analysis/trace.rs` 严格按提示级别生成边界自检（Level 3）与输出差异观察及 3 步手推追踪引导（Level 4+）。
 
 2. **自动错题本（`src/notebook/`，`pada notebook`，Web `/api/notebook/*`）**：
    - 持久化在 `<data_dir>/notebook/entries.json`；诊断出现编译或测试失败时按 `(language, assignment_title, error_category, error_code/summary)` 自动去重记录（`Open`），并在 `/recheck` 问题解决时自动标记 `Resolved`、保存修复前后代码与确定性行级 diff（LCS），同时向学习画像记录 `Resolved` 正向掌握证据；

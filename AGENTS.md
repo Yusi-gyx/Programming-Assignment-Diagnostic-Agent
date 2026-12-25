@@ -31,9 +31,10 @@
 - 进程内 `TutorSession` + 强类型 `SessionEvent` 架构：CLI 与本地 Web（HTTP SSE + `Last-Event-ID` + 带外 `/cancel` + CSRF 防护 + 模块化 `web/` ES2022 前端）共享单一事实来源
 - Rust 官方本地知识库（The Book、Rust Reference、rustc Error Index），诊断和概念学习时离线检索（BM25 + 同义词）并把权威资料推荐进 Level 3+ 提示
 - 面向编程新手的学习闭环：
-  - `pada learn`：34 篇多语言离线概念课（`content/lessons/*.json`）、错误码/关键词检索、真实工具链沙箱 Predict-the-Output 实验
-  - `pada notebook`：自动错题本（`<data_dir>/notebook/entries.json`），记录修复前后行级 diff、个人笔记、历史回填和 Markdown 导出
-  - `pada practice`：基于遗忘衰减与动态半衰期的间隔复习队列、28 道双验证离线微练习（`content/drills/*.json`）、隔离工作区判题与可选双验证 LLM 变式题
+  - `pada learn` / `pada path`：34 篇多语言离线概念课（`content/lessons/*.json`）、错误码/关键词检索、基于 `prerequisites` DAG 与掌握度的分语言学习路径、真实工具链沙箱 Predict-the-Output 实验
+  - `pada notebook`：自动错题本（`<data_dir>/notebook/entries.json`），记录修复前后行级 diff、个人笔记、历史回填、同类练习联动和 Markdown 导出
+  - `pada practice`：基于遗忘衰减与动态半衰期的间隔复习队列、28 道双验证离线微练习（`content/drills/*.json`）、隔离工作区判题（通过后联动提醒待巩固错题 `/recheck`）与可选双验证 LLM 变式题
+  - 逻辑错误手推追踪（`src/analysis/trace.rs`）：严格遵循 `DisclosureMode`，Level 3 展示语言边界自检，Level 4+ 展示确定性输出差异观察与 3 步手推追踪清单
 
 以下 Agent 基础设施也属于强制实现项：
 

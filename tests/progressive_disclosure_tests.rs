@@ -277,3 +277,40 @@ fn colored_report_resets_hint_blue_before_official_references() {
         "官方资料不应继续被染成提示蓝色: {ref_line:?}"
     );
 }
+
+#[test]
+fn logic_trace_guide_obeys_strict_progressive_disclosure_in_reports() {
+    let failed = TestResult {
+        name: "empty_edge".into(),
+        passed: false,
+        actual_output: "".into(),
+        expected_output: "0".into(),
+        runtime_error: None,
+    };
+    let classified = Diagnostic {
+        category: ErrorCategory::LogicError,
+        knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::AlgorithmLogic)],
+        confidence: 0.9,
+    };
+    let build = |level| {
+        let mut r = DiagnosticReport::new();
+        r.add_test(TestReportEntry {
+            hint: generate_test_result_hint(&failed, &classified, level),
+            classified: classified.clone(),
+            result: failed.clone(),
+            references: vec![],
+        });
+        r.to_text()
+    };
+
+    let l1 = build(HintLevel::Category);
+    let l2 = build(HintLevel::Location);
+    let l3 = build(HintLevel::Concept);
+    let l4 = build(HintLevel::Direction);
+
+    assert!(!l1.contains("边界自检") && !l1.contains("差异观察") && !l1.contains("手推追踪"));
+    assert!(!l2.contains("边界自检") && !l2.contains("差异观察") && !l2.contains("手推追踪"));
+    assert!(l3.contains("边界自检") && !l3.contains("差异观察") && !l3.contains("手推追踪"));
+    assert!(l4.contains("差异观察：实际输出为空"));
+    assert!(l4.contains("手推追踪："));
+}

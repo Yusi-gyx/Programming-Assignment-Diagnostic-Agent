@@ -121,3 +121,23 @@ fn multi_language_sandbox_experiments_execute_c_cpp_and_python() {
         assert_eq!(out.stdout.trim(), "9 9");
     }
 }
+
+#[test]
+fn pada_path_cli_builds_language_learning_path_deterministically() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args([
+            "--data-dir",
+            temp.path().to_str().unwrap(),
+            "path",
+            "--language",
+            "rust",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Rust 新手学习路径"), "{stdout}");
+    assert!(stdout.contains("阶段 1"), "{stdout}");
+    assert!(stdout.contains("下一步建议："), "{stdout}");
+}

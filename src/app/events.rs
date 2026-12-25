@@ -3,6 +3,7 @@
 use crate::analysis::hint::{
     format_location, hint_level_as_number, knowledge_point_text, self_check_question_for,
 };
+use crate::analysis::trace::{LogicTraceGuide, build_logic_trace_guide};
 use crate::config::effort::EffortMode;
 use crate::language::Language;
 use crate::models::{ErrorCategory, HintLevel, TestResult};
@@ -115,6 +116,8 @@ pub struct StructuredTestEntry {
     pub knowledge_point_keys: Vec<String>,
     #[serde(default)]
     pub self_check_question: Option<String>,
+    #[serde(default)]
+    pub trace_guide: Option<LogicTraceGuide>,
     pub hint: String,
     pub references: Vec<KbRecommendation>,
 }
@@ -404,6 +407,15 @@ pub fn structured_test_entry_with_input(
         .first()
         .map(|p| p.language())
         .unwrap_or(Language::Rust);
+    let trace_guide = build_logic_trace_guide(
+        language,
+        input.as_deref(),
+        &entry.result.expected_output,
+        &entry.result.actual_output,
+        entry.result.runtime_error.as_deref(),
+        entry.hint.level,
+        disclosure,
+    );
     StructuredTestEntry {
         category: "逻辑错误".to_owned(),
         hint_level: hint_level_as_number(entry.hint.level),
@@ -454,6 +466,7 @@ pub fn structured_test_entry_with_input(
         } else {
             None
         },
+        trace_guide,
         hint: entry.hint.content.clone(),
         references: if show_concept {
             entry.references.clone()

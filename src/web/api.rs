@@ -1009,6 +1009,21 @@ pub fn learn_topics(language_filter: Option<&str>, query_filter: Option<&str>) -
     json!({ "topics": items })
 }
 
+pub fn learn_path(state: &ServerState, language_filter: Option<&str>) -> Result<Value> {
+    let language = language_filter
+        .and_then(Language::from_cli)
+        .unwrap_or(Language::Rust);
+    let store = DataStore::new(state.data_dir.clone());
+    let profile_path = store.learning_profile_path();
+    let profile = if profile_path.is_file() {
+        KnowledgeProfile::load(&profile_path)?
+    } else {
+        KnowledgeProfile::default()
+    };
+    let path = crate::learn::build_learning_path_now(language, &profile);
+    Ok(serde_json::to_value(path).unwrap_or_else(|_| json!({})))
+}
+
 pub fn learn_lesson(
     state: &ServerState,
     topic: &str,

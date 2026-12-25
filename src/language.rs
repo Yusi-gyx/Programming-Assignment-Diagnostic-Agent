@@ -37,6 +37,16 @@ impl Language {
         }
     }
 
+    /// 供 CLI 参数与查询串使用的规范小写语言名（`rust` / `c` / `cpp` / `python`）。
+    pub fn cli_name(&self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::C => "c",
+            Self::Cpp => "cpp",
+            Self::Python => "python",
+        }
+    }
+
     /// CLI `--language` 参数值。
     pub fn from_cli(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {

@@ -4,9 +4,12 @@ import { escapeHtml, languageLabel, safeUrl } from './render.js';
 
 export function createLearnController(container, ctx) {
   const state = {
+    viewMode: 'catalog', // 'catalog' | 'path'
     langFilter: '',
+    pathLang: 'rust',
     searchQuery: '',
     topics: [],
+    pathData: null,
     selectedId: null,
     lessonDetail: null,
     loadingLesson: false,
@@ -14,6 +17,106 @@ export function createLearnController(container, ctx) {
   };
 
   let searchTimer = null;
+
+  async function loadPath() {
+    try {
+      state.pathData = await ctx.apiFetch(
+        `/api/learn/path?language=${encodeURIComponent(state.pathLang)}`
+      );
+      renderShell();
+    } catch (err) {
+      ctx.toast(`加载学习路径失败：${err.message}`);
+    }
+  }
+
+  function renderPathViewHtml() {
+    if (!state.pathData) return '<div class="muted-text">正在生成学习路径…</div>';
+    const p = state.pathData;
+    const stages = new Map();
+    for (const node of p.nodes || []) {
+      if (!stages.has(node.stage)) stages.set(node.stage, []);
+      stages.get(node.stage).push(node);
+    }
+
+    const nextBanner = p.next_action
+      ? `<div class="notice-box ok row-between">` +
+          `<div class="stack-sm">` +
+            `<strong>建议下一步：${escapeHtml(p.next_action.title)}</strong>` +
+            `<span class="muted-text">${escapeHtml(p.next_action.reason)}</span>` +
+          `</div>` +
+          `<button type="button" class="btn btn-primary btn-compact path-open-lesson" data-lesson="${escapeHtml(p.next_action.lesson_id)}">开始这一课 →</button>` +
+        `</div>`
+      : '';
+
+    const stageBlocks = Array.from(stages.entries())
+      .map(([stageNum, nodes]) => {
+        const cards = nodes
+          .map((n) => {
+            const badgeMap = {
+              mastered: ['tag-ok', '已掌握'],
+              needs_review: ['tag-warn', '需复习'],
+              recommended: ['tag-orange', '建议下一步'],
+              available: ['', '可学习'],
+              locked: ['', '前置待学'],
+            };
+            const [cls, label] = badgeMap[n.status] || ['', n.status];
+            const masteryText = n.mastery_percent !== null && n.mastery_percent !== undefined
+              ? `${n.mastery_percent}%`
+              : '未练习';
+            return `
+              <article class="surface-card stack-sm">
+                <div class="row-between">
+                  <strong>${escapeHtml(n.title)}</strong>
+                  <span class="tag ${cls}">${label}</span>
+                </div>
+                <div class="muted-text">${escapeHtml(n.knowledge_point_name)} · 掌握度 ${masteryText} · ${n.challenge_count} 道实验 · ${n.drill_count} 道微练习</div>
+                ${
+                  n.mastery_percent !== null && n.mastery_percent !== undefined
+                    ? `<progress class="mastery-bar ${n.status === 'needs_review' ? 'weak' : ''}" max="100" value="${Number(n.mastery_percent)}"></progress>`
+                    : ''
+                }
+                <div class="row-inline">
+                  <button type="button" class="btn btn-compact ${n.status === 'recommended' ? 'btn-primary' : ''} path-open-lesson" data-lesson="${escapeHtml(n.lesson_id)}">学习概念</button>
+                  ${
+                    n.drill_count > 0
+                      ? `<button type="button" class="btn btn-compact path-open-drill" data-lang="${escapeHtml(String(n.language).toLowerCase())}" data-point="${escapeHtml(n.knowledge_point)}">做微练习</button>`
+                      : ''
+                  }
+                </div>
+              </article>`;
+          })
+          .join('');
+        return `
+          <section class="stack-md">
+            <h2 class="section-title">阶段 ${stageNum}</h2>
+            <div class="progress-grid">${cards}</div>
+          </section>`;
+      })
+      .join('');
+
+    return `
+      <div class="stack-lg">
+        <div class="row-between">
+          <div class="lang-pills" role="group" aria-label="选择学习路径语言">
+            ${[
+              ['rust', 'Rust'],
+              ['c', 'C'],
+              ['cpp', 'C++'],
+              ['python', 'Python'],
+            ]
+              .map(
+                ([val, label]) =>
+                  `<button type="button" class="lang-pill ${state.pathLang === val ? 'active' : ''}" data-path-lang="${val}">${label}</button>`
+              )
+              .join('')}
+          </div>
+          <span class="muted-text">已掌握 ${p.mastered_count} / ${p.total_nodes} · 需复习 ${p.needs_review_count}</span>
+        </div>
+        ${nextBanner}
+        ${stageBlocks}
+      </div>
+    `;
+  }
 
   async function loadTopics(preferredLessonId = null) {
     const qs = new URLSearchParams();
@@ -276,39 +379,84 @@ export function createLearnController(container, ctx) {
   }
 
   function renderShell() {
-    ctx.setBreadcrumb('概念学习 / 课程目录');
+    ctx.setBreadcrumb(
+      state.viewMode === 'path' ? '概念学习 / 学习路径' : '概念学习 / 课程目录'
+    );
+    const bodyHtml =
+      state.viewMode === 'path'
+        ? renderPathViewHtml()
+        : `<div class="split-catalog">
+            <div class="catalog-sidebar">
+              <div class="lang-pills" role="group" aria-label="按语言筛选课程">
+                ${[
+                  ['', '全部'],
+                  ['rust', 'Rust'],
+                  ['c', 'C'],
+                  ['cpp', 'C++'],
+                  ['python', 'Python'],
+                ]
+                  .map(
+                    ([val, label]) =>
+                      `<button type="button" class="lang-pill ${state.langFilter === val ? 'active' : ''}" data-learn-lang="${val}">${label}</button>`
+                  )
+                  .join('')}
+              </div>
+              <input id="learn-search-input" class="input-control" type="search" value="${escapeHtml(state.searchQuery)}" placeholder="筛选关键词或错误码（如 E0382、指针）">
+              <div id="learn-topic-list" class="catalog-list"></div>
+            </div>
+            <div id="learn-detail-pane"></div>
+          </div>`;
+
     container.innerHTML = `
       <div class="editorial-header">
         <div>
           <h1 class="page-title">概念学习</h1>
-          <p class="page-subtitle">离线多语言概念卡片，支持按错误码与关键词检索，并可在真实沙箱中预测输出。</p>
+          <p class="page-subtitle">离线多语言概念卡片与分阶段新手学习路径，支持真实沙箱预测实验。</p>
+        </div>
+        <div class="segmented" role="group" aria-label="概念学习视图">
+          <button type="button" class="segmented-btn ${state.viewMode === 'catalog' ? 'active' : ''}" data-learn-view="catalog">课程目录</button>
+          <button type="button" class="segmented-btn ${state.viewMode === 'path' ? 'active' : ''}" data-learn-view="path">学习路径</button>
         </div>
       </div>
 
-      <div class="split-catalog">
-        <div class="catalog-sidebar">
-          <div class="lang-pills" role="group" aria-label="按语言筛选课程">
-            ${[
-              ['', '全部'],
-              ['rust', 'Rust'],
-              ['c', 'C'],
-              ['cpp', 'C++'],
-              ['python', 'Python'],
-            ]
-              .map(
-                ([val, label]) =>
-                  `<button type="button" class="lang-pill ${state.langFilter === val ? 'active' : ''}" data-learn-lang="${val}">${label}</button>`
-              )
-              .join('')}
-          </div>
-          <input id="learn-search-input" class="input-control" type="search" value="${escapeHtml(state.searchQuery)}" placeholder="筛选关键词或错误码（如 E0382、指针）">
-          <div id="learn-topic-list" class="catalog-list"></div>
-        </div>
-        <div id="learn-detail-pane"></div>
-      </div>
+      ${bodyHtml}
     `;
 
+    container.querySelectorAll('[data-learn-view]').forEach((btn) => {
+      btn.onclick = () => {
+        state.viewMode = btn.dataset.learnView;
+        if (state.viewMode === 'path') loadPath();
+        else loadTopics();
+      };
+    });
+
+    if (state.viewMode === 'path') {
+      container.querySelectorAll('[data-path-lang]').forEach((btn) => {
+        btn.onclick = () => {
+          state.pathLang = btn.dataset.pathLang;
+          loadPath();
+        };
+      });
+      container.querySelectorAll('.path-open-lesson').forEach((btn) => {
+        btn.onclick = () => {
+          state.viewMode = 'catalog';
+          state.langFilter = state.pathLang;
+          loadTopics(btn.dataset.lesson);
+        };
+      });
+      container.querySelectorAll('.path-open-drill').forEach((btn) => {
+        btn.onclick = () =>
+          ctx.navigateTo({
+            tab: 'practice',
+            language: btn.dataset.lang,
+            knowledgePoint: btn.dataset.point,
+          });
+      });
+      return;
+    }
+
     renderTopicListOnly();
+    renderDetail();
 
     container.querySelectorAll('[data-learn-lang]').forEach((btn) => {
       btn.onclick = () => {
@@ -327,10 +475,12 @@ export function createLearnController(container, ctx) {
 
   return {
     onActivate: (params = {}) => {
-      ctx.setBreadcrumb('概念学习 / 课程目录');
+      if (params.viewMode) state.viewMode = params.viewMode;
+      if (params.lessonId) state.viewMode = 'catalog';
       if (params.language !== undefined) state.langFilter = params.language;
       if (params.query !== undefined) state.searchQuery = params.query;
-      loadTopics(params.lessonId || null);
+      if (state.viewMode === 'path') loadPath();
+      else loadTopics(params.lessonId || null);
     },
   };
 }

@@ -226,6 +226,13 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
             let q = query.get("q").map(String::as_str);
             respond_json(&mut stream, 200, &api::learn_topics(lang, q))
         }
+        ("GET", "/api/learn/path") => {
+            let lang = query.get("language").map(String::as_str);
+            match api::learn_path(&state, lang) {
+                Ok(value) => respond_json(&mut stream, 200, &value),
+                Err(error) => respond_error(&mut stream, 400, &error.to_string()),
+            }
+        }
         ("GET", "/api/learn/lesson") => {
             let topic = query.get("topic").map(String::as_str).unwrap_or("");
             let lang = query.get("language").map(String::as_str);

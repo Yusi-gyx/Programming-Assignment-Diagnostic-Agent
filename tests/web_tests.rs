@@ -519,11 +519,28 @@ fn web_learn_notebook_and_practice_endpoints_work_end_to_end() {
     let temp = tempfile::tempdir().unwrap();
     let (_guard, address, token) = spawn_web(temp.path());
 
-    // 1) Learn: 列出课程、查看课程详情、执行真实 Python 沙箱实验
+    // 1) Learn: 列出课程、关键词检索、学习路径、查看课程详情、执行真实 Python 沙箱实验
     let (status, body) = raw_request(address, "GET", "/api/learn/topics?language=rust", None, &[]);
     assert_eq!(status, 200, "{body}");
     let topics: Value = serde_json::from_str(&body).unwrap();
     assert!(topics["topics"].as_array().unwrap().len() >= 10);
+
+    let (status, body) = raw_request(address, "GET", "/api/learn/topics?q=E0382", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let filtered: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        filtered["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == "rust-ownership")
+    );
+
+    let (status, body) = raw_request(address, "GET", "/api/learn/path?language=rust", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let path_json: Value = serde_json::from_str(&body).unwrap();
+    assert!(path_json["total_nodes"].as_u64().unwrap() >= 10);
+    assert!(path_json["next_action"]["lesson_id"].is_string());
 
     let (status, body) = raw_request(address, "GET", "/api/learn/lesson?topic=E0382", None, &[]);
     assert_eq!(status, 200, "{body}");

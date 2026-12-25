@@ -2281,6 +2281,14 @@ summary:focus-visible,
   flex-wrap: wrap;
 }
 
+.trace-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 24px;
+  color: var(--ink);
+}
+
 .empty-block {
   padding: 36px 24px;
   border: 1px dashed var(--line);

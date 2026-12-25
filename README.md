@@ -304,7 +304,8 @@ pada diagnose \
 除了作业诊断，PADA 提供面向编程新手的三项离线伴学命令：
 
 ```bash
-# 1. 概念学习与真实沙箱预测实验（34 篇离线多语言课程）
+# 1. 概念学习、分语言学习路径与真实沙箱预测实验（34 篇离线多语言课程）
+pada path --language rust                # 查看基于前置依赖与掌握度的分阶段学习路径
 pada learn --language rust               # 列出 Rust 概念课
 pada learn E0382                         # 按错误码或知识点直接学习并融合 Rust 官方资料
 pada learn lab rust-ownership            # 进入 Predict-the-Output 沙箱实验
