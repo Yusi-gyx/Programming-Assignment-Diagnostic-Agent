@@ -88,6 +88,10 @@ test('renderIssueReadingHtml enforces Level 1-5 disclosure boundaries and render
       category: '逻辑错误',
       hint_level: 4,
       name: 'empty_list',
+      runtime_location: 'main.py:2',
+      runtime_source_line: 2,
+      runtime_source_snippet: 'print(10 // values[1])',
+      runtime_exception: 'ZeroDivisionError',
       input: '0\n',
       expected_output: '0',
       actual_output: '',
@@ -99,6 +103,9 @@ test('renderIssueReadingHtml enforces Level 1-5 disclosure boundaries and render
       hint: '核对空列表分支。',
     },
   });
+  assert.match(l4Logic, /ZeroDivisionError/);
+  assert.match(l4Logic, /main\.py:2/);
+  assert.match(l4Logic, /code-strip/);
   assert.match(l4Logic, /测试输入/);
   assert.match(l4Logic, /期望输出/);
   assert.match(l4Logic, /空输出/);

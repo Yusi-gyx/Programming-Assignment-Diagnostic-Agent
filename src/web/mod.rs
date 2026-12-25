@@ -321,7 +321,8 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
         }
         ("GET", "/api/kb/search") => {
             let q = query.get("q").map(String::as_str).unwrap_or("");
-            match api::kb_search(&state, q) {
+            let lang = query.get("language").map(String::as_str);
+            match api::kb_search(&state, q, lang) {
                 Ok(value) => respond_json(&mut stream, 200, &value),
                 Err(error) => respond_error(&mut stream, 400, &error.to_string()),
             }

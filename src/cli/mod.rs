@@ -16,7 +16,7 @@ use crate::config::model::Config;
 use crate::config::wizard::{WizardOutcome, run_config_wizard_for_profile};
 use crate::error::{PadaError, Result};
 use crate::history::Session;
-use crate::kb::{KbQuery, KbStore, SOURCE_RUST_OFFICIAL};
+use crate::kb::{KbStore, SOURCE_RUST_OFFICIAL, parse_search_query, source_id_for_language};
 use crate::language::Language;
 use crate::storage::{DataStore, StoredSession};
 use crate::tools::process::SandboxMode;
@@ -134,17 +134,20 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum KbCommand {
-    /// 查看知识库来源、版本与块数
+    /// 查看四语言官方知识库同步状态、版本与块数
     Status,
     /// 显式同步指定来源（默认 rust-official）；普通诊断不会联网
     Sync {
-        /// 来源 ID；当前支持 rust-official
+        /// 来源 ID：rust-official / python-official / c-official / cpp-official / all
         source: Option<String>,
     },
-    /// 本地检索知识库
+    /// 本地离线检索指定语言的知识库
     Search {
-        /// 检索文本或 rustc 错误码（如 E0382 / e0382）
+        /// 检索文本、Rust 错误码（E0382）或 Python 异常名（IndexError）
         query: String,
+        /// 目标语言：rust（默认）、c、cpp、python
+        #[arg(long, default_value = "rust")]
+        language: String,
     },
 }
 
@@ -244,6 +247,9 @@ struct DiagnoseArgs {
     /// C++ 语言标准（如 c++17、c++20）
     #[arg(long)]
     cpp_std: Option<String>,
+    /// C / C++ 运行期 Sanitizer：auto（默认轻量 UBSan）/ ubsan / address / off
+    #[arg(long)]
+    sanitize: Option<crate::tools::native::SanitizerMode>,
     /// 要求运行项目原生测试（Python 为 pytest；Cargo 与 CMake 默认在项目中运行）
     #[arg(long)]
     native_tests: bool,
@@ -388,6 +394,7 @@ fn run_startup(store: DataStore) -> Result<()> {
         python: None,
         c_std: None,
         cpp_std: None,
+        sanitize: None,
         native_tests: false,
         compile_timeout: DEFAULT_COMPILE_TIMEOUT_SECS,
         run_timeout: DEFAULT_RUN_TIMEOUT_SECS,
@@ -436,6 +443,7 @@ fn run_diagnose_args(
         python: args.python,
         c_std: args.c_std,
         cpp_std: args.cpp_std,
+        sanitize: args.sanitize,
         native_tests: args.native_tests,
         compile_timeout: args.compile_timeout,
         run_timeout: args.run_timeout,
@@ -1095,26 +1103,43 @@ fn run_kb(command: KbCommand, store: &DataStore) -> Result<()> {
     match command {
         KbCommand::Status => {
             let status = kb.status()?;
+            println!("知识库目录 {}", status.root.display());
+            for lang in &status.languages {
+                if !lang.synced {
+                    println!(
+                        "○ {:<6} ({:<15}) 尚未同步 — 运行 `pada kb sync {}`",
+                        lang.language.label(),
+                        lang.source_id,
+                        lang.source_id
+                    );
+                    continue;
+                }
+                println!(
+                    "✓ {:<6} ({:<15}) 已同步 · {} 个来源 · {} 个文档块",
+                    lang.language.label(),
+                    lang.source_id,
+                    lang.sources.len(),
+                    lang.total_chunks
+                );
+                for source in &lang.sources {
+                    println!(
+                        "    - {:<28} {} · {} 块 · 版本 {} · {} · 同步于 {}",
+                        source.id,
+                        source.url,
+                        source.chunks,
+                        source.version,
+                        source.license,
+                        source.synced_at
+                    );
+                }
+            }
             if !status.synced {
                 println!(
-                    "知识库尚未同步。运行 `pada kb sync rust-official` 下载 Rust 官方资料；\
-                     未同步时 Rust 基础诊断照常工作。"
+                    "\n提示：普通作业诊断不会联网；运行 `pada kb sync all` 或单语言来源 ID 后，Level 3+ 提示会自动附带对应语言官方文档。"
                 );
-                return Ok(());
+            } else {
+                println!("\n总计 {} 个离线文档块", status.total_chunks);
             }
-            println!("知识库目录 {}", status.root.display());
-            for source in &status.sources {
-                println!(
-                    "✓ {:<12} {} · {} 个章节 · 版本 {} · {} · 同步于 {}",
-                    source.id,
-                    source.url,
-                    source.chunks,
-                    source.version,
-                    source.license,
-                    source.synced_at
-                );
-            }
-            println!("共 {} 个文档块", status.total_chunks);
             Ok(())
         }
         KbCommand::Sync { source } => {
@@ -1141,7 +1166,8 @@ fn run_kb(command: KbCommand, store: &DataStore) -> Result<()> {
                 }
             };
             println!(
-                "同步完成：{} 个来源，{} 个文档块，下载 {} 字节。",
+                "同步完成（{}）：{} 个来源，{} 个文档块，下载 {} 字节。",
+                report.source_id,
                 report.sources.len(),
                 report.total_chunks,
                 report.downloaded_bytes
@@ -1154,42 +1180,36 @@ fn run_kb(command: KbCommand, store: &DataStore) -> Result<()> {
             }
             Ok(())
         }
-        KbCommand::Search { query } => {
+        KbCommand::Search { query, language } => {
+            let lang = crate::language::resolve_language_arg(&language)?.unwrap_or(Language::Rust);
             let trimmed = query.trim();
-            // B-28: 忽略大小写识别 rustc 错误码（如 e0382 / E0382）。
-            let upper = trimmed.to_ascii_uppercase();
-            let error_code = upper
-                .strip_prefix('E')
-                .filter(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
-                .map(|_| upper.clone());
-            let text = if error_code.is_some() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            };
-            let hits = kb.search(&KbQuery {
-                language: Language::Rust,
-                error_code,
-                knowledge_points: Vec::new(),
-                text,
-            })?;
+            let kb_query = parse_search_query(lang, trimmed);
+            let hits = kb.search(&kb_query)?;
             if hits.is_empty() {
-                let status = kb.status()?;
-                if !status.synced {
-                    println!("知识库尚未同步。运行 `pada kb sync rust-official` 后即可离线检索。");
+                let lang_status = kb.status_for_language(lang)?;
+                if !lang_status.synced {
+                    let src = source_id_for_language(lang);
+                    println!(
+                        "{} 官方知识库尚未同步。运行 `pada kb sync {src}` 后即可离线检索。",
+                        lang.label()
+                    );
                 } else {
-                    println!("未找到与「{trimmed}」相关的官方文档条目。");
+                    println!(
+                        "未在 {} 官方知识库中找到与「{trimmed}」相关的条目。",
+                        lang.label()
+                    );
                 }
                 return Ok(());
             }
             for (index, hit) in hits.iter().enumerate() {
                 println!(
-                    "{}. {} — {}\n   来源：{}（版本 {}，评分 {:.1}）\n   {}\n   {}\n",
+                    "{}. {} — {}\n   来源：{}（版本 {}，许可 {}，评分 {:.1}）\n   {}\n   {}\n",
                     index + 1,
                     hit.section,
                     hit.url,
                     hit.source_name,
                     hit.version,
+                    hit.license,
                     hit.score,
                     hit.reason,
                     hit.summary

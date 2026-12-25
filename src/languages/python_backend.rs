@@ -156,7 +156,14 @@ impl LanguageBackend for PythonBackend {
                     .unwrap_or_else(|| "python3".into())
             })
             .unwrap_or_else(|_| "python3".into());
-        parse_python_diagnostics(&output.diagnostic_output(), &tool)
+        let mut diags = parse_python_diagnostics(&output.diagnostic_output(), &tool);
+        let base_dir = match &self.target {
+            SubmissionTarget::SingleFile { path, .. } => path.parent(),
+            SubmissionTarget::PythonProject { root, .. } => Some(root.as_path()),
+            _ => None,
+        };
+        crate::analysis::native_parser::hydrate_source_snippets(&mut diags, base_dir);
+        diags
     }
 
     fn classify(&self, diag: &CompilerDiagnostic) -> Diagnostic {

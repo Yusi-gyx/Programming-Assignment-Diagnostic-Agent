@@ -619,3 +619,95 @@ fn web_learn_notebook_and_practice_endpoints_work_end_to_end() {
     let checked: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(checked["passed_all"], true, "{body}");
 }
+
+#[test]
+fn web_kb_supports_multi_language_status_and_strict_search_isolation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = DataStore::new(temp.path().to_path_buf());
+    let kb_root = store.kb_dir();
+
+    // 安装本地 Python 异常知识库索引（不依赖公网）
+    let html_exc = r#"
+        <html><body>
+        <dl class="py exception">
+          <dt class="sig sig-object py" id="KeyError"><em>exception </em>KeyError</dt>
+          <dd><p>Raised when a mapping (dictionary) key is not found in the set of existing keys.</p></dd>
+        </dl>
+        </body></html>
+    "#;
+    let chunks = pada::kb::index::chunk_python_exceptions_page(
+        html_exc,
+        "python-official:exceptions",
+        "Python Built-in Exceptions",
+        "https://docs.python.org/3/library/exceptions.html",
+        "3.12",
+    );
+    let manifest = pada::kb::KbManifest {
+        sources: vec![pada::kb::KbSourceRecord {
+            id: "python-official:exceptions".into(),
+            name: "Python Built-in Exceptions".into(),
+            url: "https://docs.python.org/3/library/exceptions.html".into(),
+            license: "PSF-2.0 / 0BSD".into(),
+            version: "3.12".into(),
+            synced_at: 200,
+            chunks: chunks.len(),
+            content_sha256: "webpy".into(),
+        }],
+        generated_at: 200,
+    };
+    pada::kb::index::write_index(&kb_root.join("python-official"), &manifest, &chunks).unwrap();
+
+    let (_guard, address, _token) = spawn_web(temp.path());
+
+    // 1) /api/kb/status 返回 4 种语言各自同步状态
+    let (status, body) = raw_request(address, "GET", "/api/kb/status", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let st: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(st["synced"], true);
+    let langs = st["languages"].as_array().unwrap();
+    assert_eq!(langs.len(), 4);
+    let py = langs
+        .iter()
+        .find(|l| l["source_id"] == "python-official")
+        .unwrap();
+    assert_eq!(py["synced"], true);
+    let rust = langs
+        .iter()
+        .find(|l| l["source_id"] == "rust-official")
+        .unwrap();
+    assert_eq!(rust["synced"], false);
+
+    // 2) language=python 精确命中 KeyError
+    let (status, body) = raw_request(
+        address,
+        "GET",
+        "/api/kb/search?language=python&q=KeyError",
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    let res: Value = serde_json::from_str(&body).unwrap();
+    let hits = res["hits"].as_array().unwrap();
+    assert!(!hits.is_empty(), "Python KB 应命中 KeyError: {body}");
+    assert!(
+        hits[0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("exceptions.html#KeyError")
+    );
+
+    // 3) language=rust 未同步，绝不泄漏 Python 资料
+    let (status, body) = raw_request(
+        address,
+        "GET",
+        "/api/kb/search?language=rust&q=KeyError",
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    let rust_res: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        rust_res["hits"].as_array().unwrap().is_empty(),
+        "未同步的 Rust KB 不应泄漏 Python 资料: {body}"
+    );
+}

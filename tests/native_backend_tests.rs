@@ -259,3 +259,66 @@ fn tool_available(tool: &str) -> bool {
         .output()
         .is_ok_and(|output| output.status.success())
 }
+
+#[test]
+fn c_ubsan_captures_out_of_bounds_with_line_snippet_and_progressive_hiding() {
+    if detect_native_compiler(Language::C).is_none() {
+        eprintln!("跳过：需要 clang 或 gcc");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("oob.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\nint main(void) {\n    int a[3] = {1, 2, 3};\n    int i = 5;\n    printf(\"%d\\n\", a[i]);\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let target = SubmissionTarget::detect(Some(&src), None, Some(Language::C), None, None).unwrap();
+    let engine = DiagnosticEngine::try_new(DiagnosisRequest {
+        target,
+        limits: limits(),
+        toolchain: Default::default(),
+    })
+    .unwrap();
+    let compiled = engine.compile(true).unwrap();
+    assert!(compiled.output.success, "{}", compiled.output.stderr);
+    let execution = engine
+        .run_tests(&compiled, &[TestCase::new("oob", "", "0")], |_, _, _| {})
+        .unwrap();
+    let result = &execution.results[0];
+    assert!(!result.passed);
+    let err = result
+        .runtime_error
+        .as_deref()
+        .expect("UBSan should report runtime error");
+    assert!(err.contains("runtime error"), "{err}");
+
+    let classified =
+        pada::analysis::classifier::classify_test_result_for_language(result, Language::C);
+    assert!(
+        classified
+            .knowledge_points
+            .contains(&pada::models::KnowledgePoint::C(
+                pada::models::CKnowledgePoint::Arrays,
+            )),
+        "{:?}",
+        classified.knowledge_points
+    );
+
+    let build = |level| {
+        let mut r = pada::report::DiagnosticReport::new().with_language(Language::C);
+        r.add_test(pada::report::TestReportEntry {
+            result: result.clone(),
+            classified: classified.clone(),
+            hint: pada::analysis::hint::generate_test_result_hint(result, &classified, level),
+            references: vec![],
+        });
+        r.to_text()
+    };
+    let l1 = build(pada::models::HintLevel::Category);
+    let l2 = build(pada::models::HintLevel::Location);
+    let l3 = build(pada::models::HintLevel::Concept);
+    assert!(!l1.contains("oob.c") && !l1.contains("index-out-of-bounds"));
+    assert!(l2.contains("oob.c:5") && l2.contains("printf") && !l2.contains("index-out-of-bounds"));
+    assert!(l3.contains("异常类型：index-out-of-bounds") && l3.contains("数组 / Arrays"));
+}

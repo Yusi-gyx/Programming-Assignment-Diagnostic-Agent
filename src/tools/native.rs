@@ -14,7 +14,37 @@ use crate::error::{PadaError, Result};
 use crate::language::Language;
 use crate::models::TestResult;
 use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// C / C++ 单文件编译运行期的 Sanitizer 策略。
+///
+/// - `Auto`（默认）：尝试启用轻量 UBSan（`-fsanitize=undefined -fno-sanitize-recover=all`），
+///   完全兼容 `RLIMIT_AS=256MiB`；若编译器缺少 libubsan 则静默降级为普通 `-g` 编译。
+/// - `Ubsan`：显式启用 UBSan。
+/// - `Address`：启用 ASan + UBSan（并在运行测试时放宽 `RLIMIT_AS` 以允许 ASan 影子内存映射）。
+/// - `Off`：关闭 Sanitizer。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum SanitizerMode {
+    #[default]
+    Auto,
+    Ubsan,
+    Address,
+    Off,
+}
+
+impl std::fmt::Display for SanitizerMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Ubsan => "ubsan",
+            Self::Address => "address",
+            Self::Off => "off",
+        })
+    }
+}
 
 /// 按语言探测系统中的原生编译器；都不存在时返回 None。
 pub fn detect_native_compiler(language: Language) -> Option<PathBuf> {
@@ -49,6 +79,7 @@ pub struct NativeCompilerTool {
     language: Language,
     compiler: PathBuf,
     standard: Option<String>,
+    sanitizer: SanitizerMode,
     sandbox: SandboxMode,
     max_output_bytes: usize,
     memory_limit_bytes: Option<u64>,
@@ -64,6 +95,7 @@ impl NativeCompilerTool {
             language,
             compiler: compiler.into(),
             standard: None,
+            sanitizer: SanitizerMode::Off,
             sandbox: SandboxMode::Off,
             max_output_bytes: 8 * DEFAULT_OUTPUT_LIMIT_BYTES,
             memory_limit_bytes: None,
@@ -105,6 +137,12 @@ impl NativeCompilerTool {
     /// 设置语言标准（如 `c11`、`c++17`）。
     pub fn with_standard(mut self, standard: Option<&str>) -> Self {
         self.standard = standard.map(str::to_owned);
+        self
+    }
+
+    /// 设置运行期 Sanitizer 策略（仅影响 `compile_file` 产物）。
+    pub fn with_sanitizer(mut self, sanitizer: SanitizerMode) -> Self {
+        self.sanitizer = sanitizer;
         self
     }
 
@@ -178,10 +216,42 @@ impl NativeCompilerTool {
         if !source.is_file() {
             return Err(PadaError::FileNotFound(source.display().to_string()));
         }
+        let sanitizer_flags: &[&str] = match self.sanitizer {
+            SanitizerMode::Auto | SanitizerMode::Ubsan => &[
+                "-g",
+                "-fno-omit-frame-pointer",
+                "-fsanitize=undefined",
+                "-fno-sanitize-recover=all",
+            ],
+            SanitizerMode::Address => &[
+                "-g",
+                "-fno-omit-frame-pointer",
+                "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",
+            ],
+            SanitizerMode::Off => &["-g"],
+        };
+        let first = self.run_compile_with_flags(source, output, sanitizer_flags)?;
+        if !first.success
+            && self.sanitizer == SanitizerMode::Auto
+            && sanitizer_toolchain_unsupported(&first.stderr)
+        {
+            return self.run_compile_with_flags(source, output, &["-g"]);
+        }
+        Ok(first)
+    }
+
+    fn run_compile_with_flags(
+        &self,
+        source: &Path,
+        output: &Path,
+        extra_flags: &[&str],
+    ) -> Result<CompileOutput> {
         let mut cmd = std::process::Command::new(&self.compiler);
         cmd.arg("-x")
             .arg(self.language_flag())
             .arg(source)
+            .args(extra_flags)
             .arg("-o")
             .arg(output);
         if self.is_clang() {
@@ -527,6 +597,17 @@ pub fn parse_ctest_results(output: &str) -> Vec<TestResult> {
 
 // CompileOutput 在 tools::compiler 定义；此处复用同一类型避免重复。
 pub use super::compiler::CompileOutput;
+
+fn sanitizer_toolchain_unsupported(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("unrecognized command-line option")
+        || lower.contains("unrecognized option")
+        || lower.contains("unsupported option")
+        || lower.contains("cannot find -lubsan")
+        || lower.contains("libubsan")
+        || lower.contains("sanitize=undefined")
+        || lower.contains("sanitizer")
+}
 
 #[cfg(test)]
 mod tests {

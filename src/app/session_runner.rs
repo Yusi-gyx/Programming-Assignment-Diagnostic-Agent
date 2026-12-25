@@ -83,6 +83,9 @@ pub struct SessionOptions {
     pub python: Option<PathBuf>,
     pub c_std: Option<String>,
     pub cpp_std: Option<String>,
+    /// C / C++ 单文件编译运行期 Sanitizer 策略（None 时采用 config.toml 默认值或 Auto）。
+    #[serde(default)]
+    pub sanitize: Option<crate::tools::native::SanitizerMode>,
     #[serde(default)]
     pub native_tests: bool,
     #[serde(default = "default_compile_timeout")]
@@ -172,6 +175,7 @@ impl SessionOptions {
             python: context.python,
             c_std: context.c_std,
             cpp_std: context.cpp_std,
+            sanitize: None,
             native_tests: context.native_tests.unwrap_or(false),
             compile_timeout: context
                 .compile_timeout_secs
@@ -310,6 +314,9 @@ impl TutorSession {
             if options.cpp_std.is_none() {
                 options.cpp_std = cfg.toolchain.cpp_std.clone();
             }
+            if options.sanitize.is_none() {
+                options.sanitize = cfg.toolchain.sanitize;
+            }
         }
         let model_config =
             resolve_active_profile(loaded_config.as_ref(), options.profile.as_deref())?;
@@ -424,6 +431,9 @@ impl TutorSession {
                 python: options.python.clone(),
                 c_std: options.c_std.clone(),
                 cpp_std: options.cpp_std.clone(),
+                sanitize: options
+                    .sanitize
+                    .unwrap_or(crate::tools::native::SanitizerMode::Auto),
                 run_pytest: options.native_tests,
             },
         })
@@ -559,7 +569,9 @@ impl TutorSession {
             disclosure,
             tests,
             source_context: String::new(),
-            report: DiagnosticReport::new().with_disclosure(disclosure),
+            report: DiagnosticReport::new()
+                .with_disclosure(disclosure)
+                .with_language(language),
             solution_hints,
             test_mapper,
             previous_snapshot: None,
@@ -1730,7 +1742,7 @@ impl TutorSession {
             level,
             HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
         );
-        if !references_level || self.engine.language() != Language::Rust {
+        if !references_level {
             for entry in &mut report.compile_entries {
                 entry.references.clear();
             }
@@ -1743,14 +1755,19 @@ impl TutorSession {
             return Ok(());
         }
 
+        let lang = self.engine.language();
+        let source_id = crate::kb::source_id_for_language(lang);
         let kb = KbStore::new(self.store.kb_dir());
-        let status = kb.status()?;
-        if !status.synced {
+        let lang_status = kb.status_for_language(lang)?;
+        if !lang_status.synced {
             if !self.kb_unsynced_notified {
                 self.kb_unsynced_notified = true;
                 sink.emit(SessionEvent::Notice {
                     level: NoticeLevel::Info,
-                    message: "提示：Rust 官方知识库尚未同步；运行 `pada kb sync rust-official` 后，Level 3 及以上提示会附带官方资料推荐。".into(),
+                    message: format!(
+                        "提示：{} 官方知识库尚未同步；运行 `pada kb sync {source_id}` 后，Level 3 及以上提示会附带官方文档推荐。",
+                        lang.label()
+                    ),
                 });
             }
             return Ok(());
@@ -1761,7 +1778,7 @@ impl TutorSession {
                 continue;
             }
             let query = KbQuery {
-                language: Language::Rust,
+                language: lang,
                 error_code: entry.diag.code.clone(),
                 knowledge_points: entry.classified.knowledge_points.clone(),
                 text: Some(entry.diag.message.clone()),
@@ -1781,7 +1798,7 @@ impl TutorSession {
             if !hits.is_empty() {
                 record_kb_search_step(
                     &mut self.session,
-                    Language::Rust,
+                    lang,
                     entry.diag.code.as_deref(),
                     &entry.classified.knowledge_points,
                     &entry.diag.message,
@@ -1794,14 +1811,20 @@ impl TutorSession {
             if !entry.references.is_empty() || entry.classified.knowledge_points.is_empty() {
                 continue;
             }
+            let runtime_error_code = entry
+                .result
+                .runtime_error
+                .as_deref()
+                .and_then(|err| crate::report::extract_runtime_evidence(lang, err))
+                .and_then(|ev| ev.exception_kind);
             let query_text = entry
                 .result
                 .runtime_error
                 .clone()
                 .unwrap_or_else(|| entry.result.name.clone());
             let query = KbQuery {
-                language: Language::Rust,
-                error_code: None,
+                language: lang,
+                error_code: runtime_error_code.clone(),
                 knowledge_points: entry.classified.knowledge_points.clone(),
                 text: Some(query_text.clone()),
             };
@@ -1820,8 +1843,8 @@ impl TutorSession {
             if !hits.is_empty() {
                 record_kb_search_step(
                     &mut self.session,
-                    Language::Rust,
-                    None,
+                    lang,
+                    runtime_error_code.as_deref(),
                     &entry.classified.knowledge_points,
                     &query_text,
                     &hits,

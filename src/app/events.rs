@@ -107,6 +107,14 @@ pub struct StructuredTestEntry {
     pub hint_level: u8,
     pub name: Option<String>,
     #[serde(default)]
+    pub runtime_location: Option<String>,
+    #[serde(default)]
+    pub runtime_source_line: Option<usize>,
+    #[serde(default)]
+    pub runtime_source_snippet: Option<String>,
+    #[serde(default)]
+    pub runtime_exception: Option<String>,
+    #[serde(default)]
     pub input: Option<String>,
     pub expected_output: Option<String>,
     pub actual_output: Option<String>,
@@ -387,15 +395,17 @@ pub fn structured_test_entry(
     entry: &TestReportEntry,
     disclosure: DisclosureMode,
 ) -> StructuredTestEntry {
-    structured_test_entry_with_input(entry, disclosure, None)
+    structured_test_entry_with_input(entry, disclosure, None, Language::Rust)
 }
 
 pub fn structured_test_entry_with_input(
     entry: &TestReportEntry,
     disclosure: DisclosureMode,
     input: Option<String>,
+    report_language: Language,
 ) -> StructuredTestEntry {
     let stage = effective_stage(entry.hint.level, disclosure);
+    let show_loc = stage != HintLevel::Category;
     let show_concept = matches!(
         stage,
         HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
@@ -406,7 +416,12 @@ pub fn structured_test_entry_with_input(
         .knowledge_points
         .first()
         .map(|p| p.language())
-        .unwrap_or(Language::Rust);
+        .unwrap_or(report_language);
+    let rt = entry
+        .result
+        .runtime_error
+        .as_deref()
+        .and_then(|err| crate::report::extract_runtime_evidence(language, err));
     let trace_guide = build_logic_trace_guide(
         language,
         input.as_deref(),
@@ -419,8 +434,24 @@ pub fn structured_test_entry_with_input(
     StructuredTestEntry {
         category: "逻辑错误".to_owned(),
         hint_level: hint_level_as_number(entry.hint.level),
-        name: if stage != HintLevel::Category {
-            Some(entry.result.name.clone())
+        name: show_loc.then(|| entry.result.name.clone()),
+        runtime_location: if show_loc {
+            rt.as_ref().and_then(|e| e.location.clone())
+        } else {
+            None
+        },
+        runtime_source_line: if show_loc {
+            rt.as_ref().and_then(|e| e.source_line)
+        } else {
+            None
+        },
+        runtime_source_snippet: if show_loc {
+            rt.as_ref().and_then(|e| e.source_snippet.clone())
+        } else {
+            None
+        },
+        runtime_exception: if show_concept {
+            rt.as_ref().and_then(|e| e.exception_kind.clone())
         } else {
             None
         },
@@ -523,6 +554,7 @@ pub fn build_report_ready_event_with_inputs(
         .changes
         .as_ref()
         .map(|c| c.to_text_for_level(level, disclosure));
+    let report_language = report.resolved_language();
     SessionEvent::DiagnosticReportReady {
         hint_level: hint_level_as_number(level),
         disclosure,
@@ -542,7 +574,7 @@ pub fn build_report_ready_event_with_inputs(
                     .iter()
                     .find(|tc| tc.name == e.result.name)
                     .map(|tc| tc.input.clone());
-                structured_test_entry_with_input(e, disclosure, input)
+                structured_test_entry_with_input(e, disclosure, input, report_language)
             })
             .collect(),
         changes_text,

@@ -65,6 +65,8 @@ pub struct ToolchainOverrides {
     pub python: Option<PathBuf>,
     pub c_std: Option<String>,
     pub cpp_std: Option<String>,
+    /// C / C++ 单文件编译运行期的 Sanitizer 策略（默认 `Auto` 启用轻量 UBSan）。
+    pub sanitize: crate::tools::native::SanitizerMode,
     /// 是否要求运行 Python 原生测试（pytest）。
     pub run_pytest: bool,
 }
@@ -136,6 +138,7 @@ pub(crate) fn native_compiler_tool(
     language: Language,
     compiler: Option<&Path>,
     standard: Option<&str>,
+    sanitizer: crate::tools::native::SanitizerMode,
     limits: &crate::agent::workflow::ExecutionLimits,
     interactive: bool,
     cancel: Option<&CancelToken>,
@@ -148,6 +151,7 @@ pub(crate) fn native_compiler_tool(
         .with_interactive(interactive)
         .with_timeout(limits.compile_timeout_secs)
         .with_standard(standard)
+        .with_sanitizer(sanitizer)
         .with_security(
             limits.sandbox,
             limits.max_output_bytes.saturating_mul(8),

@@ -135,20 +135,17 @@ pub fn find_lesson(query: &str, language: Option<Language>) -> Option<&'static L
     })
 }
 
-/// 为 Rust 课程补充本地离线知识库官方资料推荐（非 Rust 语言永远返回空）。
+/// 为对应语言课程补充本地离线知识库官方资料推荐（严格按课程语言隔离）。
 pub fn enrich_lesson_with_kb(lesson: &Lesson, kb_dir: &Path) -> Vec<KbRecommendation> {
-    if lesson.language != Language::Rust {
-        return Vec::new();
-    }
     let kb = KbStore::new(kb_dir);
-    let Ok(status) = kb.status() else {
+    let Ok(status) = kb.status_for_language(lesson.language) else {
         return Vec::new();
     };
     if !status.synced {
         return Vec::new();
     }
     let query = KbQuery {
-        language: Language::Rust,
+        language: lesson.language,
         error_code: lesson.error_codes.first().cloned(),
         knowledge_points: vec![lesson.knowledge_point],
         text: Some(lesson.title.clone()),

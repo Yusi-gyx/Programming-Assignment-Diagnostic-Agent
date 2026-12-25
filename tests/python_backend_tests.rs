@@ -218,3 +218,49 @@ fn engine_for(path: &str) -> DiagnosticEngine {
     })
     .unwrap()
 }
+
+#[test]
+fn python_runtime_traceback_reveals_location_at_l2_and_exception_at_l3() {
+    if !python_available() {
+        eprintln!("跳过：需要 python3");
+        return;
+    }
+    let engine = engine_for("tests/fixtures/python/runtime/div_zero.py");
+    let compiled = engine.compile(true).unwrap();
+    assert!(compiled.output.success);
+    let execution = engine
+        .run_tests(&compiled, &[TestCase::new("zero", "", "0")], |_, _, _| {})
+        .unwrap();
+    let result = &execution.results[0];
+    assert!(!result.passed);
+    let classified =
+        pada::analysis::classifier::classify_test_result_for_language(result, Language::Python);
+    assert!(
+        classified
+            .knowledge_points
+            .contains(&pada::models::KnowledgePoint::Python(
+                pada::models::PythonKnowledgePoint::Exceptions
+            )),
+        "{:?}",
+        classified.knowledge_points
+    );
+
+    let build = |level| {
+        let mut r = pada::report::DiagnosticReport::new().with_language(Language::Python);
+        r.add_test(pada::report::TestReportEntry {
+            result: result.clone(),
+            classified: classified.clone(),
+            hint: pada::analysis::hint::generate_test_result_hint(result, &classified, level),
+            references: vec![],
+        });
+        r.to_text()
+    };
+    let l1 = build(pada::models::HintLevel::Category);
+    let l2 = build(pada::models::HintLevel::Location);
+    let l3 = build(pada::models::HintLevel::Concept);
+    assert!(!l1.contains("div_zero.py") && !l1.contains("ZeroDivisionError"));
+    assert!(
+        l2.contains("div_zero.py:") && l2.contains("代码：") && !l2.contains("ZeroDivisionError")
+    );
+    assert!(l3.contains("异常类型：ZeroDivisionError") && l3.contains("异常 / Exceptions"));
+}

@@ -8,7 +8,7 @@ use crate::agent::workflow::{
 use crate::analysis::classifier::classify_compile_diagnostic;
 use crate::analysis::error_parser::CompilerDiagnostic;
 use crate::analysis::hint::diagnostic_direction;
-use crate::analysis::native_parser::parse_native_diagnostics;
+use crate::analysis::native_parser::{hydrate_source_snippets, parse_native_diagnostics};
 use crate::error::{PadaError, Result};
 use crate::language::Language;
 use crate::models::Diagnostic;
@@ -48,10 +48,19 @@ impl CBackend {
             Language::C,
             self.toolchain.cc.as_deref(),
             self.toolchain.c_std.as_deref(),
+            self.toolchain.sanitize,
             &self.limits,
             self.interactive,
             self.cancel.as_ref(),
         )
+    }
+
+    fn source_base_dir(&self) -> Option<&Path> {
+        match &self.target {
+            SubmissionTarget::SingleFile { path, .. } => path.parent(),
+            SubmissionTarget::CMakeProject { root, .. } => Some(root),
+            _ => None,
+        }
     }
 
     fn cmake(&self) -> CMakeTool {
@@ -218,7 +227,9 @@ impl LanguageBackend for CBackend {
             .compiler()
             .map(|tool| tool.compiler_name())
             .unwrap_or_else(|_| "clang".into());
-        parse_native_diagnostics(&output.diagnostic_output(), Language::C, &tool)
+        let mut diags = parse_native_diagnostics(&output.diagnostic_output(), Language::C, &tool);
+        hydrate_source_snippets(&mut diags, self.source_base_dir());
+        diags
     }
 
     fn classify(&self, diag: &CompilerDiagnostic) -> Diagnostic {

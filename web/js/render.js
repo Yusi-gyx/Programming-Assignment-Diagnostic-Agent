@@ -150,13 +150,14 @@ export function renderIssueReadingHtml({
   const showEvidence = full || level >= 4;
   const parts = [];
 
-  // 1. 错误类别 + (L3+) 错误码
+  // 1. 错误类别 + (L3+) 错误码或运行期异常/Sanitizer 标识
   parts.push('<div class="issue-kicker-row">');
   parts.push(
     `<span class="issue-category">${ICONS.alert}<span>${escapeHtml(entry.category || (kind === 'compile' ? '编译错误' : '逻辑错误'))}</span></span>`
   );
-  if (showConcept && entry.code) {
-    parts.push(`<span class="tag tag-code">${escapeHtml(entry.code)}</span>`);
+  const badgeCode = entry.code || entry.runtime_exception;
+  if (showConcept && badgeCode) {
+    parts.push(`<span class="tag tag-code">${escapeHtml(badgeCode)}</span>`);
   }
   parts.push('</div>');
 
@@ -186,8 +187,22 @@ export function renderIssueReadingHtml({
         `</div>`
       );
     }
-  } else if (showLoc && kind === 'test' && entry.name && showConcept) {
-    parts.push(`<div class="issue-location">失败用例：${escapeHtml(entry.name)}</div>`);
+  } else if (showLoc && kind === 'test') {
+    const locParts = [];
+    if (entry.name && showConcept) locParts.push(`失败用例：${entry.name}`);
+    if (entry.runtime_location) locParts.push(entry.runtime_location);
+    if (locParts.length > 0) {
+      parts.push(`<div class="issue-location">${escapeHtml(locParts.join(' · '))}</div>`);
+    }
+    if (entry.runtime_source_snippet) {
+      const lineno = entry.runtime_source_line ? String(entry.runtime_source_line) : '';
+      parts.push(
+        `<div class="code-strip">` +
+          (lineno ? `<span class="code-strip-lineno">${escapeHtml(lineno)}</span>` : '') +
+          `<pre class="code-strip-content">${escapeHtml(entry.runtime_source_snippet)}</pre>` +
+        `</div>`
+      );
+    }
   }
 
   // 4. 当前提示正文

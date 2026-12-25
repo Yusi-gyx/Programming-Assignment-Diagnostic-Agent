@@ -81,10 +81,10 @@ export function createDiagnoseController(container, ctx) {
     slashActiveIdx: -1,
     unreadNotice: false,
 
-    // 缓存同语言课程、练习与知识库状态用于「继续学习」
+    // 缓存同语言课程、练习与四语言知识库状态用于「继续学习」
     cachedTopics: null,
     cachedDrills: null,
-    cachedKbSynced: null,
+    cachedKbLanguages: null,
   };
 
   function isActiveSession() {
@@ -106,7 +106,7 @@ export function createDiagnoseController(container, ctx) {
   }
 
   async function ensureCatalogCache() {
-    if (state.cachedTopics && state.cachedDrills && state.cachedKbSynced !== null) {
+    if (state.cachedTopics && state.cachedDrills && state.cachedKbLanguages !== null) {
       return;
     }
     try {
@@ -117,7 +117,14 @@ export function createDiagnoseController(container, ctx) {
       ]);
       state.cachedTopics = topicsRes.topics || [];
       state.cachedDrills = drillsRes.drills || [];
-      state.cachedKbSynced = Boolean(kbRes.synced);
+      const langMap = {};
+      (kbRes.languages || []).forEach((item) => {
+        langMap[String(item.language || '').toLowerCase()] = Boolean(item.synced);
+      });
+      if (Object.keys(langMap).length === 0) {
+        langMap.rust = Boolean(kbRes.synced);
+      }
+      state.cachedKbLanguages = langMap;
       if (state.view === 'session') render();
     } catch {
       // 不影响核心诊断渲染
@@ -758,13 +765,15 @@ export function createDiagnoseController(container, ctx) {
 
   function renderContinueLearningRail(currentIssue) {
     const showConcept = state.disclosure === 'full_evidence' || state.hintLevel >= 3;
-    const isRust = String(state.language || '').toLowerCase() === 'rust';
+    const rawLang = String(state.language || 'rust').toLowerCase();
+    const langKey = rawLang === 'c++' ? 'cpp' : rawLang;
+    const langDisplay = languageLabel(state.language);
     const entry = currentIssue?.entry;
 
     const kpKeys = showConcept && entry ? entry.knowledge_point_keys || [] : [];
     const kpNames = showConcept && entry ? entry.knowledge_points || [] : [];
     const errorCode = showConcept && entry ? entry.code || null : null;
-    const refs = showConcept && entry && isRust ? entry.references || [] : [];
+    const refs = showConcept && entry ? entry.references || [] : [];
 
     const hasKnowledge = kpKeys.length > 0 || kpNames.length > 0 || refs.length > 0;
     let studyCardHtml = '';
@@ -816,10 +825,11 @@ export function createDiagnoseController(container, ctx) {
         )
         .join('');
 
+      const langKbSynced = state.cachedKbLanguages ? state.cachedKbLanguages[langKey] : null;
       const kbUnsyncedRow =
-        isRust && refs.length === 0 && state.cachedKbSynced === false
-          ? `<button type="button" class="rail-link-row goto-kb-btn">` +
-              `<span>同步 Rust 官方知识库</span>` +
+        refs.length === 0 && langKbSynced === false
+          ? `<button type="button" class="rail-link-row goto-kb-btn" data-kb-lang="${escapeHtml(langKey)}">` +
+              `<span>同步 ${escapeHtml(langDisplay)} 官方知识库</span>` +
               `<span aria-hidden="true">${ICONS.chevronRight}</span>` +
             `</button>`
           : '';
@@ -1261,7 +1271,10 @@ export function createDiagnoseController(container, ctx) {
         });
     });
     const kbBtn = container.querySelector('.goto-kb-btn');
-    if (kbBtn) kbBtn.onclick = () => ctx.navigateTo({ tab: 'kb' });
+    if (kbBtn) {
+      kbBtn.onclick = () =>
+        ctx.navigateTo({ tab: 'kb', language: kbBtn.dataset.kbLang || 'rust' });
+    }
 
     // 底部输入框与键盘可控斜杠菜单
     const form = container.querySelector('#diag-composer-form');

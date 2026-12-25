@@ -435,7 +435,7 @@ impl DiagnosticEngine {
         analysis: &CompileAnalysis,
         level: HintLevel,
     ) -> DiagnosticReport {
-        let mut report = DiagnosticReport::new();
+        let mut report = DiagnosticReport::new().with_language(self.language());
         for (diagnostic, classified) in analysis
             .diagnostics
             .iter()
@@ -477,13 +477,22 @@ impl DiagnosticEngine {
             PadaError::Config("没有可运行程序，无法执行 stdin/stdout 测试".into())
         })?;
         let limits = &self.request.limits;
+        // 显式启用 ASan 时，Linux x86_64 影子内存需要超大虚拟地址空间映射，
+        // 仅放宽 RLIMIT_AS，保留超时、RLIMIT_CPU、RLIMIT_FSIZE、进程数与沙箱隔离。
+        let run_memory = if matches!(self.language(), Language::C | Language::Cpp)
+            && self.request.toolchain.sanitize == crate::tools::native::SanitizerMode::Address
+        {
+            None
+        } else {
+            limits.run_memory_bytes
+        };
         let mut runner = Runner::new()
             .with_interactive(self.interactive)
             .with_timeout(limits.run_timeout_secs)
             .with_security(
                 limits.sandbox,
                 limits.max_output_bytes,
-                limits.run_memory_bytes,
+                run_memory,
                 limits.process_limit,
             );
         if let Some(cancel) = &self.cancel {

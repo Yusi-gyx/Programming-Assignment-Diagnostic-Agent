@@ -109,7 +109,11 @@ fn c_message_knowledge_points(message: &str) -> Vec<CKnowledgePoint> {
     use CKnowledgePoint as P;
     let mut points = Vec::new();
     let has = |pat: &str| message.contains(pat);
-    if has("dereferenc") || has("pointer") || has("incompatible pointer") {
+    if has("dereferenc")
+        || has("pointer")
+        || has("incompatible pointer")
+        || (has("unary") && has("*"))
+    {
         points.push(P::Pointers);
     }
     if has("expected") || has("expected declaration") || has("before") || has("token") {
@@ -199,6 +203,8 @@ fn cpp_message_knowledge_points(message: &str) -> Vec<CppKnowledgePoint> {
         || has_word(message, "malloc")
         || has_word(message, "free")
         || has("memory")
+        || has("unique_ptr")
+        || has("shared_ptr")
     {
         points.push(P::MemoryManagement);
     }
@@ -447,29 +453,77 @@ pub fn classify_test_result_for_language(result: &TestResult, language: Language
     let points: Vec<KnowledgePoint> = match language {
         Language::Rust => vec![KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling)],
         Language::C => {
-            let lower = error.to_ascii_lowercase();
             let mut list = Vec::new();
-            if lower.contains("segmentation") || lower.contains("sigsegv") || lower.contains("null")
-            {
-                list.push(KnowledgePoint::C(CKnowledgePoint::Pointers));
-                list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
-            } else if lower.contains("buffer") || lower.contains("bounds") {
-                list.push(KnowledgePoint::C(CKnowledgePoint::Arrays));
+            if let Some(rt) = crate::analysis::native_parser::parse_native_runtime_error(error) {
+                match rt.kind.as_str() {
+                    "index-out-of-bounds" => {
+                        list.push(KnowledgePoint::C(CKnowledgePoint::Arrays));
+                        list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+                    }
+                    "null-pointer-dereference"
+                    | "heap-buffer-overflow"
+                    | "stack-buffer-overflow"
+                    | "heap-use-after-free"
+                    | "SEGV" => {
+                        list.push(KnowledgePoint::C(CKnowledgePoint::Pointers));
+                        list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+                    }
+                    "signed-integer-overflow" | "division-by-zero" | "invalid-shift" => {
+                        list.push(KnowledgePoint::C(CKnowledgePoint::Types));
+                        list.push(KnowledgePoint::C(CKnowledgePoint::AlgorithmLogic));
+                    }
+                    _ => list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement)),
+                }
             } else {
-                list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+                let lower = error.to_ascii_lowercase();
+                if lower.contains("segmentation")
+                    || lower.contains("sigsegv")
+                    || lower.contains("null")
+                {
+                    list.push(KnowledgePoint::C(CKnowledgePoint::Pointers));
+                    list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+                } else if lower.contains("buffer") || lower.contains("bounds") {
+                    list.push(KnowledgePoint::C(CKnowledgePoint::Arrays));
+                } else {
+                    list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+                }
             }
             list
         }
         Language::Cpp => {
-            let lower = error.to_ascii_lowercase();
-            if lower.contains("segmentation") || lower.contains("sigsegv") || lower.contains("heap")
-            {
-                vec![
-                    KnowledgePoint::Cpp(CppKnowledgePoint::MemoryManagement),
-                    KnowledgePoint::Cpp(CppKnowledgePoint::Pointers),
-                ]
+            if let Some(rt) = crate::analysis::native_parser::parse_native_runtime_error(error) {
+                match rt.kind.as_str() {
+                    "index-out-of-bounds" => vec![
+                        KnowledgePoint::Cpp(CppKnowledgePoint::Stl),
+                        KnowledgePoint::Cpp(CppKnowledgePoint::MemoryManagement),
+                    ],
+                    "null-pointer-dereference"
+                    | "heap-buffer-overflow"
+                    | "stack-buffer-overflow"
+                    | "heap-use-after-free"
+                    | "SEGV" => vec![
+                        KnowledgePoint::Cpp(CppKnowledgePoint::MemoryManagement),
+                        KnowledgePoint::Cpp(CppKnowledgePoint::Pointers),
+                    ],
+                    "signed-integer-overflow" | "division-by-zero" | "invalid-shift" => vec![
+                        KnowledgePoint::Cpp(CppKnowledgePoint::Types),
+                        KnowledgePoint::Cpp(CppKnowledgePoint::AlgorithmLogic),
+                    ],
+                    _ => vec![KnowledgePoint::Cpp(CppKnowledgePoint::MemoryManagement)],
+                }
             } else {
-                vec![KnowledgePoint::Cpp(CppKnowledgePoint::Exceptions)]
+                let lower = error.to_ascii_lowercase();
+                if lower.contains("segmentation")
+                    || lower.contains("sigsegv")
+                    || lower.contains("heap")
+                {
+                    vec![
+                        KnowledgePoint::Cpp(CppKnowledgePoint::MemoryManagement),
+                        KnowledgePoint::Cpp(CppKnowledgePoint::Pointers),
+                    ]
+                } else {
+                    vec![KnowledgePoint::Cpp(CppKnowledgePoint::Exceptions)]
+                }
             }
         }
         Language::Python => {

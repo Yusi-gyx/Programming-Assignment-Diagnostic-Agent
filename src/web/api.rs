@@ -24,7 +24,7 @@ use crate::config::model::{
 };
 use crate::error::{PadaError, Result};
 use crate::history::Session;
-use crate::kb::{KbQuery, KbStore, SOURCE_RUST_OFFICIAL};
+use crate::kb::{ALL_SOURCES, KbStore, SOURCE_ALL, SOURCE_RUST_OFFICIAL, parse_search_query};
 use crate::language::Language;
 use crate::memory::{KnowledgeProfile, now_timestamp};
 use crate::report::DisclosureMode;
@@ -148,6 +148,7 @@ pub struct StartSessionRequest {
     pub show_evidence: Option<bool>,
     pub effort: Option<EffortMode>,
     pub sandbox: Option<SandboxMode>,
+    pub sanitize: Option<crate::tools::native::SanitizerMode>,
     pub profile: Option<String>,
     pub budget: Option<usize>,
     pub period_budget: Option<usize>,
@@ -491,6 +492,7 @@ fn resolve_session_options(
         python: None,
         c_std: None,
         cpp_std: None,
+        sanitize: req.sanitize,
         native_tests: req.native_tests.unwrap_or(false),
         compile_timeout: DEFAULT_COMPILE_TIMEOUT_SECS,
         run_timeout: DEFAULT_RUN_TIMEOUT_SECS,
@@ -1270,32 +1272,29 @@ pub fn kb_status(state: &ServerState) -> Result<Value> {
         "total_chunks": status.total_chunks,
         "root": status.root.display().to_string(),
         "sources": status.sources,
+        "languages": status.languages,
         "syncing": state.kb_sync_running.load(Ordering::Acquire),
     }))
 }
 
-pub fn kb_search(state: &ServerState, raw_query: &str) -> Result<Value> {
+pub fn kb_search(
+    state: &ServerState,
+    raw_query: &str,
+    language_filter: Option<&str>,
+) -> Result<Value> {
     let kb = KbStore::new(DataStore::new(state.data_dir.clone()).kb_dir());
+    let language = match language_filter {
+        Some(raw) if !raw.trim().is_empty() => {
+            crate::language::resolve_language_arg(raw)?.unwrap_or(Language::Rust)
+        }
+        _ => Language::Rust,
+    };
     let trimmed = raw_query.trim();
     if trimmed.is_empty() {
-        return Ok(json!({ "hits": [] }));
+        return Ok(json!({ "language": language, "hits": [] }));
     }
-    let upper = trimmed.to_ascii_uppercase();
-    let error_code = upper
-        .strip_prefix('E')
-        .filter(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
-        .map(|_| upper.clone());
-    let text = if error_code.is_some() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    };
-    let hits = kb.search(&KbQuery {
-        language: Language::Rust,
-        error_code,
-        knowledge_points: Vec::new(),
-        text,
-    })?;
+    let query = parse_search_query(language, trimmed);
+    let hits = kb.search(&query)?;
     let items: Vec<Value> = hits
         .into_iter()
         .map(|h| {
@@ -1313,14 +1312,16 @@ pub fn kb_search(state: &ServerState, raw_query: &str) -> Result<Value> {
             })
         })
         .collect();
-    Ok(json!({ "hits": items }))
+    Ok(json!({ "language": language, "hits": items }))
 }
 
 pub fn trigger_kb_sync(state: Arc<ServerState>, source: Option<String>) -> Result<Value> {
     let source = source.unwrap_or_else(|| SOURCE_RUST_OFFICIAL.to_owned());
-    if source != SOURCE_RUST_OFFICIAL {
+    let valid = source == SOURCE_ALL || ALL_SOURCES.contains(&source.as_str());
+    if !valid {
         return Err(PadaError::Config(format!(
-            "未知知识库来源「{source}」；当前支持：{SOURCE_RUST_OFFICIAL}"
+            "未知知识库来源「{source}」；当前支持：{}、{SOURCE_ALL}",
+            ALL_SOURCES.join("、")
         )));
     }
     if state
@@ -1330,11 +1331,12 @@ pub fn trigger_kb_sync(state: Arc<ServerState>, source: Option<String>) -> Resul
     {
         return Err(PadaError::Config("知识库同步已在后台进行中".into()));
     }
+    let started_source = source.clone();
     std::thread::spawn(move || {
         let kb = KbStore::new(DataStore::new(state.data_dir.clone()).kb_dir());
         let cancel = AtomicBool::new(false);
         let _ = kb.sync(&source, &mut |_| {}, &cancel);
         state.kb_sync_running.store(false, Ordering::Release);
     });
-    Ok(json!({ "started": true, "source": SOURCE_RUST_OFFICIAL }))
+    Ok(json!({ "started": true, "source": started_source }))
 }

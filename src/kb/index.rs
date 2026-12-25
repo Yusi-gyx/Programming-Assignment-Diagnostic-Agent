@@ -139,19 +139,51 @@ struct PrintChunkContext<'a> {
     version: &'a str,
 }
 
-/// 在 HTML 中寻找下一个 h1–h4 开始标签及其解析结果。
-///
-/// 返回 `((级别, id, 标题文本), 从标题闭合标签起的剩余内容)`；
-/// 只匹配带 `id="..."` 的标题（mdBook 章节标题总是带 id）。
+/// 在 HTML 中寻找下一个带 id 的章节标题（支持 mdBook `<h2 id="...">` 与 Sphinx `<section id="..."><h2>`）。
 fn next_heading(html: &str) -> Option<((u8, String, String), &str)> {
     let tag_start = find_heading_start(html)?;
     let rest = &html[tag_start..];
+    if rest.starts_with("<section") {
+        let sec_end = rest.find('>')?;
+        let sec_tag = &rest[..sec_end];
+        let id = extract_attr(sec_tag, "id")?;
+        let inner = &rest[sec_end + 1..];
+        let h_pos = ["<h1", "<h2", "<h3", "<h4"]
+            .iter()
+            .filter_map(|prefix| inner.find(prefix))
+            .min()?;
+        if h_pos > 160 {
+            return next_heading(inner);
+        }
+        let h_rest = &inner[h_pos..];
+        let h_end = h_rest.find('>')?;
+        let after_h = &h_rest[h_end + 1..];
+        let close = after_h.find("</h")?;
+        let heading = strip_html(&after_h[..close])
+            .trim_end_matches('¶')
+            .trim()
+            .to_owned();
+        if heading.is_empty() {
+            return next_heading(&after_h[close..]);
+        }
+        let level = match h_rest.chars().nth(2) {
+            Some('2') => 2,
+            Some('3') => 3,
+            Some('4') => 4,
+            _ => 1,
+        };
+        return Some(((level, id, heading), &after_h[close..]));
+    }
+
     let tag_end = rest.find('>')?;
     let tag = &rest[..tag_end];
     let id = extract_attr(tag, "id")?;
     let after_tag = &rest[tag_end + 1..];
     let close = after_tag.find("</h")?;
-    let heading = strip_html(&after_tag[..close]);
+    let heading = strip_html(&after_tag[..close])
+        .trim_end_matches('¶')
+        .trim()
+        .to_owned();
     if heading.is_empty() {
         return None;
     }
@@ -164,7 +196,7 @@ fn next_heading(html: &str) -> Option<((u8, String, String), &str)> {
     Some(((level, id, heading), &after_tag[close..]))
 }
 
-/// 寻找下一个 h1–h4 开始标签的字节偏移；无 id 属性的标题会被跳过。
+/// 寻找下一个带 id 的 h1–h4 或 Sphinx `<section id="...">` 起始偏移。
 fn find_heading_start(html: &str) -> Option<usize> {
     let mut search_from = 0;
     while let Some(offset) = html[search_from..].find('<') {
@@ -178,6 +210,20 @@ fn find_heading_start(html: &str) -> Option<usize> {
             let tag = &rest[..tag_end];
             if extract_attr(tag, "id").is_some() {
                 return Some(tag_start);
+            }
+        } else if rest.starts_with("<section") {
+            let tag_end = rest.find('>')?;
+            let tag = &rest[..tag_end];
+            if extract_attr(tag, "id").is_some() {
+                let inner = &rest[tag_end + 1..];
+                let has_near_h = ["<h1", "<h2", "<h3", "<h4"]
+                    .iter()
+                    .filter_map(|p| inner.find(p))
+                    .min()
+                    .is_some_and(|pos| pos <= 160);
+                if has_near_h {
+                    return Some(tag_start);
+                }
             }
         }
         search_from = tag_start + 1;
@@ -243,6 +289,64 @@ pub fn chunk_error_code_page(
         sha256: sha256_hex(body.as_bytes()),
         body,
     })
+}
+
+/// 解析 Python 官方 `library/exceptions.html` 中的内置异常定义（`<dt ... id="IndexError">`）。
+pub fn chunk_python_exceptions_page(
+    html: &str,
+    source_id: &str,
+    title: &str,
+    page_url: &str,
+    version: &str,
+) -> Vec<KbChunk> {
+    let mut chunks = Vec::new();
+    let mut search_from = 0;
+    while let Some(offset) = html[search_from..].find("<dt ") {
+        let dt_start = search_from + offset;
+        let rest = &html[dt_start..];
+        let Some(dt_end) = rest.find('>') else {
+            break;
+        };
+        let dt_tag = &rest[..dt_end];
+        search_from = dt_start + dt_end + 1;
+        let Some(id) = extract_attr(dt_tag, "id") else {
+            continue;
+        };
+        let is_exception = !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && (id.ends_with("Error")
+                || id.ends_with("Exception")
+                || id.ends_with("Warning")
+                || matches!(id.as_str(), "StopIteration" | "GeneratorExit"));
+        if !is_exception {
+            continue;
+        }
+        let after_dt = &rest[dt_end + 1..];
+        let Some(dd_rel) = after_dt.find("<dd>") else {
+            continue;
+        };
+        let dd_inner = &after_dt[dd_rel + 4..];
+        let Some(dd_end) = dd_inner.find("</dd>") else {
+            continue;
+        };
+        let body = strip_html(&dd_inner[..dd_end]);
+        if body.len() < 20 {
+            continue;
+        }
+        chunks.push(KbChunk {
+            doc_id: format!("{source_id}:{id}"),
+            source_id: source_id.to_owned(),
+            title: title.to_owned(),
+            section: format!("Built-in Exception: {id}"),
+            url: format!("{page_url}#{id}"),
+            anchor: Some(id.clone()),
+            version: version.to_owned(),
+            error_code: Some(id),
+            sha256: sha256_hex(body.as_bytes()),
+            body,
+        });
+    }
+    chunks
 }
 
 pub fn strip_html(html: &str) -> String {

@@ -1,14 +1,13 @@
-//! Rust 官方本地知识库：同步、索引与确定性检索。
+//! 多语言本地官方知识库：同步、索引与确定性检索（Rust / C / C++ / Python）。
 //!
 //! 知识库是本地、可版本化、可追溯、诊断时离线可用的资料层。
 //! 管理入口是 `pada kb status / sync / search`：
 //!
-//! - `sync rust-official` 显式同步（普通诊断绝不静默联网）；
+//! - `sync <rust-official|python-official|c-official|cpp-official|all>` 显式同步（普通诊断绝不静默联网）；
 //! - 下载与索引在临时 staging 目录中完成，全部成功后原子替换（失败自动回滚）；
-//! - 检索是确定性三级流水：错误码精确映射 → 知识点策划映射 →
+//! - 检索是确定性三级流水：错误码/异常精确映射 → 知识点策划映射 →
 //!   本地 BM25 全文检索（含确定性中英文概念同义扩展），评分、去重和数量限制稳定确定；
-//! - 非 Rust 语言的查询永远返回空，不会把 Rust 资料推荐给
-//!   C/C++/Python 诊断。
+//! - 严格按 `Language` 隔离：每个语言只加载与检索本语言的本地索引，绝不跨语言推荐。
 
 pub mod curated;
 pub mod index;
@@ -17,6 +16,7 @@ use crate::error::{PadaError, Result};
 use crate::language::Language;
 use crate::models::KnowledgePoint;
 use curated::CuratedEntry;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -26,15 +26,104 @@ use std::time::Duration;
 
 pub use index::{KbChunk, KbManifest, KbSourceRecord};
 
-/// 唯一支持的来源 ID。
+/// 各语言官方知识库来源 ID。
 pub const SOURCE_RUST_OFFICIAL: &str = "rust-official";
+pub const SOURCE_PYTHON_OFFICIAL: &str = "python-official";
+pub const SOURCE_C_OFFICIAL: &str = "c-official";
+pub const SOURCE_CPP_OFFICIAL: &str = "cpp-official";
+pub const SOURCE_ALL: &str = "all";
+
+pub const ALL_SOURCES: &[&str] = &[
+    SOURCE_RUST_OFFICIAL,
+    SOURCE_PYTHON_OFFICIAL,
+    SOURCE_C_OFFICIAL,
+    SOURCE_CPP_OFFICIAL,
+];
+
+pub fn source_id_for_language(language: Language) -> &'static str {
+    match language {
+        Language::Rust => SOURCE_RUST_OFFICIAL,
+        Language::Python => SOURCE_PYTHON_OFFICIAL,
+        Language::C => SOURCE_C_OFFICIAL,
+        Language::Cpp => SOURCE_CPP_OFFICIAL,
+    }
+}
+
+pub fn language_for_source_id(source_id: &str) -> Option<Language> {
+    match source_id {
+        SOURCE_RUST_OFFICIAL => Some(Language::Rust),
+        SOURCE_PYTHON_OFFICIAL => Some(Language::Python),
+        SOURCE_C_OFFICIAL => Some(Language::C),
+        SOURCE_CPP_OFFICIAL => Some(Language::Cpp),
+        _ => None,
+    }
+}
+
+/// 将用户检索输入确定性地解析为 `KbQuery`：
+/// - Rust：识别 `E####`（忽略大小写）为精确错误码检索；
+/// - Python：识别内置异常类名（如 `IndexError`、`ZeroDivisionError`、`StopIteration`）为精确映射 + 全文检索；
+/// - C / C++：作为关键词进行本地 BM25 全文检索（含中英文概念同义扩展）。
+pub fn parse_search_query(language: Language, raw: &str) -> KbQuery {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return KbQuery {
+            language,
+            error_code: None,
+            knowledge_points: Vec::new(),
+            text: None,
+        };
+    }
+    match language {
+        Language::Rust => {
+            let upper = trimmed.to_ascii_uppercase();
+            let error_code = upper
+                .strip_prefix('E')
+                .filter(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+                .map(|_| upper.clone());
+            let text = if error_code.is_some() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            };
+            KbQuery {
+                language,
+                error_code,
+                knowledge_points: Vec::new(),
+                text,
+            }
+        }
+        Language::Python => {
+            let is_single_token = !trimmed.chars().any(char::is_whitespace);
+            let is_builtin_exc = is_single_token
+                && (trimmed.ends_with("Error")
+                    || trimmed.ends_with("Exception")
+                    || trimmed.ends_with("Warning")
+                    || trimmed.eq_ignore_ascii_case("StopIteration")
+                    || trimmed.eq_ignore_ascii_case("StopAsyncIteration")
+                    || trimmed.eq_ignore_ascii_case("GeneratorExit")
+                    || trimmed.eq_ignore_ascii_case("KeyboardInterrupt")
+                    || trimmed.eq_ignore_ascii_case("SystemExit"));
+            KbQuery {
+                language,
+                error_code: is_builtin_exc.then(|| trimmed.to_owned()),
+                knowledge_points: Vec::new(),
+                text: Some(trimmed.to_owned()),
+            }
+        }
+        Language::C | Language::Cpp => KbQuery {
+            language,
+            error_code: None,
+            knowledge_points: Vec::new(),
+            text: Some(trimmed.to_owned()),
+        },
+    }
+}
 
 /// 同步限制常量。
 const MAX_TOTAL_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DOCUMENTS: usize = 4096;
-const MAX_SINGLE_DOC_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SINGLE_DOC_BYTES: u64 = 12 * 1024 * 1024;
 
-/// 用户代理；doc.rust-lang.org 是公开静态站点，无需认证。
 const USER_AGENT: &str = concat!("pada/", env!("CARGO_PKG_VERSION"));
 
 /// 一次同步的结果摘要。
@@ -46,13 +135,25 @@ pub struct SyncReport {
     pub downloaded_bytes: u64,
 }
 
-/// 知识库状态。
-#[derive(Debug, Clone)]
+/// 单语言的知识库状态。
+#[derive(Debug, Clone, Serialize)]
+pub struct LanguageKbStatus {
+    pub language: Language,
+    pub source_id: String,
+    pub synced: bool,
+    pub sources: Vec<KbSourceRecord>,
+    pub total_chunks: usize,
+}
+
+/// 聚合知识库状态（保留顶层 `synced`/`sources`/`total_chunks` 向后兼容）。
+#[derive(Debug, Clone, Serialize)]
 pub struct KbStatus {
     /// 是否已同步过至少一个来源。
     pub synced: bool,
     pub sources: Vec<KbSourceRecord>,
     pub total_chunks: usize,
+    /// 四语言各自同步状态。
+    pub languages: Vec<LanguageKbStatus>,
     /// 知识库根目录。
     pub root: PathBuf,
 }
@@ -101,37 +202,89 @@ impl KbStore {
         self.root.join(source_id)
     }
 
-    /// 查看状态；从未同步时返回未同步的空状态。
-    pub fn status(&self) -> Result<KbStatus> {
-        let dir = self.source_dir(SOURCE_RUST_OFFICIAL);
+    /// 查看单个语言的知识库状态。
+    pub fn status_for_language(&self, language: Language) -> Result<LanguageKbStatus> {
+        let source_id = source_id_for_language(language);
+        let dir = self.source_dir(source_id);
         if !dir.join("manifest.json").is_file() {
-            return Ok(KbStatus {
+            return Ok(LanguageKbStatus {
+                language,
+                source_id: source_id.to_owned(),
                 synced: false,
                 sources: Vec::new(),
                 total_chunks: 0,
-                root: self.root.clone(),
             });
         }
         let manifest = index::read_manifest(&dir)?;
         let total_chunks: usize = manifest.sources.iter().map(|s| s.chunks).sum();
-        Ok(KbStatus {
+        Ok(LanguageKbStatus {
+            language,
+            source_id: source_id.to_owned(),
             synced: true,
             sources: manifest.sources,
             total_chunks,
+        })
+    }
+
+    /// 查看全部四语言知识库状态；从未同步时返回未同步的空状态。
+    pub fn status(&self) -> Result<KbStatus> {
+        let mut languages = Vec::new();
+        let mut all_sources = Vec::new();
+        let mut total_chunks = 0;
+        for lang in [Language::Rust, Language::C, Language::Cpp, Language::Python] {
+            let st = self.status_for_language(lang)?;
+            total_chunks += st.total_chunks;
+            all_sources.extend(st.sources.clone());
+            languages.push(st);
+        }
+        Ok(KbStatus {
+            synced: languages.iter().any(|l| l.synced),
+            sources: all_sources,
+            total_chunks,
+            languages,
             root: self.root.clone(),
         })
     }
 
-    /// 显式同步指定来源；失败或取消不会破坏已有索引。
+    /// 显式同步指定来源（或 `all` 同步全部四语言）；失败或取消不会破坏已有索引。
     pub fn sync(
         &self,
         source_id: &str,
         progress: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<SyncReport> {
-        if source_id != SOURCE_RUST_OFFICIAL {
+        if source_id == SOURCE_ALL {
+            let mut sources = Vec::new();
+            let mut total_chunks = 0;
+            let mut downloaded_bytes = 0;
+            for &id in ALL_SOURCES {
+                check_cancel(cancel)?;
+                progress(&format!("=== 开始同步 {id} ==="));
+                let part = self.sync_single(id, progress, cancel)?;
+                sources.extend(part.sources);
+                total_chunks += part.total_chunks;
+                downloaded_bytes += part.downloaded_bytes;
+            }
+            return Ok(SyncReport {
+                source_id: SOURCE_ALL.to_owned(),
+                sources,
+                total_chunks,
+                downloaded_bytes,
+            });
+        }
+        self.sync_single(source_id, progress, cancel)
+    }
+
+    fn sync_single(
+        &self,
+        source_id: &str,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<SyncReport> {
+        if !ALL_SOURCES.contains(&source_id) {
             return Err(PadaError::Config(format!(
-                "未知知识库来源「{source_id}」；当前支持：{SOURCE_RUST_OFFICIAL}"
+                "未知知识库来源「{source_id}」；当前支持：{}、{SOURCE_ALL}",
+                ALL_SOURCES.join("、")
             )));
         }
         std::fs::create_dir_all(&self.root)
@@ -140,17 +293,20 @@ impl KbStore {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let staging = self
-            .root
-            .join(format!(".staging-{SOURCE_RUST_OFFICIAL}-{stamp}"));
-        match self.sync_into_staging(&staging, progress, cancel) {
+        let staging = self.root.join(format!(".staging-{source_id}-{stamp}"));
+        let result = match source_id {
+            SOURCE_RUST_OFFICIAL => self.sync_rust_into_staging(&staging, progress, cancel),
+            SOURCE_PYTHON_OFFICIAL => self.sync_python_into_staging(&staging, progress, cancel),
+            SOURCE_C_OFFICIAL => self.sync_c_into_staging(&staging, progress, cancel),
+            SOURCE_CPP_OFFICIAL => self.sync_cpp_into_staging(&staging, progress, cancel),
+            _ => unreachable!(),
+        };
+        match result {
             Ok(report) => {
                 // 全部成功：原子替换已有索引；若第二步 rename 失败则回滚旧索引。
                 let target = self.source_dir(source_id);
                 if target.exists() {
-                    let backup = self
-                        .root
-                        .join(format!(".old-{SOURCE_RUST_OFFICIAL}-{stamp}"));
+                    let backup = self.root.join(format!(".old-{source_id}-{stamp}"));
                     std::fs::rename(&target, &backup)
                         .map_err(|e| PadaError::Config(format!("备份旧索引失败: {e}")))?;
                     if let Err(error) = std::fs::rename(&staging, &target) {
@@ -174,19 +330,22 @@ impl KbStore {
         }
     }
 
+    fn build_http_agent() -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout(Duration::from_secs(45))
+            .user_agent(USER_AGENT)
+            .build()
+    }
+
     #[allow(clippy::too_many_lines)]
-    fn sync_into_staging(
+    fn sync_rust_into_staging(
         &self,
         staging: &Path,
         progress: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<SyncReport> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .timeout(Duration::from_secs(45))
-            .user_agent(USER_AGENT)
-            .build();
-
+        let agent = Self::build_http_agent();
         let mut downloaded_bytes: u64 = 0;
         let mut all_chunks: Vec<KbChunk> = Vec::new();
         let mut records: Vec<KbSourceRecord> = Vec::new();
@@ -196,17 +355,14 @@ impl KbStore {
             "The Rust Programming Language",
             "https://doc.rust-lang.org/stable/book/print.html",
             &format!("{SOURCE_RUST_OFFICIAL}:book"),
+            "MIT OR Apache-2.0",
             &mut downloaded_bytes,
             cancel,
             progress,
         )?;
         all_chunks.extend(book.0);
         records.push(book.1);
-        if all_chunks.len() > MAX_DOCUMENTS {
-            return Err(PadaError::Config(format!(
-                "知识库文档数量超过上限 {MAX_DOCUMENTS}"
-            )));
-        }
+        check_doc_limit(all_chunks.len())?;
         check_cancel(cancel)?;
 
         let reference = self.fetch_and_chunk_print_page(
@@ -214,20 +370,16 @@ impl KbStore {
             "The Rust Reference",
             "https://doc.rust-lang.org/stable/reference/print.html",
             &format!("{SOURCE_RUST_OFFICIAL}:reference"),
+            "MIT OR Apache-2.0",
             &mut downloaded_bytes,
             cancel,
             progress,
         )?;
         all_chunks.extend(reference.0);
         records.push(reference.1);
-        if all_chunks.len() > MAX_DOCUMENTS {
-            return Err(PadaError::Config(format!(
-                "知识库文档数量超过上限 {MAX_DOCUMENTS}"
-            )));
-        }
+        check_doc_limit(all_chunks.len())?;
         check_cancel(cancel)?;
 
-        // 错误码索引：入口页是链接列表，逐个抓取 E####.html（流式哈希，单页失败容错）。
         progress("正在下载 rustc Error Index 入口页…");
         let mut error_index_hasher = Sha256::new();
         let (index_html, index_version) = fetch_page(
@@ -238,6 +390,7 @@ impl KbStore {
         )?;
         check_cancel(cancel)?;
         let codes = extract_error_codes(&index_html);
+
         let mut code_chunks = 0;
         let mut skipped_codes = 0;
         for (position, code) in codes.iter().enumerate() {
@@ -291,28 +444,167 @@ impl KbStore {
             chunks: code_chunks,
             content_sha256: format!("{:x}", error_index_hasher.finalize()),
         });
-        progress(&format!(
-            "错误码索引完成，共 {code_chunks} 个错误码{}。",
-            if skipped_codes > 0 {
-                format!("（跳过 {skipped_codes} 个）")
-            } else {
-                String::new()
-            }
-        ));
 
-        let manifest = KbManifest {
-            sources: records,
-            generated_at: now_secs(),
-        };
-        index::write_index(staging, &manifest, &all_chunks)?;
-        let total_chunks = all_chunks.len();
-        let sources = manifest.sources.clone();
-        Ok(SyncReport {
-            source_id: SOURCE_RUST_OFFICIAL.to_owned(),
-            sources,
-            total_chunks,
+        finalize_staging(
+            staging,
+            SOURCE_RUST_OFFICIAL,
+            records,
+            all_chunks,
             downloaded_bytes,
-        })
+        )
+    }
+
+    fn sync_python_into_staging(
+        &self,
+        staging: &Path,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<SyncReport> {
+        let agent = Self::build_http_agent();
+        let mut downloaded_bytes: u64 = 0;
+        let mut all_chunks: Vec<KbChunk> = Vec::new();
+        let mut records: Vec<KbSourceRecord> = Vec::new();
+
+        // 1. 内置异常索引（对应 Python RuntimeError / IndexError / ZeroDivisionError 等精确命中）
+        let exc_url = "https://docs.python.org/3/library/exceptions.html";
+        progress("正在下载 Python 3 Built-in Exceptions…");
+        let mut exc_hasher = Sha256::new();
+        let (exc_html, exc_version) =
+            fetch_page(&agent, exc_url, &mut downloaded_bytes, &mut exc_hasher)?;
+        check_cancel(cancel)?;
+        let exc_chunks = index::chunk_python_exceptions_page(
+            &exc_html,
+            &format!("{SOURCE_PYTHON_OFFICIAL}:exceptions"),
+            "Python 3 Built-in Exceptions",
+            exc_url,
+            &exc_version,
+        );
+        records.push(KbSourceRecord {
+            id: format!("{SOURCE_PYTHON_OFFICIAL}:exceptions"),
+            name: "Python 3 Built-in Exceptions".into(),
+            url: exc_url.into(),
+            license: "PSF-2.0 / 0BSD".into(),
+            version: exc_version,
+            synced_at: now_secs(),
+            chunks: exc_chunks.len(),
+            content_sha256: format!("{:x}", exc_hasher.finalize()),
+        });
+        all_chunks.extend(exc_chunks);
+
+        // 2. Python Tutorial 核心章节
+        const TUTORIAL_PAGES: &[(&str, &str, &str)] = &[
+            (
+                "introduction",
+                "Python Tutorial: Introduction",
+                "https://docs.python.org/3/tutorial/introduction.html",
+            ),
+            (
+                "controlflow",
+                "Python Tutorial: Control Flow & Functions",
+                "https://docs.python.org/3/tutorial/controlflow.html",
+            ),
+            (
+                "datastructures",
+                "Python Tutorial: Data Structures",
+                "https://docs.python.org/3/tutorial/datastructures.html",
+            ),
+            (
+                "modules",
+                "Python Tutorial: Modules",
+                "https://docs.python.org/3/tutorial/modules.html",
+            ),
+            (
+                "errors",
+                "Python Tutorial: Errors and Exceptions",
+                "https://docs.python.org/3/tutorial/errors.html",
+            ),
+            (
+                "classes",
+                "Python Tutorial: Classes & Iterators",
+                "https://docs.python.org/3/tutorial/classes.html",
+            ),
+        ];
+
+        for &(slug, title, url) in TUTORIAL_PAGES {
+            check_cancel(cancel)?;
+            let page = self.fetch_and_chunk_print_page(
+                &agent,
+                title,
+                url,
+                &format!("{SOURCE_PYTHON_OFFICIAL}:{slug}"),
+                "PSF-2.0 / 0BSD",
+                &mut downloaded_bytes,
+                cancel,
+                progress,
+            )?;
+            all_chunks.extend(page.0);
+            records.push(page.1);
+            check_doc_limit(all_chunks.len())?;
+        }
+
+        finalize_staging(
+            staging,
+            SOURCE_PYTHON_OFFICIAL,
+            records,
+            all_chunks,
+            downloaded_bytes,
+        )
+    }
+
+    fn sync_c_into_staging(
+        &self,
+        staging: &Path,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<SyncReport> {
+        let agent = Self::build_http_agent();
+        let mut downloaded_bytes: u64 = 0;
+        let (chunks, record) = self.fetch_and_chunk_print_page(
+            &agent,
+            "The GNU C Reference Manual",
+            "https://www.gnu.org/software/gnu-c-manual/gnu-c-manual.html",
+            &format!("{SOURCE_C_OFFICIAL}:gnu-c-manual"),
+            "GFDL-1.3-or-later",
+            &mut downloaded_bytes,
+            cancel,
+            progress,
+        )?;
+        check_doc_limit(chunks.len())?;
+        finalize_staging(
+            staging,
+            SOURCE_C_OFFICIAL,
+            vec![record],
+            chunks,
+            downloaded_bytes,
+        )
+    }
+
+    fn sync_cpp_into_staging(
+        &self,
+        staging: &Path,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<SyncReport> {
+        let agent = Self::build_http_agent();
+        let mut downloaded_bytes: u64 = 0;
+        let (chunks, record) = self.fetch_and_chunk_print_page(
+            &agent,
+            "C++ Core Guidelines",
+            "https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines",
+            &format!("{SOURCE_CPP_OFFICIAL}:core-guidelines"),
+            "MIT",
+            &mut downloaded_bytes,
+            cancel,
+            progress,
+        )?;
+        check_doc_limit(chunks.len())?;
+        finalize_staging(
+            staging,
+            SOURCE_CPP_OFFICIAL,
+            vec![record],
+            chunks,
+            downloaded_bytes,
+        )
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -322,6 +614,7 @@ impl KbStore {
         name: &str,
         url: &str,
         source_id: &str,
+        license: &str,
         downloaded_bytes: &mut u64,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(&str),
@@ -339,7 +632,7 @@ impl KbStore {
                 id: source_id.to_owned(),
                 name: name.to_owned(),
                 url: url.to_owned(),
-                license: "MIT OR Apache-2.0".into(),
+                license: license.to_owned(),
                 version,
                 synced_at: now_secs(),
                 chunks: chunks.len(),
@@ -348,70 +641,83 @@ impl KbStore {
         ))
     }
 
-    /// 确定性三级检索；知识库未同步或语言不是 Rust 时返回空。
+    /// 确定性三级检索；严格按 `query.language` 隔离，该语言未同步时返回空。
     pub fn search(&self, query: &KbQuery) -> Result<Vec<KbHit>> {
-        if query.language != Language::Rust {
-            return Ok(Vec::new());
-        }
-        let dir = self.source_dir(SOURCE_RUST_OFFICIAL);
+        let source_id = source_id_for_language(query.language);
+        let dir = self.source_dir(source_id);
         if !dir.join("manifest.json").is_file() {
             return Ok(Vec::new());
         }
         let manifest = index::read_manifest(&dir)?;
         let chunks = index::read_chunks(&dir)?;
-        let source_name = |source_id: &str| -> String {
+        let default_name = format!("{} 官方文档", query.language.label());
+        let source_name = |sid: &str| -> String {
             manifest
                 .sources
                 .iter()
-                .find(|record| {
-                    record.id == source_id || record.id.starts_with(&format!("{source_id}:"))
-                })
+                .find(|record| record.id == sid || record.id.starts_with(&format!("{sid}:")))
                 .map(|record| record.name.clone())
-                .unwrap_or_else(|| "Rust 官方文档".into())
+                .unwrap_or_else(|| default_name.clone())
         };
-        let version_of = |source_id: &str| -> String {
+        let version_of = |sid: &str| -> String {
             manifest
                 .sources
                 .iter()
-                .find(|record| {
-                    record.id == source_id || record.id.starts_with(&format!("{source_id}:"))
-                })
+                .find(|record| record.id == sid || record.id.starts_with(&format!("{sid}:")))
                 .map(|record| record.version.clone())
+                .unwrap_or_else(|| "unknown".into())
+        };
+        let license_of = |sid: &str| -> String {
+            manifest
+                .sources
+                .iter()
+                .find(|record| record.id == sid || record.id.starts_with(&format!("{sid}:")))
+                .map(|record| record.license.clone())
                 .unwrap_or_else(|| "unknown".into())
         };
 
         let mut hits: Vec<KbHit> = Vec::new();
         let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
 
-        // 第 1 层：rustc 错误码精确映射（忽略大小写）。
+        // 第 1 层：错误码或内置异常精确映射（忽略大小写；如 Rust E0382、Python IndexError）。
         if let Some(code) = query.error_code.as_deref() {
-            let normalized_code = code.trim().to_ascii_uppercase();
-            for chunk in &chunks {
-                if chunk
-                    .error_code
-                    .as_deref()
-                    .is_some_and(|c| c.eq_ignore_ascii_case(&normalized_code))
-                {
-                    push_unique_hit(
-                        &mut hits,
-                        &mut seen,
-                        hit_from_chunk(
-                            chunk,
-                            &source_name,
-                            &version_of,
-                            100.0,
-                            format!("与当前诊断的 rustc 错误码 {normalized_code} 精确对应"),
-                        ),
-                    );
+            let trimmed_code = code.trim();
+            if !trimmed_code.is_empty() {
+                for chunk in &chunks {
+                    if chunk
+                        .error_code
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(trimmed_code))
+                    {
+                        let code_label = chunk.error_code.as_deref().unwrap_or(trimmed_code);
+                        push_unique_hit(
+                            &mut hits,
+                            &mut seen,
+                            hit_from_chunk(
+                                chunk,
+                                &source_name,
+                                &version_of,
+                                &license_of,
+                                100.0,
+                                format!(
+                                    "与当前诊断的 {} 错误/异常 {code_label} 精确对应",
+                                    query.language.label()
+                                ),
+                            ),
+                        );
+                    }
                 }
             }
         }
 
-        // 第 2 层：知识点策划映射（错误码命中不足 3 条时补充）。
+        // 第 2 层：严格同语言知识点策划映射（精确命中不足 3 条时补充）。
         if hits.len() < 3 {
             for point in &query.knowledge_points {
                 if hits.len() >= 5 {
                     break;
+                }
+                if point.language() != query.language {
+                    continue;
                 }
                 if let Some(entry) = curated::curated_for(point) {
                     if let Some(chunk) = chunks.iter().find(|chunk| same_target(chunk, &entry)) {
@@ -422,27 +728,33 @@ impl KbStore {
                                 chunk,
                                 &source_name,
                                 &version_of,
+                                &license_of,
                                 60.0,
                                 entry.reason.to_owned(),
                             ),
                         );
                     } else {
-                        // 索引中没有对应章节（同步内容变化）时仍返回策划条目，
-                        // 但必须来自策划表中的真实 URL。
                         push_unique_hit(
                             &mut hits,
                             &mut seen,
                             KbHit {
-                                doc_id: format!("curated:{}", entry.url),
-                                title: "The Rust Programming Language".into(),
+                                doc_id: format!(
+                                    "curated:{}#{}",
+                                    entry.url,
+                                    entry.anchor.unwrap_or("")
+                                ),
+                                title: entry.source_name.to_owned(),
                                 section: entry.section.to_owned(),
-                                url: entry.url.to_owned(),
+                                url: match entry.anchor {
+                                    Some(a) => format!("{}#{a}", entry.url),
+                                    None => entry.url.to_owned(),
+                                },
                                 anchor: entry.anchor.map(str::to_owned),
                                 reason: entry.reason.to_owned(),
-                                source_id: SOURCE_RUST_OFFICIAL.into(),
-                                source_name: "Rust 官方资料（策划映射）".into(),
+                                source_id: entry.source_id.to_owned(),
+                                source_name: format!("{}（策划映射）", entry.source_name),
                                 version: "unknown".into(),
-                                license: "MIT OR Apache-2.0".into(),
+                                license: entry.license.to_owned(),
                                 score: 60.0,
                                 summary: entry.section.to_owned(),
                             },
@@ -470,6 +782,7 @@ impl KbStore {
                             chunk,
                             &source_name,
                             &version_of,
+                            &license_of,
                             score,
                             format!("与检索词「{text}」相关"),
                         ),
@@ -481,6 +794,36 @@ impl KbStore {
         hits.truncate(5);
         Ok(hits)
     }
+}
+
+fn check_doc_limit(count: usize) -> Result<()> {
+    if count > MAX_DOCUMENTS {
+        return Err(PadaError::Config(format!(
+            "知识库文档数量超过上限 {MAX_DOCUMENTS}"
+        )));
+    }
+    Ok(())
+}
+
+fn finalize_staging(
+    staging: &Path,
+    source_id: &str,
+    records: Vec<KbSourceRecord>,
+    all_chunks: Vec<KbChunk>,
+    downloaded_bytes: u64,
+) -> Result<SyncReport> {
+    let manifest = KbManifest {
+        sources: records,
+        generated_at: now_secs(),
+    };
+    index::write_index(staging, &manifest, &all_chunks)?;
+    let total_chunks = all_chunks.len();
+    Ok(SyncReport {
+        source_id: source_id.to_owned(),
+        sources: manifest.sources,
+        total_chunks,
+        downloaded_bytes,
+    })
 }
 
 fn push_unique_hit(
@@ -578,27 +921,49 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 确定性中英文概念同义词扩展，支持新手直接用中文概念词检索英文官方文档。
+/// 确定性中英文概念同义词扩展（覆盖 Rust / C / C++ / Python 常用术语）。
 fn expand_query_terms(text: &str) -> Vec<String> {
     const SYNONYMS: &[(&str, &[&str])] = &[
         ("所有权", &["ownership", "move", "moved"]),
         ("借用", &["borrowing", "borrow", "reference"]),
-        ("引用", &["reference", "borrowing", "borrow"]),
+        ("引用", &["reference", "references", "borrowing", "borrow"]),
         ("生命周期", &["lifetime", "lifetimes"]),
         ("特征", &["trait", "traits"]),
-        ("泛型", &["generic", "generics"]),
-        ("迭代器", &["iterator", "iterators"]),
+        ("泛型", &["generic", "generics", "template", "templates"]),
+        ("模板", &["template", "templates", "generic"]),
+        ("迭代器", &["iterator", "iterators", "generator"]),
         ("模式匹配", &["pattern", "patterns", "match"]),
         ("匹配", &["match", "pattern"]),
         ("可变", &["mutability", "mutable", "mut"]),
-        ("集合", &["collection", "collections", "vec", "hashmap"]),
-        ("错误处理", &["error", "result", "option", "panic"]),
+        ("常量", &["const", "constant", "immutability"]),
+        (
+            "集合",
+            &["collection", "collections", "vec", "hashmap", "stl"],
+        ),
+        ("标准库", &["stdlib", "stl", "vector", "string", "library"]),
+        (
+            "错误处理",
+            &["error", "result", "option", "panic", "exception"],
+        ),
+        (
+            "异常",
+            &["exception", "exceptions", "error", "try", "catch"],
+        ),
         ("切片", &["slice", "slices"]),
-        ("闭包", &["closure", "closures"]),
-        ("并发", &["concurrency", "thread", "mutex"]),
-        ("智能指针", &["smart", "pointer", "box", "rc", "refcell"]),
-        ("模块", &["module", "modules", "path", "crate"]),
-        ("数据类型", &["data", "types", "scalar", "compound"]),
+        ("闭包", &["closure", "closures", "lambda"]),
+        ("指针", &["pointer", "pointers", "null", "dereference"]),
+        ("内存", &["memory", "malloc", "free", "resource", "raii"]),
+        ("数组", &["array", "arrays", "bounds", "index"]),
+        ("字符串", &["string", "strings", "char"]),
+        ("函数", &["function", "functions", "parameter", "argument"]),
+        ("缩进", &["indentation", "indent", "block"]),
+        ("语法", &["syntax", "statement", "statements"]),
+        ("字典", &["dict", "dictionary", "keyerror", "mapping"]),
+        ("列表", &["list", "lists", "indexerror", "sequence"]),
+        ("作用域", &["scope", "scopes", "namespace", "declaration"]),
+        ("类", &["class", "classes", "object", "oop"]),
+        ("模块", &["module", "modules", "import", "path", "crate"]),
+        ("数据类型", &["data", "types", "primitive", "type"]),
     ];
 
     let mut terms = tokenize(text);
@@ -676,10 +1041,11 @@ fn bm25_rank<'a>(chunks: &'a [KbChunk], query_terms: &[String]) -> Vec<(f32, &'a
 }
 
 fn same_target(chunk: &KbChunk, entry: &CuratedEntry) -> bool {
-    if let (Some(chunk_anchor), Some(entry_anchor)) = (chunk.anchor.as_deref(), entry.anchor)
-        && chunk_anchor.eq_ignore_ascii_case(entry_anchor)
-    {
-        return true;
+    if let Some(entry_anchor) = entry.anchor {
+        return chunk
+            .anchor
+            .as_deref()
+            .is_some_and(|chunk_anchor| chunk_anchor.eq_ignore_ascii_case(entry_anchor));
     }
     chunk.url.split('#').next().unwrap_or(&chunk.url) == entry.url
 }
@@ -690,6 +1056,7 @@ fn hit_from_chunk(
     chunk: &KbChunk,
     source_name: NameLookup<'_>,
     version_of: NameLookup<'_>,
+    license_of: NameLookup<'_>,
     score: f32,
     reason: String,
 ) -> KbHit {
@@ -708,7 +1075,7 @@ fn hit_from_chunk(
         source_id: chunk.source_id.clone(),
         source_name: source_name(&chunk.source_id),
         version,
-        license: "MIT OR Apache-2.0".into(),
+        license: license_of(&chunk.source_id),
         score,
         summary: chunk.body.chars().take(200).collect(),
     }
@@ -744,9 +1111,19 @@ mod tests {
     }
 
     #[test]
-    fn expands_chinese_concepts_to_english_rust_terms() {
-        let terms = expand_query_terms("所有权和借用");
-        assert!(terms.iter().any(|t| t == "ownership"));
-        assert!(terms.iter().any(|t| t == "borrowing"));
+    fn expands_chinese_concepts_to_english_terms_across_languages() {
+        let terms = expand_query_terms("所有权 指针 模板 异常 缩进");
+        for expected in [
+            "ownership",
+            "pointer",
+            "template",
+            "exception",
+            "indentation",
+        ] {
+            assert!(
+                terms.iter().any(|t| t == expected),
+                "missing {expected} in {terms:?}"
+            );
+        }
     }
 }

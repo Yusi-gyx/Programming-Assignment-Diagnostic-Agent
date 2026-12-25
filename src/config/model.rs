@@ -344,6 +344,7 @@ pub struct ToolchainConfig {
     pub python: Option<PathBuf>,
     pub c_std: Option<String>,
     pub cpp_std: Option<String>,
+    pub sanitize: Option<crate::tools::native::SanitizerMode>,
 }
 
 /// Token 预算默认配置（可被 CLI `--budget` / `--period-budget` 覆盖）。

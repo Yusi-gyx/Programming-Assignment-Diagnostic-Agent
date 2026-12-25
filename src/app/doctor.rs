@@ -242,20 +242,31 @@ pub fn run_doctor_checks(store: &DataStore) -> DoctorReport {
 
     let kb = KbStore::new(store.kb_dir());
     match kb.status() {
-        Ok(status) if status.synced => checks.push(DoctorCheck {
-            name: "kb".into(),
-            status: DoctorStatus::Ok,
-            detail: format!(
-                "已同步 {} 个来源，共 {} 个文档块",
-                status.sources.len(),
-                status.total_chunks
-            ),
-        }),
+        Ok(status) if status.synced => {
+            let synced_langs: Vec<&str> = status
+                .languages
+                .iter()
+                .filter(|l| l.synced)
+                .map(|l| l.language.label())
+                .collect();
+            checks.push(DoctorCheck {
+                name: "kb".into(),
+                status: DoctorStatus::Ok,
+                detail: format!(
+                    "已同步 {}/{} 种语言（{}），共 {} 个来源 / {} 个文档块",
+                    synced_langs.len(),
+                    status.languages.len(),
+                    synced_langs.join("、"),
+                    status.sources.len(),
+                    status.total_chunks
+                ),
+            });
+        }
         Ok(_) => checks.push(DoctorCheck {
             name: "kb".into(),
             status: DoctorStatus::Warning,
             detail:
-                "Rust 官方知识库尚未同步；运行 `pada kb sync rust-official` 后可获得官方资料推荐"
+                "官方知识库尚未同步；可按需运行 `pada kb sync rust-official|python-official|c-official|cpp-official|all`"
                     .into(),
         }),
         Err(error) => checks.push(DoctorCheck {

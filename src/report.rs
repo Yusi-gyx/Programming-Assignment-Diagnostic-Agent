@@ -80,13 +80,76 @@ pub struct TestReportEntry {
     pub classified: Diagnostic,
     /// 分层提示
     pub hint: Hint,
-    /// 知识库推荐的官方资料（仅 Rust 且只来自本地索引的真实记录；可为空）。
+    /// 知识库推荐的官方资料（严格同语言，只来自本地索引的真实记录；可为空）。
     pub references: Vec<KbRecommendation>,
 }
 
 // ============================================================
 // 诊断报告
 // ============================================================
+
+/// 从测试运行期错误文本中确定性提取的位置、源码行与异常/Sanitizer 类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeEvidence {
+    pub location: Option<String>,
+    pub source_line: Option<usize>,
+    pub source_snippet: Option<String>,
+    pub exception_kind: Option<String>,
+}
+
+/// 按语言确定性解析 Python Traceback 或 C/C++ UBSan/ASan 运行时错误，并补全源码行。
+pub fn extract_runtime_evidence(
+    language: crate::language::Language,
+    runtime_error: &str,
+) -> Option<RuntimeEvidence> {
+    use crate::analysis::native_parser::{parse_native_runtime_error, read_source_line};
+    use crate::analysis::python_parser::parse_python_runtime_traceback;
+    use crate::language::Language;
+
+    match language {
+        Language::Python => {
+            let parsed = parse_python_runtime_traceback(runtime_error)?;
+            let (location, source_line, source_snippet) = match parsed.location {
+                Some(loc) => {
+                    let snippet = read_source_line(&loc.file, loc.line, None)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    (
+                        Some(format!("{}:{}", loc.file, loc.line)),
+                        Some(loc.line),
+                        snippet,
+                    )
+                }
+                None => (None, None, None),
+            };
+            Some(RuntimeEvidence {
+                location,
+                source_line,
+                source_snippet,
+                exception_kind: Some(parsed.exception_type),
+            })
+        }
+        Language::C | Language::Cpp => {
+            let parsed = parse_native_runtime_error(runtime_error)?;
+            let (location, source_line, source_snippet) = match parsed.location {
+                Some(loc) => {
+                    let snippet = read_source_line(&loc.file, loc.line, None)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    (Some(format_location(&loc)), Some(loc.line), snippet)
+                }
+                None => (None, None, None),
+            };
+            Some(RuntimeEvidence {
+                location,
+                source_line,
+                source_snippet,
+                exception_kind: Some(parsed.kind),
+            })
+        }
+        Language::Rust => None,
+    }
+}
 
 /// 完整的诊断报告，聚合编译诊断与测试失败。
 #[derive(Debug, Clone, Default)]
@@ -101,6 +164,8 @@ pub struct DiagnosticReport {
     pub changes: Option<DiagnosisDiff>,
     /// 证据披露模式（默认严格逐级隐藏）。
     pub disclosure: DisclosureMode,
+    /// 本次诊断的目标语言（避免纯逻辑错误缺少知识点时回退为 Rust）。
+    pub language: Option<crate::language::Language>,
 }
 
 impl DiagnosticReport {
@@ -112,6 +177,24 @@ impl DiagnosticReport {
     pub fn with_disclosure(mut self, disclosure: DisclosureMode) -> Self {
         self.disclosure = disclosure;
         self
+    }
+
+    pub fn with_language(mut self, language: crate::language::Language) -> Self {
+        self.language = Some(language);
+        self
+    }
+
+    /// 推导报告归属语言（优先使用显式 `language`，其次从编译/测试条目推导）。
+    pub fn resolved_language(&self) -> crate::language::Language {
+        self.language
+            .or_else(|| self.compile_entries.first().map(|e| e.diag.language))
+            .or_else(|| {
+                self.test_entries
+                    .first()
+                    .and_then(|e| e.classified.knowledge_points.first())
+                    .map(|p| p.language())
+            })
+            .unwrap_or(crate::language::Language::Rust)
     }
 
     pub fn set_disclosure(&mut self, disclosure: DisclosureMode) {
@@ -189,9 +272,10 @@ impl DiagnosticReport {
                 out.push('\n');
             }
         }
+        let report_lang = self.resolved_language();
         for (index, entry) in self.test_entries.iter().enumerate() {
             if !tests.contains(&index) {
-                out.push_str(&format_test_entry_text(entry, disclosure));
+                out.push_str(&format_test_entry_text(entry, disclosure, report_lang));
                 out.push('\n');
             }
         }
@@ -214,6 +298,7 @@ impl DiagnosticReport {
     pub fn terminal_pages(&self, colored: bool) -> Vec<String> {
         let disclosure = self.disclosure;
         let level = self.effective_level();
+        let report_lang = self.resolved_language();
         let mut pages = self
             .compile_entries
             .iter()
@@ -221,7 +306,7 @@ impl DiagnosticReport {
             .chain(
                 self.test_entries
                     .iter()
-                    .map(|entry| format_test_entry_text(entry, disclosure)),
+                    .map(|entry| format_test_entry_text(entry, disclosure, report_lang)),
             )
             .map(|page| format!("{page}\n"))
             .collect::<Vec<_>>();
@@ -293,9 +378,10 @@ impl DiagnosticReport {
         }
 
         if !self.test_entries.is_empty() {
+            let report_lang = self.resolved_language();
             out.push_str("## 测试失败\n\n");
             for entry in &self.test_entries {
-                out.push_str(&format_test_entry_markdown(entry, disclosure));
+                out.push_str(&format_test_entry_markdown(entry, disclosure, report_lang));
                 out.push('\n');
             }
         }
@@ -641,14 +727,48 @@ fn format_compile_entry_text(entry: &CompileReportEntry, disclosure: DisclosureM
 }
 
 /// 格式化单条测试失败为控制台文本。
-fn format_test_entry_text(entry: &TestReportEntry, disclosure: DisclosureMode) -> String {
+fn format_test_entry_text(
+    entry: &TestReportEntry,
+    disclosure: DisclosureMode,
+    report_lang: crate::language::Language,
+) -> String {
     let result = &entry.result;
     let stage = effective_stage(entry.hint.level, disclosure);
+    let trace_lang = entry
+        .classified
+        .knowledge_points
+        .first()
+        .map(|p| p.language())
+        .unwrap_or(report_lang);
+    let rt = result
+        .runtime_error
+        .as_deref()
+        .and_then(|err| extract_runtime_evidence(trace_lang, err));
 
     let mut out = match stage {
         HintLevel::Category => format!("[{}]\n", test_label(entry)),
         _ => format!("[{}] {}\n", test_label(entry), result.name),
     };
+
+    if stage != HintLevel::Category
+        && let Some(ev) = &rt
+    {
+        if let Some(loc) = &ev.location {
+            out.push_str(&format!("  位置：{loc}\n"));
+        }
+        if let Some(snippet) = &ev.source_snippet {
+            out.push_str(&format!("  代码：{snippet}\n"));
+        }
+    }
+
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) && let Some(ev) = &rt
+        && let Some(kind) = &ev.exception_kind
+    {
+        out.push_str(&format!("  异常类型：{kind}\n"));
+    }
 
     if matches!(stage, HintLevel::Direction | HintLevel::Solution) {
         out.push_str(&format!(
@@ -676,12 +796,6 @@ fn format_test_entry_text(entry: &TestReportEntry, disclosure: DisclosureMode) -
 
     push_text_hint(&mut out, "  提示：", &entry.hint.content);
 
-    let trace_lang = entry
-        .classified
-        .knowledge_points
-        .first()
-        .map(|p| p.language())
-        .unwrap_or(crate::language::Language::Rust);
     if let Some(guide) = crate::analysis::trace::build_logic_trace_guide(
         trace_lang,
         None,
@@ -781,14 +895,46 @@ fn format_compile_entry_markdown(entry: &CompileReportEntry, disclosure: Disclos
 }
 
 /// 格式化单条测试失败为 Markdown。
-fn format_test_entry_markdown(entry: &TestReportEntry, disclosure: DisclosureMode) -> String {
+fn format_test_entry_markdown(
+    entry: &TestReportEntry,
+    disclosure: DisclosureMode,
+    report_lang: crate::language::Language,
+) -> String {
     let result = &entry.result;
     let stage = effective_stage(entry.hint.level, disclosure);
+    let trace_lang = entry
+        .classified
+        .knowledge_points
+        .first()
+        .map(|p| p.language())
+        .unwrap_or(report_lang);
+    let rt = result
+        .runtime_error
+        .as_deref()
+        .and_then(|err| extract_runtime_evidence(trace_lang, err));
 
     let mut out = match stage {
         HintLevel::Category => format!("### {}\n\n", test_label(entry)),
         _ => format!("### {}: `{}`\n\n", test_label(entry), result.name),
     };
+    if stage != HintLevel::Category
+        && let Some(ev) = &rt
+    {
+        if let Some(loc) = &ev.location {
+            out.push_str(&format!("- **位置**: `{loc}`\n"));
+        }
+        if let Some(snippet) = &ev.source_snippet {
+            out.push_str(&format!("- **代码**: `{snippet}`\n"));
+        }
+    }
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) && let Some(ev) = &rt
+        && let Some(kind) = &ev.exception_kind
+    {
+        out.push_str(&format!("- **异常类型**: `{kind}`\n"));
+    }
     if matches!(stage, HintLevel::Direction | HintLevel::Solution) {
         out.push_str(&format!(
             "- **期望输出**: `{}`\n",
