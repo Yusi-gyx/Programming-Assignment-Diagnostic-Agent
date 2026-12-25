@@ -63,15 +63,15 @@
     "title": "使用 std::sort 对 vector 升序排序",
     "difficulty": "easy",
     "prompt": "第一行输入 n，第二行输入 n 个整数，升序排序后空格分隔输出。",
-    "starter_code": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0;\n    std::cin >> n;\n    std::vector<int> v(n);\n    for (int i = 0; i < n; ++i) std::cin >> v[i];\n    sort(v.begin(), v.end());\n    for (int i = 0; i < n; ++i) {\n        if (i) std::cout << ' ';\n        std::cout << v[i];\n    }\n    std::cout << '\\n';\n    return 0;\n}\n",
+    "starter_code": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0;\n    std::cin >> n;\n    std::vector<int> v(n);\n    for (int i = 0; i < n; ++i) std::cin >> v[i];\n    v.sort();\n    for (int i = 0; i < n; ++i) {\n        if (i) std::cout << ' ';\n        std::cout << v[i];\n    }\n    std::cout << '\\n';\n    return 0;\n}\n",
     "reference_solution": "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0;\n    std::cin >> n;\n    std::vector<int> v(n);\n    for (int i = 0; i < n; ++i) std::cin >> v[i];\n    std::sort(v.begin(), v.end());\n    for (int i = 0; i < n; ++i) {\n        if (i) std::cout << ' ';\n        std::cout << v[i];\n    }\n    std::cout << '\\n';\n    return 0;\n}\n",
     "test_cases": [
       { "name": "sort4", "input": "4\n3 1 4 2\n", "expected_output": "1 2 3 4" },
       { "name": "single", "input": "1\n7\n", "expected_output": "7" }
     ],
     "hints": [
-      "`std::sort` 定义在 `<algorithm>` 头文件中，并位于 `std` 命名空间。",
-      "检查头文件列表和 `sort(v.begin(), v.end());`。",
+      "`std::vector` 没有成员函数 `.sort()`，排序算法 `std::sort` 定义在 `<algorithm>` 头文件中。",
+      "检查头文件列表和 `v.sort();`。",
       "添加 `#include <algorithm>` 并将调用改为 `std::sort(v.begin(), v.end());`。"
     ]
   },

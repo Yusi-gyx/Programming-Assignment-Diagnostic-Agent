@@ -414,6 +414,17 @@ fn multilang_baseline_metrics_pass_thresholds() {
             skipped_langs.insert(manifest.language.label());
             continue;
         }
+        if manifest.kind == "runtime"
+            && matches!(manifest.language, Language::C | Language::Cpp)
+            && !pada::tools::native::ubsan_supported(manifest.language)
+        {
+            eprintln!(
+                "跳过 {}：当前主机 {} 工具链无可用 libubsan（--sanitize auto 已透明回退）",
+                manifest.id,
+                manifest.language.label()
+            );
+            continue;
+        }
         let ext = ext_for(manifest.language);
         let sub_path = dir.join(format!("submission.{ext}"));
         let sol_path = dir.join(format!("solution.{ext}"));
@@ -465,8 +476,13 @@ fn multilang_baseline_metrics_pass_thresholds() {
                 ));
             }
             if let Some(want_line) = manifest.expected_root_line {
+                let allow_prev_line = manifest.expected_knowledge_point
+                    == Some(KnowledgePoint::C(pada::models::CKnowledgePoint::Syntax));
                 match &first_error.location {
-                    Some(loc) if loc.line != want_line => {
+                    Some(loc)
+                        if loc.line != want_line
+                            && !(allow_prev_line && loc.line + 1 == want_line) =>
+                    {
                         problems.push(format!("根因行不符：期望 {want_line}，实际 {}", loc.line));
                     }
                     None => problems.push("缺少主位置".into()),

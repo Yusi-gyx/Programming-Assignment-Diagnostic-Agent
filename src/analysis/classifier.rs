@@ -276,10 +276,13 @@ where
     P: Copy + Into<KnowledgePoint>,
     F: Fn(&str) -> Vec<P>,
 {
-    let knowledge_points: Vec<KnowledgePoint> = map(&diag.message.to_lowercase())
-        .into_iter()
-        .map(Into::into)
-        .collect();
+    let combined = if diag.notes.is_empty() {
+        diag.message.to_lowercase()
+    } else {
+        format!("{} {}", diag.message, diag.notes.join(" ")).to_lowercase()
+    };
+    let knowledge_points: Vec<KnowledgePoint> =
+        map(&combined).into_iter().map(Into::into).collect();
     let confidence = if knowledge_points.is_empty() {
         0.4
     } else {

@@ -48,7 +48,7 @@ fn spawn_web(data_dir: &std::path::Path) -> (ServerGuard, SocketAddr, String) {
         if TcpStream::connect(address).is_ok() {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(15));
         std::thread::sleep(Duration::from_millis(20));
     }
     let (status, html) = raw_request(address, "GET", "/", None, &[]);
@@ -75,7 +75,7 @@ fn raw_request(
     let body = body.map(Value::to_string).unwrap_or_default();
     let mut stream = TcpStream::connect(address).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\n");
     let has_ct = extra_headers

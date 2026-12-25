@@ -9,21 +9,26 @@ use crate::tools::compiler::CompileOutput;
 use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
 use std::path::{Path, PathBuf};
 
-/// 探测系统中的 Python 3 解释器；默认 `python3`，退回 `python` 并验证主版本为 3。
+/// 探测系统中的 Python 3 解释器；验证主版本为 3 并优先返回其真实绝对路径（避免 Windows Store 空壳 stub 与 PATH 歧义）。
 pub fn detect_python_interpreter() -> Option<PathBuf> {
-    ["python3", "python"]
-        .iter()
-        .find(|candidate| {
-            let mut cmd = std::process::Command::new(candidate);
-            cmd.arg("--version");
-            super::process::hide_console_window(&mut cmd);
-            cmd.output().is_ok_and(|output| {
-                output.status.success()
-                    && (String::from_utf8_lossy(&output.stdout).contains("Python 3.")
-                        || String::from_utf8_lossy(&output.stderr).contains("Python 3."))
-            })
-        })
-        .map(PathBuf::from)
+    for candidate in ["python3", "python"] {
+        let mut cmd = std::process::Command::new(candidate);
+        cmd.args([
+            "-c",
+            "import sys; assert sys.version_info[0] == 3; print(sys.executable)",
+        ]);
+        super::process::hide_console_window(&mut cmd);
+        if let Ok(output) = cmd.output()
+            && output.status.success()
+        {
+            let resolved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !resolved.is_empty() && Path::new(&resolved).is_file() {
+                return Some(PathBuf::from(resolved));
+            }
+            return Some(PathBuf::from(candidate));
+        }
+    }
+    None
 }
 
 /// Python 解释器工具。

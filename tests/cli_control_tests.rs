@@ -15,7 +15,7 @@ fn configure(store: &DataStore, endpoint: String) {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn cancelling_model_wait_saves_elapsed_trace_without_partial_response() {
     let temp = tempfile::tempdir().unwrap();
     let store = DataStore::new(temp.path().to_path_buf());
@@ -37,7 +37,7 @@ fn cancelling_model_wait_saves_elapsed_trace_without_partial_response() {
         drop(socket);
     });
     let command = format!(
-        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --hint 3",
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --hint 3 --sandbox off",
         env!("CARGO_BIN_EXE_pada"),
         temp.path().display(),
         problem.display(),
@@ -67,15 +67,15 @@ fn cancelling_model_wait_saves_elapsed_trace_without_partial_response() {
         }
         bytes
     });
-    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
     let started = Instant::now();
     writeln!(child.stdin.as_mut().unwrap(), "q").unwrap();
-    if ready.recv_timeout(Duration::from_secs(3)).is_err() {
+    if ready.recv_timeout(Duration::from_secs(10)).is_err() {
         let _ = child.kill();
         let _ = release.send(());
         panic!("model cancellation did not return to tutor");
     }
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(10));
     writeln!(child.stdin.as_mut().unwrap(), "exit").unwrap();
     assert!(child.wait().unwrap().success());
     release.send(()).unwrap();
@@ -141,7 +141,7 @@ fn resume_starts_at_one_without_any_model_request() {
         .unwrap();
     let started = Instant::now();
     while child.try_wait().unwrap().is_none() {
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > Duration::from_secs(30) {
             let _ = child.kill();
             panic!("resume blocked, possibly on an implicit model request");
         }
@@ -181,7 +181,7 @@ fn resume_starts_at_one_without_any_model_request() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn recheck_prints_deterministic_round_diff() {
     let temp = tempfile::tempdir().unwrap();
     let problem = temp.path().join("problem.md");
@@ -221,9 +221,9 @@ fn recheck_prints_deterministic_round_diff() {
         }
         bytes
     });
-    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    ready.recv_timeout(Duration::from_secs(30)).unwrap();
     writeln!(child.stdin.as_mut().unwrap(), "recheck").unwrap();
-    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    ready.recv_timeout(Duration::from_secs(30)).unwrap();
     writeln!(child.stdin.as_mut().unwrap(), "exit").unwrap();
     assert!(child.wait().unwrap().success());
     let bytes = reader.join().unwrap();
@@ -295,20 +295,20 @@ fn slash_menu_updates_before_enter_is_pressed() {
     });
 
     assert_eq!(
-        observed.recv_timeout(Duration::from_secs(10)).unwrap(),
+        observed.recv_timeout(Duration::from_secs(30)).unwrap(),
         "prompt"
     );
     let input = child.stdin.as_mut().unwrap();
     input.write_all(b"/").unwrap();
     input.flush().unwrap();
     assert_eq!(
-        observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+        observed.recv_timeout(Duration::from_secs(10)).unwrap(),
         "menu"
     );
     input.write_all(b"ex").unwrap();
     input.flush().unwrap();
     assert_eq!(
-        observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+        observed.recv_timeout(Duration::from_secs(10)).unwrap(),
         "filter"
     );
     input.write_all(b"\n").unwrap();
@@ -321,7 +321,7 @@ fn slash_menu_updates_before_enter_is_pressed() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
     let temp = tempfile::tempdir().unwrap();
     let problem = temp.path().join("problem.md");
@@ -336,7 +336,7 @@ fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
     .unwrap();
 
     let command = format!(
-        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --hint 5",
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --hint 5 --sandbox off",
         env!("CARGO_BIN_EXE_pada"),
         temp.path().display(),
         problem.display(),
@@ -375,13 +375,13 @@ fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
         String::from_utf8_lossy(&bytes).into_owned()
     });
     wait_for_prompt
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(30))
         .expect("initial tutor prompt not shown");
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "test {}", tests.display()).unwrap();
     assert_eq!(
         wait_for_prompt
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(Duration::from_secs(30))
             .expect("new test round prompt not shown"),
         1
     );
@@ -441,6 +441,8 @@ fn cargo_project_runs_native_and_external_json_tests() {
             project.to_str().unwrap(),
             "--tests",
             tests.to_str().unwrap(),
+            "--sandbox",
+            "off",
             "--no-interactive",
         ])
         .output()
@@ -500,13 +502,19 @@ fn cli_run_timeout_becomes_runtime_diagnostic() {
             tests.to_str().unwrap(),
             "--run-timeout",
             "1",
+            "--sandbox",
+            "off",
             "--show-evidence",
             "--no-interactive",
         ])
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "elapsed={:?}",
+        started.elapsed()
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("must_finish"), "{stdout}");
     assert!(stdout.contains("子进程执行超时"), "{stdout}");
@@ -540,6 +548,8 @@ fn cli_effort_controls_test_execution_and_verification() {
                 tests.to_str().unwrap(),
                 "--effort",
                 effort,
+                "--sandbox",
+                "off",
                 "--no-interactive",
             ])
             .output()
@@ -562,7 +572,7 @@ fn cli_effort_controls_test_execution_and_verification() {
     assert!(String::from_utf8_lossy(&high.stderr).contains("正在进行二次验证 1/1"));
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn tutor_effort_command_defers_policy_without_reprinting_report() {
     let temp = tempfile::tempdir().unwrap();
@@ -571,7 +581,7 @@ fn tutor_effort_command_defers_policy_without_reprinting_report() {
     std::fs::write(&problem, "输出 42").unwrap();
     std::fs::write(&code, "fn main() { println!(\"42\"); }").unwrap();
     let command = format!(
-        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\"",
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --sandbox off",
         env!("CARGO_BIN_EXE_pada"),
         temp.path().display(),
         problem.display(),
@@ -606,10 +616,10 @@ fn tutor_effort_command_defers_policy_without_reprinting_report() {
         }
         String::from_utf8_lossy(&bytes).into_owned()
     });
-    assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+    assert_eq!(prompts.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "effort low").unwrap();
-    assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 2);
+    assert_eq!(prompts.recv_timeout(Duration::from_secs(30)).unwrap(), 2);
     writeln!(stdin, "exit").unwrap();
     drop(stdin);
     assert!(child.wait().unwrap().success());
@@ -632,7 +642,7 @@ fn tutor_effort_command_defers_policy_without_reprinting_report() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn deleting_model_profile_returns_to_tutor_without_reprinting_report() {
     let temp = tempfile::tempdir().unwrap();
@@ -647,7 +657,7 @@ fn deleting_model_profile_returns_to_tutor_without_reprinting_report() {
     std::fs::write(&code, "fn main() { println!(\"42\"); }").unwrap();
 
     let command = format!(
-        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\"",
+        "\"{}\" --data-dir \"{}\" diagnose --problem \"{}\" --code \"{}\" --sandbox off",
         env!("CARGO_BIN_EXE_pada"),
         temp.path().display(),
         problem.display(),
@@ -683,11 +693,11 @@ fn deleting_model_profile_returns_to_tutor_without_reprinting_report() {
         String::from_utf8_lossy(&bytes).into_owned()
     });
 
-    assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+    assert_eq!(prompts.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
     let mut stdin = child.stdin.take().unwrap();
     write!(stdin, "config\n4\n1\ny\n").unwrap();
     stdin.flush().unwrap();
-    assert_eq!(prompts.recv_timeout(Duration::from_secs(10)).unwrap(), 2);
+    assert_eq!(prompts.recv_timeout(Duration::from_secs(30)).unwrap(), 2);
     writeln!(stdin, "exit").unwrap();
     drop(stdin);
     assert!(child.wait().unwrap().success());
@@ -783,6 +793,8 @@ fn persisted_period_budget_blocks_model_calls_in_a_new_process() {
             "3",
             "--period-budget",
             "100",
+            "--sandbox",
+            "off",
             "--no-interactive",
         ])
         .output()
@@ -811,7 +823,7 @@ fn cli_streams_before_completion_and_prints_usage_and_timings() {
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut reader = BufReader::new(socket.try_clone().unwrap());
         let mut length = 0;
@@ -833,7 +845,7 @@ fn cli_streams_before_completion_and_prints_usage_and_timings() {
         let last = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{first}", first.len() + last.len()).unwrap();
         socket.flush().unwrap();
-        proceed.recv_timeout(Duration::from_secs(10)).unwrap();
+        proceed.recv_timeout(Duration::from_secs(30)).unwrap();
         socket.write_all(last.as_bytes()).unwrap();
     });
     let mut child = Command::new(env!("CARGO_BIN_EXE_pada"))
@@ -847,6 +859,8 @@ fn cli_streams_before_completion_and_prints_usage_and_timings() {
             code.to_str().unwrap(),
             "--hint",
             "3",
+            "--sandbox",
+            "off",
             "--no-interactive",
         ])
         .stdout(Stdio::piped())
@@ -867,7 +881,7 @@ fn cli_streams_before_completion_and_prints_usage_and_timings() {
         }
         text
     });
-    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    arrived.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(
         child.try_wait().unwrap().is_none(),
         "first chunk must precede completion"

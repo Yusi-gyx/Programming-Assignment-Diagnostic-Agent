@@ -261,9 +261,13 @@ fn test_session_load_nonexistent() {
 
 #[test]
 fn test_session_save_invalid_path() {
+    let temp = tempfile::tempdir().unwrap();
+    // 用已存在的普通文件作为“父目录”，在 Linux / macOS / Windows 上必然写入失败。
+    let blocker = temp.path().join("not_a_dir");
+    std::fs::write(&blocker, "x").unwrap();
     let session = Session::new("test");
-    let result = session.save(std::path::Path::new("/nonexistent/dir/session.json"));
-    assert!(result.is_err(), "写入不存在的目录应失败");
+    let result = session.save(&blocker.join("session.json"));
+    assert!(result.is_err(), "父路径不是目录时写入应失败");
 }
 
 // ============================================================

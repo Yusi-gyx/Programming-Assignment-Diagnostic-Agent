@@ -104,7 +104,7 @@ pub fn run_free_experiment(
         compiled: true,
         compile_output: compiled.output.diagnostic_output(),
         ran: true,
-        stdout: result.actual_output,
+        stdout: result.actual_output.replace("\r\n", "\n"),
         runtime_error: result.runtime_error,
         actual_behavior,
         expected_behavior: None,

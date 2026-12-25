@@ -51,12 +51,14 @@ jobs:
           cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Validate offline lessons and drills
-        run: python3 scripts/validate_content.py
+        run: python scripts/validate_content.py
 
       - name: Run frontend unit & CSP tests
         run: node --test web/tests/*.test.mjs
 
       - name: Run Rust unit & integration tests
+        env:
+          RUST_BACKTRACE: 1
         run: cargo test --lib --tests --no-fail-fast
 
   desktop-build:
@@ -94,8 +96,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
+            libxdo-dev \
+            file \
             patchelf \
             libssl-dev \
             pkg-config
@@ -110,6 +114,8 @@ jobs:
 
       - name: Build Tauri 2 desktop bundle
         working-directory: desktop/src-tauri
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
         run: cargo tauri build
 
       - name: Upload desktop installers

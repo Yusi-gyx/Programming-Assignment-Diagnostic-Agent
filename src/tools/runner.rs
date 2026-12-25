@@ -211,10 +211,17 @@ impl Runner {
     }
 }
 
-/// 解释器可能以 PATH 中的名称（如 `python3`）调用；既不是文件时查 PATH。
+/// 解释器可能以 PATH 中的名称（如 `python3` / `python`）调用；既不是文件时查 PATH（Windows 兼容 `.exe` 与 `PATHEXT`）。
 fn resolve_program(program: &Path) -> Result<Option<PathBuf>> {
     if program.is_file() {
         return Ok(None);
+    }
+    #[cfg(windows)]
+    if program.extension().is_none() {
+        let with_exe = program.with_extension("exe");
+        if with_exe.is_file() {
+            return Ok(Some(with_exe));
+        }
     }
     if program.components().count() > 1 {
         // 相对/绝对路径但不存在
@@ -227,9 +234,29 @@ fn resolve_program(program: &Path) -> Result<Option<PathBuf>> {
             if candidate.is_file() {
                 return Ok(Some(candidate));
             }
+            #[cfg(windows)]
+            if program.extension().is_none() {
+                let pathext =
+                    std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+                for ext in pathext.split(';').filter(|e| !e.trim().is_empty()) {
+                    let ext_clean = ext.trim().trim_start_matches('.');
+                    let candidate_ext = dir.join(format!("{name}.{ext_clean}"));
+                    if candidate_ext.is_file() {
+                        return Ok(Some(candidate_ext));
+                    }
+                }
+            }
         }
     }
     Err(PadaError::FileNotFound(name.into_owned()))
+}
+
+fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
 // ============================================================
@@ -307,7 +334,9 @@ impl TestRunner {
                     }
                 },
             };
-            let passed = run.success && run.stdout.trim() == test.expected_output.trim();
+            let passed = run.success
+                && normalize_line_endings(run.stdout.trim())
+                    == normalize_line_endings(test.expected_output.trim());
             let runtime_error = (!run.success).then(|| {
                 if run.stderr.trim().is_empty() {
                     format!(

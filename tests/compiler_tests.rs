@@ -94,7 +94,8 @@ fn test_cargo_check_multifile_project_with_type_error() {
 
     assert!(!output.success, "有类型错误的 Cargo 项目应检查失败");
     assert!(
-        output.stderr.contains("E0308") && output.stderr.contains("src/grade.rs"),
+        output.stderr.contains("E0308")
+            && (output.stderr.contains("src/grade.rs") || output.stderr.contains(r"src\grade.rs")),
         "stderr 应包含 grade.rs 中的 E0308，实际输出:\n{}",
         output.stderr
     );

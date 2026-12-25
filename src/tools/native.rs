@@ -47,7 +47,17 @@ impl std::fmt::Display for SanitizerMode {
 }
 
 /// 按语言探测系统中的原生编译器；都不存在时返回 None。
+///
+/// Windows 上优先选择自包含的 MinGW `gcc`/`g++`（无需额外 `vcvars` 环境即可链接），
+/// 类 Unix 平台保持优先 Clang、其次 GCC。
 pub fn detect_native_compiler(language: Language) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates: &[&str] = match language {
+        Language::C => &["gcc", "clang", "cc"],
+        Language::Cpp => &["g++", "clang++", "c++"],
+        _ => return None,
+    };
+    #[cfg(not(windows))]
     let candidates: &[&str] = match language {
         Language::C => &["clang", "gcc", "cc"],
         Language::Cpp => &["clang++", "g++", "c++"],
@@ -62,6 +72,32 @@ pub fn detect_native_compiler(language: Language) -> Option<PathBuf> {
             cmd.output().is_ok_and(|output| output.status.success())
         })
         .map(PathBuf::from)
+}
+
+/// 探测当前默认 C / C++ 编译器是否支持链接并运行 UBSan（`-fsanitize=undefined`）。
+pub fn ubsan_supported(language: Language) -> bool {
+    let Ok(tool) = NativeCompilerTool::detect(language) else {
+        return false;
+    };
+    let Ok(dir) = tempfile::tempdir() else {
+        return false;
+    };
+    let ext = match language {
+        Language::Cpp => "cpp",
+        Language::C => "c",
+        _ => return false,
+    };
+    let src = dir.path().join(format!("probe.{ext}"));
+    let bin = dir
+        .path()
+        .join(format!("probe{}", std::env::consts::EXE_SUFFIX));
+    if std::fs::write(&src, "int main(void) { return 0; }\n").is_err() {
+        return false;
+    }
+    tool.with_sanitizer(SanitizerMode::Ubsan)
+        .with_timeout(15)
+        .compile_file(&src, &bin)
+        .is_ok_and(|out| out.success && bin.is_file())
 }
 
 /// 探测系统是否安装了 CMake。
@@ -179,6 +215,13 @@ impl NativeCompilerTool {
         }
     }
 
+    fn default_standard(&self) -> &'static str {
+        match self.language {
+            Language::Cpp => "c++17",
+            _ => "c11",
+        }
+    }
+
     /// 只做语法检查（`-fsyntax-only`），不产出文件。
     ///
     /// 显式传递 `-x c` / `-x c++`，使无扩展名或 `.h` 头文件也能按指定语言检查。
@@ -194,9 +237,11 @@ impl NativeCompilerTool {
         if self.is_clang() {
             cmd.arg("-fno-color-diagnostics");
         }
-        if let Some(standard) = &self.standard {
-            cmd.arg(format!("-std={standard}"));
-        }
+        let standard = self
+            .standard
+            .as_deref()
+            .unwrap_or_else(|| self.default_standard());
+        cmd.arg(format!("-std={standard}"));
         let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
@@ -257,9 +302,11 @@ impl NativeCompilerTool {
         if self.is_clang() {
             cmd.arg("-fno-color-diagnostics");
         }
-        if let Some(standard) = &self.standard {
-            cmd.arg(format!("-std={standard}"));
-        }
+        let standard = self
+            .standard
+            .as_deref()
+            .unwrap_or_else(|| self.default_standard());
+        cmd.arg(format!("-std={standard}"));
         let run = super::process::run_command_with_policy(
             &mut cmd,
             &[],

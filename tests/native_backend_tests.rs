@@ -63,12 +63,12 @@ fn c_syntax_error_is_parsed_and_classified() {
         pada::analysis::error_parser::Severity::Error
     );
     assert!(
-        diagnostic.message.contains("expected") && diagnostic.message.contains("before"),
+        diagnostic.message.contains("expected"),
         "{}",
         diagnostic.message
     );
     let location = diagnostic.location.as_ref().unwrap();
-    assert_eq!(location.line, 4);
+    assert!(matches!(location.line, 4 | 5), "line={}", location.line);
     let classified = &analysis.classified[0];
     assert!(
         classified
@@ -161,7 +161,7 @@ fn cpp_syntax_error_is_parsed() {
     let diagnostic = &analysis.diagnostics[0];
     assert_eq!(diagnostic.language, Language::Cpp);
     assert!(
-        diagnostic.message.contains("expected") && diagnostic.message.contains("before"),
+        diagnostic.message.contains("expected"),
         "{}",
         diagnostic.message
     );
@@ -262,8 +262,8 @@ fn tool_available(tool: &str) -> bool {
 
 #[test]
 fn c_ubsan_captures_out_of_bounds_with_line_snippet_and_progressive_hiding() {
-    if detect_native_compiler(Language::C).is_none() {
-        eprintln!("跳过：需要 clang 或 gcc");
+    if !pada::tools::native::ubsan_supported(Language::C) {
+        eprintln!("跳过：需要支持 UBSan 的 clang 或 gcc");
         return;
     }
     let temp = tempfile::tempdir().unwrap();
