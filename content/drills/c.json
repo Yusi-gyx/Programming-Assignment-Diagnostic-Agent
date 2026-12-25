@@ -1,0 +1,116 @@
+[
+  {
+    "id": "drill-c-syntax-01",
+    "language": "C",
+    "knowledge_point": "C:Syntax",
+    "title": "修复语句缺少分号导致的编译错误",
+    "difficulty": "easy",
+    "prompt": "读取两个整数 a 和 b，输出它们的和。",
+    "starter_code": "#include <stdio.h>\n\nint main(void) {\n    int a = 0, b = 0;\n    scanf(\"%d %d\", &a, &b)\n    printf(\"%d\\n\", a + b);\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nint main(void) {\n    int a = 0, b = 0;\n    if (scanf(\"%d %d\", &a, &b) == 2) {\n        printf(\"%d\\n\", a + b);\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "basic", "input": "3 4\n", "expected_output": "7" },
+      { "name": "negative", "input": "-2 10\n", "expected_output": "8" }
+    ],
+    "hints": [
+      "这是一个编译期的语法错误，注意排查报错行的上一行结尾。",
+      "查看 `scanf(\"%d %d\", &a, &b)` 行尾。",
+      "在 `scanf(...)` 语句末尾补上分号 `;`。"
+    ]
+  },
+  {
+    "id": "drill-c-pointers-01",
+    "language": "C",
+    "knowledge_point": "C:Pointers",
+    "title": "通过指针交换两个整数的值",
+    "difficulty": "easy",
+    "prompt": "读取两个整数 a 和 b，调用 `swap` 函数交换它们，然后输出交换后的 `a b`。",
+    "starter_code": "#include <stdio.h>\n\nvoid swap(int a, int b) {\n    int tmp = a;\n    a = b;\n    b = tmp;\n}\n\nint main(void) {\n    int x = 0, y = 0;\n    scanf(\"%d %d\", &x, &y);\n    swap(x, y);\n    printf(\"%d %d\\n\", x, y);\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nvoid swap(int *a, int *b) {\n    int tmp = *a;\n    *a = *b;\n    *b = tmp;\n}\n\nint main(void) {\n    int x = 0, y = 0;\n    if (scanf(\"%d %d\", &x, &y) == 2) {\n        swap(&x, &y);\n        printf(\"%d %d\\n\", x, y);\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "swap_pair", "input": "1 9\n", "expected_output": "9 1" },
+      { "name": "swap_neg", "input": "-5 2\n", "expected_output": "2 -5" }
+    ],
+    "hints": [
+      "C 语言默认按值传参，`swap` 内只修改了局部副本，不会影响 `main` 里的 `x` 和 `y`。",
+      "检查 `void swap(int a, int b)` 和 `swap(x, y)`。",
+      "将 `swap` 参数改为 `int *a, int *b`，函数内用 `*a`/`*b` 交换，调用时传入 `&x, &y`。"
+    ]
+  },
+  {
+    "id": "drill-c-types-01",
+    "language": "C",
+    "knowledge_point": "C:Types",
+    "title": "避免整数除法截断，精确输出平均值",
+    "difficulty": "easy",
+    "prompt": "读取两个整数 a 和 b，输出它们的平均值并保留 1 位小数（如 `3 4` 输出 `3.5`）。",
+    "starter_code": "#include <stdio.h>\n\nint main(void) {\n    int a = 0, b = 0;\n    scanf(\"%d %d\", &a, &b);\n    double avg = (a + b) / 2;\n    printf(\"%.1f\\n\", avg);\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nint main(void) {\n    int a = 0, b = 0;\n    if (scanf(\"%d %d\", &a, &b) == 2) {\n        double avg = (a + b) / 2.0;\n        printf(\"%.1f\\n\", avg);\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "half", "input": "3 4\n", "expected_output": "3.5" },
+      { "name": "even", "input": "4 6\n", "expected_output": "5.0" }
+    ],
+    "hints": [
+      "两个整数相除在 C 中仍执行整数除法，小数部分会在赋值给 double 前就丢失。",
+      "检查 `double avg = (a + b) / 2;`。",
+      "将除数 `2` 改为浮点常量 `2.0`（或 `(double)(a + b) / 2`）。"
+    ]
+  },
+  {
+    "id": "drill-c-arrays-01",
+    "language": "C",
+    "knowledge_point": "C:Arrays",
+    "title": "修复数组逆序输出的下标越界（Off-by-One）",
+    "difficulty": "easy",
+    "prompt": "第一行输入 n（1<=n<=100），第二行输入 n 个整数，按逆序空格分隔输出。",
+    "starter_code": "#include <stdio.h>\n\nint main(void) {\n    int n = 0;\n    int a[100] = {0};\n    scanf(\"%d\", &n);\n    for (int i = 0; i < n; i++) scanf(\"%d\", &a[i]);\n    for (int i = n; i > 0; i--) {\n        if (i < n) printf(\" \");\n        printf(\"%d\", a[i]);\n    }\n    printf(\"\\n\");\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nint main(void) {\n    int n = 0;\n    int a[100] = {0};\n    if (scanf(\"%d\", &n) != 1) return 0;\n    for (int i = 0; i < n; i++) scanf(\"%d\", &a[i]);\n    for (int i = n - 1; i >= 0; i--) {\n        if (i < n - 1) printf(\" \");\n        printf(\"%d\", a[i]);\n    }\n    printf(\"\\n\");\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "three", "input": "3\n1 2 3\n", "expected_output": "3 2 1" },
+      { "name": "single", "input": "1\n42\n", "expected_output": "42" }
+    ],
+    "hints": [
+      "长度为 n 的数组，最后一个合法元素下标是 `n - 1` 而不是 `n`，第一个是 `0`。",
+      "查看逆序循环 `for (int i = n; i > 0; i--)`。",
+      "把循环改为 `for (int i = n - 1; i >= 0; i--)`，并用 `if (i < n - 1) printf(\" \");` 控制空格。"
+    ]
+  },
+  {
+    "id": "drill-c-strings-01",
+    "language": "C",
+    "knowledge_point": "C:Strings",
+    "title": "使用 strcmp 正确比较 C 字符串内容",
+    "difficulty": "easy",
+    "prompt": "读取两个不含空格的单词，若内容完全相同输出 `YES`，否则输出 `NO`。",
+    "starter_code": "#include <stdio.h>\n#include <string.h>\n\nint main(void) {\n    char a[64], b[64];\n    scanf(\"%63s %63s\", a, b);\n    if (a == b) {\n        printf(\"YES\\n\");\n    } else {\n        printf(\"NO\\n\");\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n#include <string.h>\n\nint main(void) {\n    char a[64], b[64];\n    if (scanf(\"%63s %63s\", a, b) == 2) {\n        if (strcmp(a, b) == 0) {\n            printf(\"YES\\n\");\n        } else {\n            printf(\"NO\\n\");\n        }\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "same", "input": "hello hello\n", "expected_output": "YES" },
+      { "name": "diff", "input": "hello world\n", "expected_output": "NO" }
+    ],
+    "hints": [
+      "在 C 中，`a == b` 比较的是两个数组的首地址（永远不同），而不是字符内容。",
+      "查看 `if (a == b)` 这一行。",
+      "使用 `<string.h>` 中的 `strcmp(a, b) == 0` 比较内容。"
+    ]
+  },
+  {
+    "id": "drill-c-linkage-01",
+    "language": "C",
+    "knowledge_point": "C:Linkage",
+    "title": "补全缺失的函数定义，消除链接错误",
+    "difficulty": "easy",
+    "prompt": "读取整数 n，调用 `cube(n)` 输出 `n` 的立方（`n * n * n`）。",
+    "starter_code": "#include <stdio.h>\n\nlong long cube(long long x);\n\nint main(void) {\n    long long n = 0;\n    scanf(\"%lld\", &n);\n    printf(\"%lld\\n\", cube(n));\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nlong long cube(long long x) {\n    return x * x * x;\n}\n\nint main(void) {\n    long long n = 0;\n    if (scanf(\"%lld\", &n) == 1) {\n        printf(\"%lld\\n\", cube(n));\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "three", "input": "3\n", "expected_output": "27" },
+      { "name": "neg", "input": "-2\n", "expected_output": "-8" }
+    ],
+    "hints": [
+      "程序只写了函数原型声明，却没有提供实现，因此链接器找不到 `cube` 符号。",
+      "查看 `long long cube(long long x);` 声明。",
+      "补上函数体 `long long cube(long long x) { return x * x * x; }`。"
+    ]
+  }
+]

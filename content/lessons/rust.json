@@ -1,0 +1,372 @@
+[
+  {
+    "id": "rust-ownership",
+    "language": "Rust",
+    "knowledge_point": "Ownership",
+    "title": "所有权与移动语义（Ownership & Move）",
+    "summary": "Rust 中的每个值都有唯一所有者；非 Copy 类型赋值或传参时会发生所有权转移（Move），原变量随之失效。",
+    "intuition": "把堆内存想象成一把唯一的公寓钥匙：把钥匙交给朋友后，你手上就不再有钥匙，不能再去开门，否则两人同时退房会造成双重释放（Double Free）。",
+    "common_pitfalls": [
+      "把 String 或 Vec 传入按值接收的函数后，又在调用方继续使用原变量（触发 E0382）。",
+      "在 for item in vec 消耗了集合之后，又试图打印 vec。",
+      "把结构体中的非 Copy 字段直接移出后，再整体使用该结构体。"
+    ],
+    "bad_example": "fn main() {\n    let s = String::from(\"hello\");\n    let t = s;\n    println!(\"{s}\"); // E0382: s 已移动给 t\n}",
+    "good_example": "fn main() {\n    let s = String::from(\"hello\");\n    let t = &s; // 借用而非移动，或显式 s.clone()\n    println!(\"{s} / {t}\");\n}",
+    "error_codes": ["E0382", "E0507", "E0508"],
+    "kb_anchors": ["what-is-ownership"],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "rust-ownership-c1",
+        "prompt": "观察下面这段 Rust 代码，预测编译器/运行时的行为：",
+        "code": "fn consume(v: String) -> usize {\n    v.len()\n}\nfn main() {\n    let name = String::from(\"pada\");\n    let n = consume(name);\n    println!(\"{} {}\", name, n);\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "编译失败（E0382：name 的所有权已被 consume 移走）",
+          "正常输出 pada 4",
+          "运行时发生 panic",
+          "正常输出 4"
+        ],
+        "correct_choice": 0,
+        "explanation": "String 没有实现 Copy，传入 consume(name) 后所有权转移给形参 v 并在函数结束时释放，后续 println! 再使用 name 会在编译期触发 E0382。"
+      },
+      {
+        "id": "rust-ownership-c2",
+        "prompt": "下面使用 i32（Copy 类型）的代码会怎样？",
+        "code": "fn double(x: i32) -> i32 { x * 2 }\nfn main() {\n    let a = 21;\n    let b = double(a);\n    println!(\"{a} -> {b}\");\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "21 -> 42",
+        "choices": [
+          "编译失败（E0382）",
+          "正常输出 21 -> 42",
+          "正常输出 42 -> 42",
+          "运行时溢出"
+        ],
+        "correct_choice": 1,
+        "explanation": "i32 实现了 Copy trait，按值传参会按位复制一份，不会使原变量 a 失效，因此输出 21 -> 42。"
+      }
+    ]
+  },
+  {
+    "id": "rust-borrowing",
+    "language": "Rust",
+    "knowledge_point": "Borrowing",
+    "title": "引用与借用检查（References & Borrowing）",
+    "summary": "同一时刻要么允许任意多个不可变借用（&T），要么只允许一个可变借用（&mut T），二者不可重叠。",
+    "intuition": "就像图书馆的同一本书：可以同时有很多人只读浏览，但一旦有人要提笔批改，就必须独占这本书，防止读者看到半截修改的内容。",
+    "common_pitfalls": [
+      "同时创建两个 &mut 引用指向同一变量（E0499）。",
+      "在不可变引用 r 仍将被使用时，对原变量执行可变借用如 push（E0502）。",
+      "未声明 mut 却尝试获取 &mut 引用（E0596）。"
+    ],
+    "bad_example": "fn main() {\n    let mut v = vec![1, 2, 3];\n    let first = &v[0];\n    v.push(4); // E0502: 存在活跃不可变借用 first\n    println!(\"{first}\");\n}",
+    "good_example": "fn main() {\n    let mut v = vec![1, 2, 3];\n    let first = v[0]; // 拷贝出 i32 值，不持有对 v 的借用\n    v.push(4);\n    println!(\"{first} len={}\", v.len());\n}",
+    "error_codes": ["E0499", "E0502", "E0506", "E0596"],
+    "kb_anchors": ["references-and-borrowing"],
+    "prerequisites": ["rust-ownership"],
+    "challenges": [
+      {
+        "id": "rust-borrowing-c1",
+        "prompt": "借助非词法生命周期（NLL），预测下面这段代码的结果：",
+        "code": "fn main() {\n    let mut s = String::from(\"hi\");\n    let r1 = &s;\n    println!(\"{r1}\");\n    let r2 = &mut s;\n    r2.push('!');\n    println!(\"{r2}\");\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "hi\nhi!",
+        "choices": [
+          "编译失败（E0502：r1 和 r2 在同一作用域）",
+          "编译通过并输出 hi 和 hi!",
+          "编译通过但只输出 hi!",
+          "运行时 panic"
+        ],
+        "correct_choice": 1,
+        "explanation": "NLL 让不可变借用 r1 在它最后一次使用（第一个 println!）之后立即结束，因此随后创建 &mut s 完全合法。"
+      }
+    ]
+  },
+  {
+    "id": "rust-lifetime",
+    "language": "Rust",
+    "knowledge_point": "Lifetime",
+    "title": "生命周期与悬垂引用防范（Lifetimes）",
+    "summary": "生命周期标注 'a 不改变值的实际存活时间，而是向编译器描述多个引用之间存活期的约束关系，杜绝悬垂引用。",
+    "intuition": "如果函数返回一个借用，编译器必须知道这个借用「靠谁续命」——如果它指向函数内部的局部变量，函数返回时局部变量销毁，引用就会悬空。",
+    "common_pitfalls": [
+      "试图返回指向函数局部变量的引用（E0515 / E0597）。",
+      "函数接收两个引用并返回一个引用，忘记写出显式生命周期参数 'a（E0106）。"
+    ],
+    "bad_example": "fn longer(a: &str, b: &str) -> &str {\n    if a.len() >= b.len() { a } else { b }\n}",
+    "good_example": "fn longer<'a>(a: &'a str, b: &'a str) -> &'a str {\n    if a.len() >= b.len() { a } else { b }\n}",
+    "error_codes": ["E0106", "E0597", "E0515", "E0716"],
+    "kb_anchors": ["validating-references-with-lifetimes"],
+    "prerequisites": ["rust-borrowing"],
+    "challenges": [
+      {
+        "id": "rust-lifetime-c1",
+        "prompt": "预测下面代码的编译或运行结果：",
+        "code": "fn main() {\n    let r;\n    {\n        let x = String::from(\"temp\");\n        r = &x;\n    }\n    println!(\"{r}\");\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 temp",
+          "编译失败（E0597：x 的存活时间不够长）",
+          "输出空字符串",
+          "运行时段错误"
+        ],
+        "correct_choice": 1,
+        "explanation": "内层块结束时 x 被释放，而外层变量 r 在块外继续使用该引用，借用检查器会在编译期以 E0597 拒绝悬垂引用。"
+      }
+    ]
+  },
+  {
+    "id": "rust-type-system",
+    "language": "Rust",
+    "knowledge_point": "TypeSystem",
+    "title": "静态强类型与显式转换（Type System）",
+    "summary": "Rust 是静态强类型语言，不会在整数、浮点、usize 或字符之间做隐式转换；if/else 分支必须返回相同类型。",
+    "intuition": "避免隐式精度截断和符号错误：数组下标必须是 usize，i32 不能直接和 u32 相加，必须显式转换或统一类型。",
+    "common_pitfalls": [
+      "函数声明了返回类型，却在末尾多写了一个分号导致实际返回 ()（E0308）。",
+      "用 i32 变量直接做切片索引而不转换 usize（E0277）。",
+      "if 分支返回整数而 else 返回字符串（E0308）。"
+    ],
+    "bad_example": "fn add_one(x: i32) -> i32 {\n    x + 1; // 多了分号变成语句，返回 ()\n}",
+    "good_example": "fn add_one(x: i32) -> i32 {\n    x + 1 // 去掉分号作为表达式返回值\n}",
+    "error_codes": ["E0308", "E0282", "E0605"],
+    "kb_anchors": ["data-types"],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "rust-type-c1",
+        "prompt": "观察下面函数末尾的写法，预测编译结果：",
+        "code": "fn square(n: i32) -> i32 {\n    n * n;\n}\nfn main() {\n    println!(\"{}\", square(5));\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 25",
+          "编译失败（E0308：期望返回 i32 但实际返回 ()）",
+          "输出 0",
+          "运行时 panic"
+        ],
+        "correct_choice": 1,
+        "explanation": "在 Rust 中，加分号会把表达式变成求值为 () 的语句，导致函数体返回 () 与声明的 -> i32 冲突（E0308）。"
+      }
+    ]
+  },
+  {
+    "id": "rust-mutability",
+    "language": "Rust",
+    "knowledge_point": "Mutability",
+    "title": "默认不可变与变量遮蔽（Mutability & Shadowing）",
+    "summary": "变量绑定默认不可变，需显式写 let mut 才可重新赋值；重新使用 let 声明同名变量称为遮蔽（Shadowing），可以改变类型。",
+    "intuition": "默认不可变让读者一眼看出哪些状态会被修改；遮蔽则适合数据清洗流水线（例如先把字符串 trim 再 parse 为整数）。",
+    "common_pitfalls": [
+      "对未加 mut 的绑定直接重新赋值（E0384）。",
+      "把变量遮蔽误以为原地修改了原变量的值。"
+    ],
+    "bad_example": "fn main() {\n    let count = 0;\n    count += 1; // E0384: 不能给不可变变量赋值\n}",
+    "good_example": "fn main() {\n    let mut count = 0;\n    count += 1;\n    println!(\"{count}\");\n}",
+    "error_codes": ["E0384", "E0594"],
+    "kb_anchors": ["variables-and-mutability"],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "rust-mut-c1",
+        "prompt": "预测下面使用遮蔽（Shadowing）的代码输出：",
+        "code": "fn main() {\n    let x = 5;\n    let x = x + 1;\n    {\n        let x = x * 2;\n        print!(\"{x} \");\n    }\n    println!(\"{x}\");\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "12 6",
+        "choices": [
+          "编译失败（E0384）",
+          "输出 12 12",
+          "输出 12 6",
+          "输出 10 5"
+        ],
+        "correct_choice": 2,
+        "explanation": "内层 let x = x * 2 创建了只存在于内层块的新绑定 12，块结束后外层绑定仍是 6，因此输出 12 6。"
+      }
+    ]
+  },
+  {
+    "id": "rust-trait",
+    "language": "Rust",
+    "knowledge_point": "Trait",
+    "title": "Trait 约束与共享行为（Traits）",
+    "summary": "Trait 定义类型必须提供的能力接口（如 Display、Debug、PartialOrd、Clone）；泛型函数只有声明了对应 Trait Bound 才能调用其方法或运算符。",
+    "intuition": "把 Trait 看作「能力证书」：要打印一个自定义结构体（{:?}），它必须先拿到 Debug 证书（#[derive(Debug)]）。",
+    "common_pitfalls": [
+      "对自定义 struct 直接使用 println!(\"{:?}\", s) 却没加 #[derive(Debug)]（E0277）。",
+      "在泛型函数 fn max<T>(a: T, b: T) 里写 a > b 却未声明 T: PartialOrd（E0369）。"
+    ],
+    "bad_example": "struct Point { x: i32, y: i32 }\nfn main() {\n    let p = Point { x: 1, y: 2 };\n    println!(\"{p:?}\"); // E0277: Point 未实现 Debug\n}",
+    "good_example": "#[derive(Debug)]\nstruct Point { x: i32, y: i32 }\nfn main() {\n    let p = Point { x: 1, y: 2 };\n    println!(\"{p:?}\");\n}",
+    "error_codes": ["E0277", "E0369", "E0599"],
+    "kb_anchors": ["traits-defining-shared-behavior"],
+    "prerequisites": ["rust-type-system"],
+    "challenges": [
+      {
+        "id": "rust-trait-c1",
+        "prompt": "预测下面代码的结果：",
+        "code": "struct Boxed(i32);\nfn main() {\n    let a = Boxed(1);\n    let b = Boxed(1);\n    println!(\"{}\", a == b);\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 true",
+          "输出 false",
+          "编译失败（E0369：Boxed 未实现 PartialEq）",
+          "运行时 panic"
+        ],
+        "correct_choice": 2,
+        "explanation": "自定义结构体默认不实现 == 运算符，需要 #[derive(PartialEq)] 或手写 PartialEq，否则编译期报 E0369。"
+      }
+    ]
+  },
+  {
+    "id": "rust-generic",
+    "language": "Rust",
+    "knowledge_point": "Generic",
+    "title": "泛型与单态化（Generics）",
+    "summary": "泛型允许函数和数据结构在多种具体类型间复用代码，并在编译期按具体类型展开（单态化），无运行时开销。",
+    "intuition": "泛型就像带类型占位符的模具；一旦在调用点确定 T 是 i32，同一个函数调用中所有 T 都必须是同一种类型。",
+    "common_pitfalls": [
+      "泛型函数期望两个参数均为 T，调用时却传入了 i32 和 f64。",
+      "使用 collect() 时没有标注目标集合类型，触发类型推断歧义（E0282）。"
+    ],
+    "bad_example": "fn same<T>(a: T, b: T) -> (T, T) { (a, b) }\nfn main() {\n    let _ = same(1i32, 2.0f64); // E0308: 两个参数类型不同\n}",
+    "good_example": "fn pair<T, U>(a: T, b: U) -> (T, U) { (a, b) }\nfn main() {\n    let p = pair(1i32, 2.0f64);\n    println!(\"{} {}\", p.0, p.1);\n}",
+    "error_codes": ["E0107", "E0282", "E0283"],
+    "kb_anchors": ["generic-data-types"],
+    "prerequisites": ["rust-type-system"],
+    "challenges": [
+      {
+        "id": "rust-generic-c1",
+        "prompt": "预测下面代码的输出结果：",
+        "code": "fn first<T>(items: &[T]) -> Option<&T> {\n    items.first()\n}\nfn main() {\n    let nums = [10, 20, 30];\n    println!(\"{:?}\", first(&nums));\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "Some(10)",
+        "choices": [
+          "编译失败",
+          "输出 10",
+          "输出 Some(10)",
+          "输出 None"
+        ],
+        "correct_choice": 2,
+        "explanation": "first 返回 Option<&i32>，使用 {:?} 格式化打印出 Some(10)。"
+      }
+    ]
+  },
+  {
+    "id": "rust-iterator",
+    "language": "Rust",
+    "knowledge_point": "Iterator",
+    "title": "迭代器与惰性求值（Iterators）",
+    "summary": "Rust 迭代器默认惰性求值，只有调用 collect/sum/for_each 等消费适配器才会真正遍历；区分 iter()、iter_mut() 与 into_iter() 的所有权语义。",
+    "intuition": "map/filter 像设计流水线蓝图，collect 才是按下开机键；iter() 产出 &T，into_iter() 会移走容器元素。",
+    "common_pitfalls": [
+      "忘记 filter 的闭包参数是 &&T（对引用的引用），造成比较或解引用错误。",
+      "只写了 v.iter().map(...) 却没有消费，导致副作用不执行。",
+      "对需要保留的 Vec 调用了 into_iter()。"
+    ],
+    "bad_example": "fn main() {\n    let v = vec![1, 2, 3];\n    let doubled = v.iter().map(|x| x * 2).collect(); // E0282: 缺少目标类型\n}",
+    "good_example": "fn main() {\n    let v = vec![1, 2, 3];\n    let doubled: Vec<i32> = v.iter().map(|x| x * 2).collect();\n    println!(\"{doubled:?}\");\n}",
+    "error_codes": ["E0282", "E0277"],
+    "kb_anchors": ["processing-a-series-of-items-with-iterators"],
+    "prerequisites": ["rust-ownership", "rust-generic"],
+    "challenges": [
+      {
+        "id": "rust-iter-c1",
+        "prompt": "预测下面迭代器链的输出：",
+        "code": "fn main() {\n    let sum: i32 = [1, 2, 3, 4, 5]\n        .iter()\n        .filter(|&&x| x % 2 == 1)\n        .map(|&x| x * x)\n        .sum();\n    println!(\"{sum}\");\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "35",
+        "choices": [
+          "输出 55",
+          "输出 35",
+          "输出 9",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "过滤出奇数 1, 3, 5，各自平方得到 1, 9, 25，求和为 35。"
+      }
+    ]
+  },
+  {
+    "id": "rust-error-handling",
+    "language": "Rust",
+    "knowledge_point": "ErrorHandling",
+    "title": "Option、Result 与可恢复错误处理",
+    "summary": "Rust 没有 null 和异常，而是用 Option<T> 表示可能缺失、Result<T, E> 表示可能失败，配合 ? 运算符安全传播错误而非盲目 unwrap。",
+    "intuition": "在空集合或非法输入上直接调用 .unwrap() 会立刻 panic 崩溃；使用 match / unwrap_or / ? 可以优雅处理边界情况。",
+    "common_pitfalls": [
+      "在可能为 None/Err 的值上无条件 unwrap()，遇到空输入测试时崩溃。",
+      "在返回 () 的 main 中直接使用 ? 运算符。"
+    ],
+    "bad_example": "fn main() {\n    let n: i32 = \"abc\".parse().unwrap(); // 运行时 panic!\n    println!(\"{n}\");\n}",
+    "good_example": "fn main() {\n    match \"abc\".parse::<i32>() {\n        Ok(n) => println!(\"{n}\"),\n        Err(_) => println!(\"invalid\"),\n    }\n}",
+    "error_codes": ["E0277", "E0308"],
+    "kb_anchors": ["error-handling", "recoverable-errors-with-result"],
+    "prerequisites": ["rust-type-system"],
+    "challenges": [
+      {
+        "id": "rust-err-c1",
+        "prompt": "预测下面代码运行时的表现：",
+        "code": "fn main() {\n    let v: Vec<i32> = Vec::new();\n    let first = v.first().unwrap();\n    println!(\"{first}\");\n}\n",
+        "stdin": "",
+        "expected_behavior": "runtime_error",
+        "expected_output": null,
+        "choices": [
+          "编译失败",
+          "输出 0",
+          "运行时发生 panic（对 None 调用 unwrap）",
+          "输出 None"
+        ],
+        "correct_choice": 2,
+        "explanation": "空 Vec 的 first() 返回 None，对其调用 unwrap() 会在运行时触发 panic 异常退出。"
+      }
+    ]
+  },
+  {
+    "id": "rust-pattern-matching",
+    "language": "Rust",
+    "knowledge_point": "PatternMatching",
+    "title": "模式匹配与穷尽性检查（Pattern Matching）",
+    "summary": "match 必须覆盖所有可能的变体或取值（穷尽性检查），确保不会遗漏边界分支。",
+    "intuition": "编译器像清单核对员一样检查每一种可能情况；哪怕将来枚举新增变体，漏写的 match 分支也会立刻在编译期暴露。",
+    "common_pitfalls": [
+      "match Option<T> 时只写了 Some(x) 而漏写 None（E0004）。",
+      "在 match 分支里把非枚举常量拼错，结果被当作新变量绑定捕获了所有值。"
+    ],
+    "bad_example": "fn describe(v: Option<i32>) -> i32 {\n    match v {\n        Some(x) => x,\n        // E0004: 缺少 None 分支\n    }\n}",
+    "good_example": "fn describe(v: Option<i32>) -> i32 {\n    match v {\n        Some(x) => x,\n        None => 0,\n    }\n}",
+    "error_codes": ["E0004", "E0005", "E0023"],
+    "kb_anchors": ["patterns-and-matching"],
+    "prerequisites": ["rust-type-system"],
+    "challenges": [
+      {
+        "id": "rust-pat-c1",
+        "prompt": "预测下面代码的输出结果：",
+        "code": "fn classify(n: i32) -> &'static str {\n    match n {\n        ..=0 => \"non-positive\",\n        1..=10 => \"small\",\n        _ => \"large\",\n    }\n}\nfn main() {\n    println!(\"{} {} {}\", classify(0), classify(10), classify(11));\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "non-positive small large",
+        "choices": [
+          "编译失败",
+          "输出 non-positive large large",
+          "输出 non-positive small large",
+          "输出 small small large"
+        ],
+        "correct_choice": 2,
+        "explanation": "..=0 包含 0，1..=10 包含 10，11 落入通配分支 _，因此输出 non-positive small large。"
+      }
+    ]
+  }
+]

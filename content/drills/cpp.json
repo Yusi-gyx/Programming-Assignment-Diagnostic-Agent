@@ -1,0 +1,116 @@
+[
+  {
+    "id": "drill-cpp-references-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:References",
+    "title": "修复临时值绑定到非 const 引用",
+    "difficulty": "easy",
+    "prompt": "读取一个单词，输出它的长度与大写首字母（此处只需输出 `len=<长度>`）。修复 `print_len` 参数签名使其可接收临时 `std::string`。",
+    "starter_code": "#include <iostream>\n#include <string>\n\nvoid print_len(std::string& s) {\n    std::cout << \"len=\" << s.size() << '\\n';\n}\n\nint main() {\n    std::string w;\n    if (std::cin >> w) {\n        print_len(w + \"!\");\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n#include <string>\n\nvoid print_len(const std::string& s) {\n    std::cout << \"len=\" << s.size() << '\\n';\n}\n\nint main() {\n    std::string w;\n    if (std::cin >> w) {\n        print_len(w + \"!\");\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "word", "input": "cpp\n", "expected_output": "len=4" },
+      { "name": "short", "input": "a\n", "expected_output": "len=2" }
+    ],
+    "hints": [
+      "`w + \"!\"` 产生的是一个临时右值对象，不能绑定到非 `const` 左值引用。",
+      "查看 `void print_len(std::string& s)`。",
+      "将参数改为只读常引用 `const std::string& s`。"
+    ]
+  },
+  {
+    "id": "drill-cpp-const-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:ConstCorrectness",
+    "title": "修复 const 成员函数缺失",
+    "difficulty": "easy",
+    "prompt": "读取矩形的宽和高（两个整数），通过 `const Rect&` 输出其面积。",
+    "starter_code": "#include <iostream>\n\nstruct Rect {\n    int w;\n    int h;\n    int area() { return w * h; }\n};\n\nvoid show(const Rect& r) {\n    std::cout << r.area() << '\\n';\n}\n\nint main() {\n    Rect r{0, 0};\n    if (std::cin >> r.w >> r.h) {\n        show(r);\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n\nstruct Rect {\n    int w;\n    int h;\n    int area() const { return w * h; }\n};\n\nvoid show(const Rect& r) {\n    std::cout << r.area() << '\\n';\n}\n\nint main() {\n    Rect r{0, 0};\n    if (std::cin >> r.w >> r.h) {\n        show(r);\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "rect", "input": "3 5\n", "expected_output": "15" },
+      { "name": "square", "input": "4 4\n", "expected_output": "16" }
+    ],
+    "hints": [
+      "`const` 引用只能调用被标记为 `const` 的成员函数。",
+      "查看 `Rect::area()` 的声明。",
+      "在 `area()` 参数列表后加上 `const`：`int area() const { return w * h; }`。"
+    ]
+  },
+  {
+    "id": "drill-cpp-templates-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Templates",
+    "title": "修复函数模板参数推导冲突",
+    "difficulty": "medium",
+    "prompt": "读取一个整数 a 和一个浮点数 b，输出二者中的较大值。",
+    "starter_code": "#include <iostream>\n\ntemplate <typename T>\nT pick_larger(T a, T b) {\n    return a > b ? a : b;\n}\n\nint main() {\n    int a = 0;\n    double b = 0.0;\n    if (std::cin >> a >> b) {\n        std::cout << pick_larger(a, b) << '\\n';\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n\ntemplate <typename T>\nT pick_larger(T a, T b) {\n    return a > b ? a : b;\n}\n\nint main() {\n    int a = 0;\n    double b = 0.0;\n    if (std::cin >> a >> b) {\n        std::cout << pick_larger<double>(a, b) << '\\n';\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "double_wins", "input": "2 2.5\n", "expected_output": "2.5" },
+      { "name": "int_wins", "input": "5 1.5\n", "expected_output": "5" }
+    ],
+    "hints": [
+      "`a` 是 `int`、`b` 是 `double`，单一模板参数 `T` 无法同时推导为两种类型。",
+      "查看调用点 `pick_larger(a, b)`。",
+      "显式指定模板类型 `pick_larger<double>(a, b)`，或使用 `template <typename T, typename U>` 配合 `auto` 返回。"
+    ]
+  },
+  {
+    "id": "drill-cpp-stl-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Stl",
+    "title": "使用 std::sort 对 vector 升序排序",
+    "difficulty": "easy",
+    "prompt": "第一行输入 n，第二行输入 n 个整数，升序排序后空格分隔输出。",
+    "starter_code": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0;\n    std::cin >> n;\n    std::vector<int> v(n);\n    for (int i = 0; i < n; ++i) std::cin >> v[i];\n    sort(v.begin(), v.end());\n    for (int i = 0; i < n; ++i) {\n        if (i) std::cout << ' ';\n        std::cout << v[i];\n    }\n    std::cout << '\\n';\n    return 0;\n}\n",
+    "reference_solution": "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0;\n    std::cin >> n;\n    std::vector<int> v(n);\n    for (int i = 0; i < n; ++i) std::cin >> v[i];\n    std::sort(v.begin(), v.end());\n    for (int i = 0; i < n; ++i) {\n        if (i) std::cout << ' ';\n        std::cout << v[i];\n    }\n    std::cout << '\\n';\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "sort4", "input": "4\n3 1 4 2\n", "expected_output": "1 2 3 4" },
+      { "name": "single", "input": "1\n7\n", "expected_output": "7" }
+    ],
+    "hints": [
+      "`std::sort` 定义在 `<algorithm>` 头文件中，并位于 `std` 命名空间。",
+      "检查头文件列表和 `sort(v.begin(), v.end());`。",
+      "添加 `#include <algorithm>` 并将调用改为 `std::sort(v.begin(), v.end());`。"
+    ]
+  },
+  {
+    "id": "drill-cpp-oop-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Oop",
+    "title": "补全 virtual 实现运行时多态",
+    "difficulty": "medium",
+    "prompt": "读取种类字符串（`dog` 或 `cat`），通过基类 `Animal` 引用调用 `speak()` 输出 `woof` 或 `meow`。",
+    "starter_code": "#include <iostream>\n#include <memory>\n#include <string>\n\nstruct Animal {\n    std::string speak() const { return \"...\"; }\n    virtual ~Animal() = default;\n};\nstruct Dog : Animal { std::string speak() const { return \"woof\"; } };\nstruct Cat : Animal { std::string speak() const { return \"meow\"; } };\n\nint main() {\n    std::string kind;\n    std::cin >> kind;\n    std::unique_ptr<Animal> pet = (kind == \"dog\")\n        ? std::unique_ptr<Animal>(std::make_unique<Dog>())\n        : std::unique_ptr<Animal>(std::make_unique<Cat>());\n    std::cout << pet->speak() << '\\n';\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n#include <memory>\n#include <string>\n\nstruct Animal {\n    virtual std::string speak() const { return \"...\"; }\n    virtual ~Animal() = default;\n};\nstruct Dog : Animal { std::string speak() const override { return \"woof\"; } };\nstruct Cat : Animal { std::string speak() const override { return \"meow\"; } };\n\nint main() {\n    std::string kind;\n    std::cin >> kind;\n    std::unique_ptr<Animal> pet = (kind == \"dog\")\n        ? std::unique_ptr<Animal>(std::make_unique<Dog>())\n        : std::unique_ptr<Animal>(std::make_unique<Cat>());\n    std::cout << pet->speak() << '\\n';\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "dog", "input": "dog\n", "expected_output": "woof" },
+      { "name": "cat", "input": "cat\n", "expected_output": "meow" }
+    ],
+    "hints": [
+      "基类方法未标记 `virtual` 时，通过基类指针调用永远静态绑定到基类版本。",
+      "查看 `Animal::speak()`。",
+      "在 `Animal::speak()` 前加 `virtual`，派生类可加上 `override`。"
+    ]
+  },
+  {
+    "id": "drill-cpp-raii-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:MemoryManagement",
+    "title": "使用 std::move 转移 unique_ptr 所有权",
+    "difficulty": "easy",
+    "prompt": "读取一个整数，存入 `std::unique_ptr<int>` 并把所有权转移给 `consume` 函数，打印该值的 2 倍。",
+    "starter_code": "#include <iostream>\n#include <memory>\n\nvoid consume(std::unique_ptr<int> p) {\n    std::cout << (*p) * 2 << '\\n';\n}\n\nint main() {\n    int v = 0;\n    if (std::cin >> v) {\n        auto ptr = std::make_unique<int>(v);\n        consume(ptr);\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n#include <memory>\n#include <utility>\n\nvoid consume(std::unique_ptr<int> p) {\n    std::cout << (*p) * 2 << '\\n';\n}\n\nint main() {\n    int v = 0;\n    if (std::cin >> v) {\n        auto ptr = std::make_unique<int>(v);\n        consume(std::move(ptr));\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "twenty_one", "input": "21\n", "expected_output": "42" },
+      { "name": "zero", "input": "0\n", "expected_output": "0" }
+    ],
+    "hints": [
+      "`std::unique_ptr` 独占所有权，禁止拷贝构造，必须显式转移所有权。",
+      "查看 `consume(ptr);` 这一行。",
+      "将调用改为 `consume(std::move(ptr));`（包含 `<utility>`）。"
+    ]
+  }
+]

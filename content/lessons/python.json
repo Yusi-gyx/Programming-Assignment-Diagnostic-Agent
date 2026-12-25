@@ -1,0 +1,282 @@
+[
+  {
+    "id": "python-syntax",
+    "language": "Python",
+    "knowledge_point": "Python:Syntax",
+    "title": "Python 语法结构：冒号、引号与比较运算符",
+    "summary": "def / if / elif / else / for / while 语句末尾必须带冒号 `:`；条件相等判断用 `==`，单个 `=` 是赋值。",
+    "intuition": "如果某一行报 SyntaxError 但本身看起来没问题，往往是上一行的圆括号、方括号或引号没有闭合。",
+    "common_pitfalls": [
+      "if/for/def 行尾漏写冒号。",
+      "在条件判断里把 == 写成 =。"
+    ],
+    "bad_example": "if x == 1\n    print(x)  # SyntaxError: expected ':'",
+    "good_example": "if x == 1:\n    print(x)",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "py-syntax-c1",
+        "prompt": "预测下面 Python 代码的检查/运行结果：",
+        "code": "def greet(name)\n    return f\"hi {name}\"\nprint(greet(\"ada\"))\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 hi ada",
+          "语法检查失败（SyntaxError：def 末尾缺少冒号）",
+          "运行时抛出 NameError",
+          "输出 None"
+        ],
+        "correct_choice": 1,
+        "explanation": "def greet(name) 缺少结尾冒号，py_compile 会在语法阶段直接报 SyntaxError。"
+      }
+    ]
+  },
+  {
+    "id": "python-indentation",
+    "language": "Python",
+    "knowledge_point": "Python:Indentation",
+    "title": "缩进与代码块层级（Indentation）",
+    "summary": "Python 使用缩进而不是花括号划分代码块；同一代码块必须保持一致的缩进（推荐统一使用 4 个空格，不要混用 Tab 与空格）。",
+    "intuition": "缩进决定了哪条语句属于循环内部、哪条属于循环结束之后——少缩进一层常常把 return 提前放进循环里。",
+    "common_pitfalls": [
+      "在 for 循环体内不小心把 return 缩进进去，导致只检查了第一个元素就返回。",
+      "混用 Tab 与空格引发 TabError / IndentationError。"
+    ],
+    "bad_example": "def has_even(nums):\n    for x in nums:\n        if x % 2 == 0:\n            return True\n        return False  # 错！第一次循环就会直接 return",
+    "good_example": "def has_even(nums):\n    for x in nums:\n        if x % 2 == 0:\n            return True\n    return False",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-syntax"],
+    "challenges": [
+      {
+        "id": "py-indent-c1",
+        "prompt": "注意 `return False` 的缩进位置，预测下面代码输出：",
+        "code": "def has_even(nums):\n    for x in nums:\n        if x % 2 == 0:\n            return True\n        return False\n\nprint(has_even([1, 2, 3]))\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "False",
+        "choices": [
+          "True",
+          "False",
+          "IndentationError",
+          "None"
+        ],
+        "correct_choice": 1,
+        "explanation": "return False 缩进在 for 循环内，第一次迭代检查 x=1 时 if 不成立，立刻执行 return False 结束了函数！"
+      }
+    ]
+  },
+  {
+    "id": "python-types",
+    "language": "Python",
+    "knowledge_point": "Python:Types",
+    "title": "动态强类型与 input() 字符串转换",
+    "summary": "Python 变量无需声明类型，但不同类型之间不会自动做加法拼接（如 str + int 会抛 TypeError）；input() 永远返回 str。",
+    "intuition": "把从标准输入读到的数字做运算前，务必先 int(...) 或 float(...) 转换，否则 '1' + '2' 会变成 '12'。",
+    "common_pitfalls": [
+      "对 input() 返回的字符串直接做加减或比较大小。",
+      "把字符串和整数直接用 + 拼接引发 TypeError。"
+    ],
+    "bad_example": "a = input()  # '10'\nprint(a + 5) # TypeError",
+    "good_example": "a = int(input())\nprint(a + 5)",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-syntax"],
+    "challenges": [
+      {
+        "id": "py-types-c1",
+        "prompt": "输入为 `3` 和 `4` 时，预测下面代码的输出：",
+        "code": "a = input().strip()\nb = input().strip()\nprint(a + b, int(a) + int(b))\n",
+        "stdin": "3\n4\n",
+        "expected_behavior": "output",
+        "expected_output": "34 7",
+        "choices": [
+          "7 7",
+          "34 7",
+          "TypeError",
+          "3 4 7"
+        ],
+        "correct_choice": 1,
+        "explanation": "a 和 b 都是 str，a + b 执行字符串拼接得到 '34'，而 int(a) + int(b) 执行整数加法得到 7。"
+      }
+    ]
+  },
+  {
+    "id": "python-declarations",
+    "language": "Python",
+    "knowledge_point": "Python:Declarations",
+    "title": "名称解析与 LEGB 作用域（UnboundLocalError）",
+    "summary": "在函数体内对某变量赋值时，Python 会把该变量整块函数都视为局部变量；若在赋值前读取它，就会触发 UnboundLocalError。",
+    "intuition": "优先把状态作为参数传入并通过返回值传出，避免在函数里直接修改外部全局变量。",
+    "common_pitfalls": [
+      "在函数内写 count += 1 试图修改外层同名变量，触发 UnboundLocalError。",
+      "用 list / sum / max 作为变量名覆盖了内置函数。"
+    ],
+    "bad_example": "count = 0\ndef inc():\n    count += 1  # UnboundLocalError",
+    "good_example": "def inc(count):\n    return count + 1",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-types"],
+    "challenges": [
+      {
+        "id": "py-scope-c1",
+        "prompt": "预测下面 Python 代码运行时的行为：",
+        "code": "total = 10\ndef add():\n    total = total + 1\n    return total\nprint(add())\n",
+        "stdin": "",
+        "expected_behavior": "runtime_error",
+        "expected_output": null,
+        "choices": [
+          "输出 11",
+          "输出 10",
+          "运行时抛出 UnboundLocalError",
+          "语法错误"
+        ],
+        "correct_choice": 2,
+        "explanation": "因为 add 内有对 total 的赋值，Python 在编译字节码时把 total 标记为局部变量，执行右边 total + 1 时尚未绑定值，抛出 UnboundLocalError。"
+      }
+    ]
+  },
+  {
+    "id": "python-data-structures",
+    "language": "Python",
+    "knowledge_point": "Python:DataStructures",
+    "title": "列表、字典与可变对象别名陷阱",
+    "summary": "list 和 dict 是可变对象，b = a 只复制引用而非拷贝内容；创建二维列表 [[0]*3]*2 会让多行共享同一子列表。",
+    "intuition": "切片 b = a[:] 或 a.copy() 做浅拷贝，二维网格务必用列表推导式 [[0]*cols for _ in range(rows)]。",
+    "common_pitfalls": [
+      "用 [[0] * 3] * 2 初始化二维矩阵，改一行导致所有行同时改变。",
+      "直接访问不存在的字典键 d[k] 触发 KeyError，而不是使用 d.get(k, 0)。"
+    ],
+    "bad_example": "grid = [[0] * 2] * 2\ngrid[0][0] = 9  # grid[1][0] 也变成了 9！",
+    "good_example": "grid = [[0] * 2 for _ in range(2)]\ngrid[0][0] = 9",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-types"],
+    "challenges": [
+      {
+        "id": "py-ds-c1",
+        "prompt": "预测下面代码打印的 grid[1][0] 的值：",
+        "code": "grid = [[0] * 2] * 2\ngrid[0][0] = 9\nprint(grid[0][0], grid[1][0])\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "9 9",
+        "choices": [
+          "9 0",
+          "9 9",
+          "0 0",
+          "IndexError"
+        ],
+        "correct_choice": 1,
+        "explanation": "[[0] * 2] * 2 复制的是同一个内层列表引用，修改 grid[0][0] 会同时反映在 grid[1][0]，输出 9 9。"
+      }
+    ]
+  },
+  {
+    "id": "python-functions",
+    "language": "Python",
+    "knowledge_point": "Python:Functions",
+    "title": "函数返回值与可变默认参数陷阱",
+    "summary": "不写 return 的函数默认返回 None；默认参数在函数定义时只求值一次，切勿把可变列表 [] 作为默认参数。",
+    "intuition": "如果写成 def append_item(x, buf=[]):，多次调用都会往同一个默认列表里不断累积！正确写法是 buf=None 再在函数内初始化。",
+    "common_pitfalls": [
+      "使用 def f(items=[]): 导致跨调用状态污染。",
+      "对 list.sort() 的返回值赋值（sort 原地排序并返回 None）。"
+    ],
+    "bad_example": "def add_item(x, bucket=[]):\n    bucket.append(x)\n    return bucket",
+    "good_example": "def add_item(x, bucket=None):\n    if bucket is None:\n        bucket = []\n    bucket.append(x)\n    return bucket",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-data-structures"],
+    "challenges": [
+      {
+        "id": "py-func-c1",
+        "prompt": "预测下面代码的输出结果：",
+        "code": "def push(x, box=[]):\n    box.append(x)\n    return box\n\na = push(1)\nb = push(2)\nprint(len(a), len(b))\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "2 2",
+        "choices": [
+          "1 1",
+          "1 2",
+          "2 2",
+          "TypeError"
+        ],
+        "correct_choice": 2,
+        "explanation": "默认列表 box 在 def 时创建一次，两次调用修改的是同一个列表，因此 a 和 b 指向同一对象，长度都是 2。"
+      }
+    ]
+  },
+  {
+    "id": "python-exceptions",
+    "language": "Python",
+    "knowledge_point": "Python:Exceptions",
+    "title": "读懂 Traceback 与精准异常处理",
+    "summary": "Python 报错 Traceback 应从下往上读：最后一行是异常类型与原因（如 ValueError/IndexError/ZeroDivisionError），上面紧挨着出错文件名与行号。",
+    "intuition": "只捕获你能处理的精确异常（如 except ValueError:），不要用裸 except: 吞掉所有 Bug。",
+    "common_pitfalls": [
+      "循环边界写错导致 IndexError: list index out of range。",
+      "未校验除数为 0 导致 ZeroDivisionError。"
+    ],
+    "bad_example": "nums = [1, 2]\nprint(nums[2])  # IndexError",
+    "good_example": "nums = [1, 2]\nprint(nums[-1] if nums else None)",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-data-structures"],
+    "challenges": [
+      {
+        "id": "py-exc-c1",
+        "prompt": "预测下面代码的输出：",
+        "code": "def safe_div(a, b):\n    try:\n        return a // b\n    except ZeroDivisionError:\n        return -1\n\nprint(safe_div(10, 2), safe_div(10, 0))\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "5 -1",
+        "choices": [
+          "5 0",
+          "5 -1",
+          "ZeroDivisionError",
+          "5.0 -1"
+        ],
+        "correct_choice": 1,
+        "explanation": "10 // 2 得 5；10 // 0 触发 ZeroDivisionError 被捕获返回 -1。"
+      }
+    ]
+  },
+  {
+    "id": "python-iterators",
+    "language": "Python",
+    "knowledge_point": "Python:Iterators",
+    "title": "range 左闭右开、切片与生成器一次性消费",
+    "summary": "range(a, b) 与切片 s[a:b] 都是左闭右开（含 a 不含 b）；生成器表达式和 map/filter 迭代器只能遍历一次。",
+    "intuition": "把生成器想成一次性播放的磁带：第一次 sum(gen) 播完后磁带就到头了，第二次再遍历就会得到空。",
+    "common_pitfalls": [
+      "以为 range(1, 5) 包含 5。",
+      "对同一个生成器对象先 list(g) 再 sum(g)，第二次得到 0。"
+    ],
+    "bad_example": "g = (x * 2 for x in [1, 2, 3])\nfirst = sum(g)\nsecond = sum(g)  # 0，生成器已耗尽",
+    "good_example": "items = [x * 2 for x in [1, 2, 3]]\nfirst = sum(items)\nsecond = sum(items)",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-data-structures"],
+    "challenges": [
+      {
+        "id": "py-iter-c1",
+        "prompt": "预测下面使用生成器表达式的代码输出：",
+        "code": "g = (x for x in range(1, 4))\nprint(sum(g), sum(g))\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "6 0",
+        "choices": [
+          "6 6",
+          "6 0",
+          "10 0",
+          "StopIteration"
+        ],
+        "correct_choice": 1,
+        "explanation": "range(1, 4) 产出 1, 2, 3，第一次 sum(g) 得 6 并耗尽生成器，第二次 sum(g) 为 0。"
+      }
+    ]
+  }
+]

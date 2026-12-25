@@ -1,0 +1,193 @@
+[
+  {
+    "id": "drill-rust-ownership-01",
+    "language": "Rust",
+    "knowledge_point": "Ownership",
+    "title": "修复移动后使用（E0382）",
+    "difficulty": "easy",
+    "prompt": "读取一行文本，先打印其字符长度再打印原文本（格式：`<len>:<text>`）。不要让 `measure` 消耗字符串导致无法再次使用。",
+    "starter_code": "use std::io::{self, Read};\n\nfn measure(s: String) -> usize {\n    s.trim().len()\n}\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let text = input.trim().to_string();\n    let n = measure(text);\n    println!(\"{n}:{text}\");\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn measure(s: &str) -> usize {\n    s.trim().len()\n}\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let text = input.trim().to_string();\n    let n = measure(&text);\n    println!(\"{n}:{text}\");\n}\n",
+    "test_cases": [
+      { "name": "basic", "input": "rust\n", "expected_output": "4:rust" },
+      { "name": "hello", "input": "pada\n", "expected_output": "4:pada" }
+    ],
+    "hints": [
+      "想想 `measure` 函数真的需要拿走 `String` 的所有权吗，还是只需要只读访问？",
+      "检查 `fn measure(s: String)` 与调用点 `measure(text)`。",
+      "把参数类型改为 `&str`（或 `&String`）并在调用时传入 `&text`。"
+    ]
+  },
+  {
+    "id": "drill-rust-borrowing-01",
+    "language": "Rust",
+    "knowledge_point": "Borrowing",
+    "title": "消除可变与不可变借用冲突（E0502）",
+    "difficulty": "easy",
+    "prompt": "读取空格分隔的整数，记录首元素后向向量追加首元素的两倍，最后输出 `<首元素> <末尾元素>`。",
+    "starter_code": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut nums: Vec<i32> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    let first = &nums[0];\n    nums.push(*first * 2);\n    println!(\"{} {}\", first, nums.last().unwrap());\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut nums: Vec<i32> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    let first = nums[0];\n    nums.push(first * 2);\n    println!(\"{} {}\", first, nums.last().unwrap());\n}\n",
+    "test_cases": [
+      { "name": "three", "input": "3 5 7\n", "expected_output": "3 6" },
+      { "name": "single", "input": "10\n", "expected_output": "10 20" }
+    ],
+    "hints": [
+      "在 `nums.push(...)` 需要可变借用期间，是否仍有一个指向 `nums` 元素的不可变引用处于活跃状态？",
+      "关注 `let first = &nums[0];` 和后面 `println!` 对 `first` 的使用。",
+      "`i32` 实现了 `Copy`，直接按值取出 `let first = nums[0];` 即可在 `push` 前解除对 `nums` 的借用。"
+    ]
+  },
+  {
+    "id": "drill-rust-lifetime-01",
+    "language": "Rust",
+    "knowledge_point": "Lifetime",
+    "title": "为双引用返回函数补全生命周期标注（E0106）",
+    "difficulty": "medium",
+    "prompt": "读取两行字符串，输出较长的那一行（长度相等时输出第一行）。修复 `longer` 函数的生命周期签名。",
+    "starter_code": "use std::io::{self, Read};\n\nfn longer(a: &str, b: &str) -> &str {\n    if a.len() >= b.len() { a } else { b }\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut lines = buf.lines();\n    let a = lines.next().unwrap_or(\"\");\n    let b = lines.next().unwrap_or(\"\");\n    println!(\"{}\", longer(a, b));\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn longer<'a>(a: &'a str, b: &'a str) -> &'a str {\n    if a.len() >= b.len() { a } else { b }\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut lines = buf.lines();\n    let a = lines.next().unwrap_or(\"\");\n    let b = lines.next().unwrap_or(\"\");\n    println!(\"{}\", longer(a, b));\n}\n",
+    "test_cases": [
+      { "name": "second_longer", "input": "cat\nelephant\n", "expected_output": "elephant" },
+      { "name": "tie", "input": "abc\nxyz\n", "expected_output": "abc" }
+    ],
+    "hints": [
+      "当函数有两个引用输入并返回一个引用时，编译器无法自动推断返回值借用自哪一个参数。",
+      "检查 `fn longer(a: &str, b: &str) -> &str` 签名。",
+      "引入生命周期参数 `'a`：`fn longer<'a>(a: &'a str, b: &'a str) -> &'a str`。"
+    ]
+  },
+  {
+    "id": "drill-rust-mutability-01",
+    "language": "Rust",
+    "knowledge_point": "Mutability",
+    "title": "修复累加器可变绑定（E0384）",
+    "difficulty": "easy",
+    "prompt": "读取空格分隔的整数并输出它们的和。",
+    "starter_code": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let total = 0;\n    for token in buf.split_whitespace() {\n        let v: i64 = token.parse().unwrap();\n        total += v;\n    }\n    println!(\"{total}\");\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut total: i64 = 0;\n    for token in buf.split_whitespace() {\n        let v: i64 = token.parse().unwrap();\n        total += v;\n    }\n    println!(\"{total}\");\n}\n",
+    "test_cases": [
+      { "name": "sum_three", "input": "1 2 3\n", "expected_output": "6" },
+      { "name": "negatives", "input": "-5 10 5\n", "expected_output": "10" }
+    ],
+    "hints": [
+      "Rust 中的变量绑定默认是不可变的。",
+      "检查 `let total = 0;` 与循环里的 `total += v;`。",
+      "把 `let total = 0;` 改为 `let mut total = 0;`。"
+    ]
+  },
+  {
+    "id": "drill-rust-types-01",
+    "language": "Rust",
+    "knowledge_point": "TypeSystem",
+    "title": "修复函数表达式分号与类型不匹配（E0308）",
+    "difficulty": "easy",
+    "prompt": "读取一个整数 n，输出 `n * n + 1`。修复 `compute` 函数使其正确返回 `i64`。",
+    "starter_code": "use std::io::{self, Read};\n\nfn compute(n: i64) -> i64 {\n    n * n + 1;\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let n: i64 = buf.trim().parse().unwrap();\n    println!(\"{}\", compute(n));\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn compute(n: i64) -> i64 {\n    n * n + 1\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let n: i64 = buf.trim().parse().unwrap();\n    println!(\"{}\", compute(n));\n}\n",
+    "test_cases": [
+      { "name": "five", "input": "5\n", "expected_output": "26" },
+      { "name": "zero", "input": "0\n", "expected_output": "1" }
+    ],
+    "hints": [
+      "在 Rust 中，表达式结尾加分号会变成返回单元类型 `()` 的语句。",
+      "查看 `compute` 函数体中的 `n * n + 1;`。",
+      "去掉末尾分号（或加上 `return`）即可返回 `i64`。"
+    ]
+  },
+  {
+    "id": "drill-rust-trait-01",
+    "language": "Rust",
+    "knowledge_point": "Trait",
+    "title": "为泛型最大值函数添加 Trait Bound（E0369）",
+    "difficulty": "medium",
+    "prompt": "读取两个整数，使用泛型函数 `pick_max` 输出较大值。",
+    "starter_code": "use std::io::{self, Read};\n\nfn pick_max<T>(a: T, b: T) -> T {\n    if a >= b { a } else { b }\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let nums: Vec<i32> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    println!(\"{}\", pick_max(nums[0], nums[1]));\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn pick_max<T: PartialOrd>(a: T, b: T) -> T {\n    if a >= b { a } else { b }\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let nums: Vec<i32> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    println!(\"{}\", pick_max(nums[0], nums[1]));\n}\n",
+    "test_cases": [
+      { "name": "first_bigger", "input": "9 4\n", "expected_output": "9" },
+      { "name": "second_bigger", "input": "-3 7\n", "expected_output": "7" }
+    ],
+    "hints": [
+      "泛型类型参数 `T` 默认不具备比较大小的能力。",
+      "检查 `fn pick_max<T>` 和内部的 `a >= b`。",
+      "为泛型参数加上 `PartialOrd` 约束：`fn pick_max<T: PartialOrd>`。"
+    ]
+  },
+  {
+    "id": "drill-rust-iterator-01",
+    "language": "Rust",
+    "knowledge_point": "Iterator",
+    "title": "迭代器过滤偶数并求平方和",
+    "difficulty": "easy",
+    "prompt": "读取一行整数，筛选其中的偶数并输出它们的平方和。",
+    "starter_code": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let nums: Vec<i64> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    let ans: i64 = nums.iter().filter(|&&x| x % 2 == 1).map(|&x| x * x).sum();\n    println!(\"{ans}\");\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let nums: Vec<i64> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    let ans: i64 = nums.iter().filter(|&&x| x % 2 == 0).map(|&x| x * x).sum();\n    println!(\"{ans}\");\n}\n",
+    "test_cases": [
+      { "name": "mixed", "input": "1 2 3 4\n", "expected_output": "20" },
+      { "name": "all_odd", "input": "1 3 5\n", "expected_output": "0" }
+    ],
+    "hints": [
+      "程序能编译通过，但筛选条件与题目要求相反。",
+      "查看 `.filter(|&&x| x % 2 == 1)`。",
+      "偶数判断应为 `x % 2 == 0`。"
+    ]
+  },
+  {
+    "id": "drill-rust-option-01",
+    "language": "Rust",
+    "knowledge_point": "Option",
+    "title": "安全处理空输入，避免 Option::unwrap 崩溃",
+    "difficulty": "easy",
+    "prompt": "读取一行可能为空的整数列表，输出最大值；若没有任何数字则输出 `EMPTY`。",
+    "starter_code": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let nums: Vec<i32> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    let best = nums.into_iter().max().unwrap();\n    println!(\"{best}\");\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let nums: Vec<i32> = buf.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    match nums.into_iter().max() {\n        Some(best) => println!(\"{best}\"),\n        None => println!(\"EMPTY\"),\n    }\n}\n",
+    "test_cases": [
+      { "name": "normal", "input": "3 9 2\n", "expected_output": "9" },
+      { "name": "empty", "input": "\n", "expected_output": "EMPTY" }
+    ],
+    "hints": [
+      "空输入时迭代器 `.max()` 返回 `None`，直接 `.unwrap()` 会导致运行时 panic。",
+      "查看 `let best = nums.into_iter().max().unwrap();`。",
+      "使用 `match` 分别处理 `Some(best)` 和 `None => println!(\"EMPTY\")`。"
+    ]
+  },
+  {
+    "id": "drill-rust-pattern-01",
+    "language": "Rust",
+    "knowledge_point": "PatternMatching",
+    "title": "补全 match 穷尽分支（E0004）",
+    "difficulty": "easy",
+    "prompt": "读取一个成绩分数（0-100），>=90 输出 `A`，>=60 输出 `P`，其余输出 `F`。",
+    "starter_code": "use std::io::{self, Read};\n\nfn grade(score: i32) -> &'static str {\n    match score {\n        90..=100 => \"A\",\n        60..=89 => \"P\",\n    }\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let score: i32 = buf.trim().parse().unwrap();\n    println!(\"{}\", grade(score));\n}\n",
+    "reference_solution": "use std::io::{self, Read};\n\nfn grade(score: i32) -> &'static str {\n    match score {\n        90..=100 => \"A\",\n        60..=89 => \"P\",\n        _ => \"F\",\n    }\n}\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let score: i32 = buf.trim().parse().unwrap();\n    println!(\"{}\", grade(score));\n}\n",
+    "test_cases": [
+      { "name": "grade_a", "input": "95\n", "expected_output": "A" },
+      { "name": "grade_p", "input": "70\n", "expected_output": "P" },
+      { "name": "grade_f", "input": "45\n", "expected_output": "F" }
+    ],
+    "hints": [
+      "`match` 表达式必须覆盖 `i32` 的全部可能取值。",
+      "查看 `grade` 函数里的 `match score` 分支。",
+      "补上兜底分支 `_ => \"F\"`。"
+    ]
+  },
+  {
+    "id": "drill-rust-collection-01",
+    "language": "Rust",
+    "knowledge_point": "Collection",
+    "title": "使用 HashMap 统计词频并按字典序输出",
+    "difficulty": "medium",
+    "prompt": "读取一行空格分隔的单词，统计每个单词出现次数，按单词字典序每行输出 `word:count`。",
+    "starter_code": "use std::collections::BTreeMap;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();\n    for w in buf.split_whitespace() {\n        counts.insert(w, 1);\n    }\n    for (k, v) in counts {\n        println!(\"{k}:{v}\");\n    }\n}\n",
+    "reference_solution": "use std::collections::BTreeMap;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut buf = String::new();\n    io::stdin().read_to_string(&mut buf).unwrap();\n    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();\n    for w in buf.split_whitespace() {\n        *counts.entry(w).or_insert(0) += 1;\n    }\n    for (k, v) in counts {\n        println!(\"{k}:{v}\");\n    }\n}\n",
+    "test_cases": [
+      { "name": "repeats", "input": "apple banana apple\n", "expected_output": "apple:2\nbanana:1" },
+      { "name": "single", "input": "rust\n", "expected_output": "rust:1" }
+    ],
+    "hints": [
+      "`counts.insert(w, 1)` 每次都会把已有计数覆盖成 1，而没有累加。",
+      "查看 `for w in buf.split_whitespace()` 循环体。",
+      "改用 Entry API：`*counts.entry(w).or_insert(0) += 1;`。"
+    ]
+  }
+]

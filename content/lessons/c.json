@@ -1,0 +1,282 @@
+[
+  {
+    "id": "c-syntax",
+    "language": "C",
+    "knowledge_point": "C:Syntax",
+    "title": "C 语句结构、分号与大括号",
+    "summary": "C 语言每条声明和表达式语句必须以分号结尾；条件与循环体若有多条语句，必须使用花括号 {} 包裹。",
+    "intuition": "编译器报错行号常常落在缺少分号的「下一行」，因此排查语法错误时记得同时检查上一行结尾。",
+    "common_pitfalls": [
+      "struct 定义结尾漏写分号导致下一行函数声明报错。",
+      "if 条件后误加分号，导致分支体无条件执行。"
+    ],
+    "bad_example": "#include <stdio.h>\nint main(void) {\n    int x = 10\n    printf(\"%d\\n\", x);\n    return 0;\n}",
+    "good_example": "#include <stdio.h>\nint main(void) {\n    int x = 10;\n    printf(\"%d\\n\", x);\n    return 0;\n}",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "c-syntax-c1",
+        "prompt": "预测下面这段 C 代码的输出（注意 if 后面的分号！）：",
+        "code": "#include <stdio.h>\nint main(void) {\n    int x = 0;\n    if (x > 5);\n        printf(\"printed\\n\");\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "printed",
+        "choices": [
+          "编译失败",
+          "什么也不输出",
+          "输出 printed",
+          "运行时崩溃"
+        ],
+        "correct_choice": 2,
+        "explanation": "if (x > 5); 中的分号构成空语句，printf 不在 if 控制范围内，因此无论条件真假都会输出 printed。"
+      }
+    ]
+  },
+  {
+    "id": "c-types",
+    "language": "C",
+    "knowledge_point": "C:Types",
+    "title": "整数除法、类型提升与溢出",
+    "summary": "两个整数相除结果仍是整数（向零截断）；char/short 运算时会自动提升为 int，大数相乘需注意 int 溢出。",
+    "intuition": "1 / 2 在 C 里是 0 而不是 0.5，至少要让一边成为浮点（1.0 / 2 或 (double)a / b）。",
+    "common_pitfalls": [
+      "用 int / int 计算平均值丢掉小数部分。",
+      "用 32 位 int 存放 10^5 * 10^5 导致有符号整数溢出。"
+    ],
+    "bad_example": "double avg = (3 + 4) / 2; // 结果是 3.0 而不是 3.5",
+    "good_example": "double avg = (3 + 4) / 2.0; // 结果是 3.5",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-syntax"],
+    "challenges": [
+      {
+        "id": "c-types-c1",
+        "prompt": "预测下面 C 程序的输出：",
+        "code": "#include <stdio.h>\nint main(void) {\n    double a = 5 / 2;\n    double b = 5 / 2.0;\n    printf(\"%.1f %.1f\\n\", a, b);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "2.0 2.5",
+        "choices": [
+          "2.5 2.5",
+          "2.0 2.5",
+          "2.0 2.0",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "5 / 2 先做整数除法得到 2 再赋值给 double 变成 2.0；5 / 2.0 触发浮点除法得到 2.5。"
+      }
+    ]
+  },
+  {
+    "id": "c-pointers",
+    "language": "C",
+    "knowledge_point": "C:Pointers",
+    "title": "指针、取址与解引用（Pointers）",
+    "summary": "指针保存变量的内存地址：&x 取地址，*p 访问所指对象；在函数中修改调用方变量必须传入指针。",
+    "intuition": "指针像一张写着门牌号的纸条：改纸条上的地址不会动原来的房子，通过 *p 进门装修才会改变原变量。",
+    "common_pitfalls": [
+      "解引用未初始化的野指针或 NULL 指针导致段错误。",
+      "把 int 值直接赋给 int* 指针（incompatible pointer type）。"
+    ],
+    "bad_example": "void set_zero(int x) { x = 0; } // 只改了形参副本",
+    "good_example": "void set_zero(int *x) { *x = 0; } // 通过指针修改原变量",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-types"],
+    "challenges": [
+      {
+        "id": "c-pointers-c1",
+        "prompt": "预测下面 C 程序的输出：",
+        "code": "#include <stdio.h>\nvoid add_ten(int *p) { *p += 10; }\nint main(void) {\n    int v = 5;\n    add_ten(&v);\n    printf(\"%d\\n\", v);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "15",
+        "choices": [
+          "5",
+          "15",
+          "编译失败",
+          "运行时段错误"
+        ],
+        "correct_choice": 1,
+        "explanation": "传入 &v 后，add_ten 通过 *p += 10 直接修改了主函数里的 v，因此输出 15。"
+      }
+    ]
+  },
+  {
+    "id": "c-memory",
+    "language": "C",
+    "knowledge_point": "C:MemoryManagement",
+    "title": "栈内存与堆内存（malloc / free）",
+    "summary": "局部变量位于栈上，函数返回即销毁；动态分配的堆内存（malloc/calloc）必须检查非 NULL 并在用完后成对 free。",
+    "intuition": "千万不要返回指向局部数组的指针——函数一返回，那块栈空间就被回收了。",
+    "common_pitfalls": [
+      "malloc 忘记乘以 sizeof(T)，只分配了字节数而非元素数。",
+      "重复 free 同一指针或释放后继续读写（Use-After-Free）。"
+    ],
+    "bad_example": "int *p = malloc(10); // 只分配了 10 字节，而非 10 个 int",
+    "good_example": "int *p = malloc(10 * sizeof(*p));\nif (p != NULL) {\n    /* 使用 p */\n    free(p);\n}",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-pointers"],
+    "challenges": [
+      {
+        "id": "c-memory-c1",
+        "prompt": "预测下面使用 calloc 的 C 程序输出：",
+        "code": "#include <stdio.h>\n#include <stdlib.h>\nint main(void) {\n    int *arr = calloc(3, sizeof(int));\n    arr[1] = 7;\n    printf(\"%d %d %d\\n\", arr[0], arr[1], arr[2]);\n    free(arr);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "0 7 0",
+        "choices": [
+          "0 7 0",
+          "7 7 7",
+          "编译失败",
+          "输出随机垃圾值"
+        ],
+        "correct_choice": 0,
+        "explanation": "calloc 会把分配的堆内存全部清零，因此 arr[0] 和 arr[2] 都是 0，输出 0 7 0。"
+      }
+    ]
+  },
+  {
+    "id": "c-arrays",
+    "language": "C",
+    "knowledge_point": "C:Arrays",
+    "title": "数组边界与退化为指针（Arrays）",
+    "summary": "长度为 N 的数组合法下标是 0..N-1；数组作为函数参数传递时会退化为首元素指针，必须额外传入长度参数。",
+    "intuition": "在被调函数里写 sizeof(arr) 得到的是指针本身的大小（通常 8 字节），而不是整个数组的字节数。",
+    "common_pitfalls": [
+      "循环条件写成 i <= n 访问了 arr[n] 越界。",
+      "在函数形参 int arr[] 中用 sizeof(arr)/sizeof(arr[0]) 计算长度。"
+    ],
+    "bad_example": "int sum(int a[], int n) {\n    int s = 0;\n    for (int i = 0; i <= n; i++) s += a[i]; // 越界!\n    return s;\n}",
+    "good_example": "int sum(const int a[], int n) {\n    int s = 0;\n    for (int i = 0; i < n; i++) s += a[i];\n    return s;\n}",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-pointers"],
+    "challenges": [
+      {
+        "id": "c-arrays-c1",
+        "prompt": "预测下面 C 程序的输出：",
+        "code": "#include <stdio.h>\nint main(void) {\n    int a[4] = {10, 20, 30, 40};\n    int *p = a + 1;\n    printf(\"%d %d\\n\", p[0], p[2]);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "20 40",
+        "choices": [
+          "10 30",
+          "20 40",
+          "20 30",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "p = a + 1 指向 a[1]（20），p[2] 等价于 *(p + 2) 即 a[3]（40）。"
+      }
+    ]
+  },
+  {
+    "id": "c-strings",
+    "language": "C",
+    "knowledge_point": "C:Strings",
+    "title": "以 '\\0' 结尾的 C 字符串（Strings）",
+    "summary": "C 字符串是以空字符 '\\0' 结尾的 char 数组，存储长度为 L 的字符串至少需要 L + 1 字节；比较内容必须用 strcmp 而非 ==。",
+    "intuition": "s1 == s2 比较的是两个地址是否相同，而不是字符内容是否相等。",
+    "common_pitfalls": [
+      "为长度为 5 的字符串只分配 char buf[5]，漏算结尾 '\\0'。",
+      "直接用 s1 == s2 比较两个字符串内容。"
+    ],
+    "bad_example": "char s[3] = \"abc\"; // 没有留出 '\\0' 的空间",
+    "good_example": "char s[4] = \"abc\"; // 3 个字符 + 1 个 '\\0'",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-arrays"],
+    "challenges": [
+      {
+        "id": "c-strings-c1",
+        "prompt": "预测下面 C 程序的输出：",
+        "code": "#include <stdio.h>\n#include <string.h>\nint main(void) {\n    char s[] = \"hello\";\n    printf(\"%zu %zu\\n\", strlen(s), sizeof(s));\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "5 6",
+        "choices": [
+          "5 5",
+          "5 6",
+          "6 6",
+          "6 5"
+        ],
+        "correct_choice": 1,
+        "explanation": "strlen 不含末尾 '\\0' 返回 5，而 sizeof(s) 包含末尾 '\\0' 返回 6。"
+      }
+    ]
+  },
+  {
+    "id": "c-functions",
+    "language": "C",
+    "knowledge_point": "C:Functions",
+    "title": "函数原型声明、链接与作用域",
+    "summary": "在调用函数之前应先提供函数原型或定义；只声明未实现会在链接期触发 undefined reference。",
+    "intuition": "编译阶段把每个 .c 翻译成目标文件，链接阶段才把跨文件函数调用拼在一起；漏写实现或函数名拼错都会在链接阶段暴露。",
+    "common_pitfalls": [
+      "忘记包含头文件或前置原型，触发 implicit declaration 错误。",
+      "声明了 helper() 却没有定义函数体，导致链接失败。"
+    ],
+    "bad_example": "int helper(int x); // 声明了但未定义\nint main(void) { return helper(1); } // 链接错误",
+    "good_example": "int helper(int x) { return x + 1; }\nint main(void) { return helper(1) - 2; }",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-syntax"],
+    "challenges": [
+      {
+        "id": "c-func-c1",
+        "prompt": "下面代码只声明了 compute 却没有定义它，构建时会发生什么？",
+        "code": "#include <stdio.h>\nint compute(int x);\nint main(void) {\n    printf(\"%d\\n\", compute(3));\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 0",
+          "编译/链接失败（undefined reference to compute）",
+          "输出 3",
+          "运行时段错误"
+        ],
+        "correct_choice": 1,
+        "explanation": "语法检查可通过，但链接阶段找不到 compute 的符号定义，必然报错 undefined reference。"
+      }
+    ]
+  },
+  {
+    "id": "c-io",
+    "language": "C",
+    "knowledge_point": "C:InputOutput",
+    "title": "printf / scanf 格式说明符与取址",
+    "summary": "scanf 读取普通标量变量时必须传入地址（如 &n），而读取字符串数组名时不需要 &；格式符必须与参数类型严格匹配。",
+    "intuition": "对 int 用 %d，对 long long 用 %lld，对 double 在 scanf 中必须用 %lf。",
+    "common_pitfalls": [
+      "写 scanf(\"%d\", n) 漏掉 & 导致段错误。",
+      "读取 double 时写成 scanf(\"%f\", &d) 导致读入垃圾值。"
+    ],
+    "bad_example": "int n;\nscanf(\"%d\", n); // 缺少 &",
+    "good_example": "int n = 0;\nif (scanf(\"%d\", &n) == 1) {\n    printf(\"%d\\n\", n);\n}",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-pointers"],
+    "challenges": [
+      {
+        "id": "c-io-c1",
+        "prompt": "标准输入为 `12 30` 时，预测下面程序的输出：",
+        "code": "#include <stdio.h>\nint main(void) {\n    int a = 0, b = 0;\n    int read = scanf(\"%d %d\", &a, &b);\n    printf(\"read=%d sum=%d\\n\", read, a + b);\n    return 0;\n}\n",
+        "stdin": "12 30\n",
+        "expected_behavior": "output",
+        "expected_output": "read=2 sum=42",
+        "choices": [
+          "read=1 sum=42",
+          "read=2 sum=42",
+          "read=42 sum=42",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "scanf 返回成功匹配的输入项个数（2），a + b 为 42。"
+      }
+    ]
+  }
+]

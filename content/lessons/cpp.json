@@ -1,0 +1,282 @@
+[
+  {
+    "id": "cpp-references",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:References",
+    "title": "左值引用、右值与 const 引用（References）",
+    "summary": "引用是已有对象的别名，必须在声明时绑定且不可改绑；非 const 左值引用不能绑定临时值（右值），但 const T& 可以。",
+    "intuition": "把 T& 看作必须绑定到「有名字的变量」的别名；只读传大对象（如 std::string / std::vector）时优先用 const T& 避免拷贝。",
+    "common_pitfalls": [
+      "把字面量或表达式结果传给接收 int& 的函数（cannot bind non-const lvalue reference to rvalue）。",
+      "声明引用变量却不初始化。"
+    ],
+    "bad_example": "void show(std::string& s) { std::cout << s; }\nint main() { show(std::string(\"hi\")); } // 临时值不能绑定非 const 引用",
+    "good_example": "void show(const std::string& s) { std::cout << s; }\nint main() { show(std::string(\"hi\")); }",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "cpp-ref-c1",
+        "prompt": "预测下面 C++ 代码的编译结果：",
+        "code": "#include <iostream>\nvoid bump(int& x) { x += 1; }\nint main() {\n    bump(10);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "正常退出无输出",
+          "编译失败（不能把右值 10 绑定到非 const 引用 int&）",
+          "输出 11",
+          "运行时异常"
+        ],
+        "correct_choice": 1,
+        "explanation": "10 是纯右值临时量，无法绑定到非 const 左值引用 int&，编译器会直接报错。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-pointers",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Pointers",
+    "title": "指针与 nullptr 安全习惯",
+    "summary": "现代 C++ 使用 nullptr 替代 NULL/0 表示空指针，避免重载决议把 NULL 误当成 int。",
+    "intuition": "能用引用或智能指针的地方尽量不用裸指针；必须使用裸指针时先判空再解引用。",
+    "common_pitfalls": [
+      "把 NULL 传入同时有 f(int) 和 f(int*) 重载的函数引起歧义。",
+      "野指针解引用导致段错误。"
+    ],
+    "bad_example": "int* p;\n*p = 3; // 未初始化野指针",
+    "good_example": "int v = 0;\nint* p = &v;\n*p = 3;",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": [],
+    "challenges": [
+      {
+        "id": "cpp-ptr-c1",
+        "prompt": "预测下面重载函数调用的输出：",
+        "code": "#include <iostream>\nvoid pick(int) { std::cout << \"int\\n\"; }\nvoid pick(const int*) { std::cout << \"ptr\\n\"; }\nint main() {\n    pick(nullptr);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "ptr",
+        "choices": [
+          "输出 int",
+          "输出 ptr",
+          "编译歧义",
+          "运行时异常"
+        ],
+        "correct_choice": 1,
+        "explanation": "nullptr 具有独立的 std::nullptr_t 类型，精确匹配指针重载 pick(const int*)。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-const",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:ConstCorrectness",
+    "title": "常量正确性与 const 成员函数",
+    "summary": "通过 const 对象或 const 引用只能调用标记了 const 的成员函数；只读查询方法都应加上 const 修饰。",
+    "intuition": "如果一个 getter 没写 const，把它传进 const T& 函数后就会突然调不动。",
+    "common_pitfalls": [
+      "忘记在只读成员函数参数列表后写 const。",
+      "尝试通过 const 引用修改成员变量。"
+    ],
+    "bad_example": "struct Box { int v; int get() { return v; } };\nint read(const Box& b) { return b.get(); } // 编译失败",
+    "good_example": "struct Box { int v; int get() const { return v; } };\nint read(const Box& b) { return b.get(); }",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-references"],
+    "challenges": [
+      {
+        "id": "cpp-const-c1",
+        "prompt": "预测下面 C++ 代码的编译结果：",
+        "code": "#include <iostream>\nstruct Counter {\n    int n = 3;\n    int value() { return n; }\n};\nint main() {\n    const Counter c;\n    std::cout << c.value() << '\\n';\n}\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 3",
+          "编译失败（const 对象不能调用非 const 成员函数 value）",
+          "输出 0",
+          "运行时异常"
+        ],
+        "correct_choice": 1,
+        "explanation": "c 是 const Counter，而 value() 未声明为 const 成员函数，编译器会拒绝调用。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-templates",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Templates",
+    "title": "函数模板与类型推导（Templates）",
+    "summary": "函数模板在调用点根据实参推导模板类型；两个参数同为 T 且实参类型不同时推导失败，需显式指定模板参数或使用两个模板参数。",
+    "intuition": "模板错误信息往往很长，阅读时优先看第一条实例化错误和 required from here 指向的调用点。",
+    "common_pitfalls": [
+      "调用 std::max(1, 2.5) 触发模板参数 T 推导冲突（int vs double）。",
+      "把模板实现放到单独的 .cpp 文件中导致链接期找不到符号。"
+    ],
+    "bad_example": "template <typename T> T my_max(T a, T b) { return a > b ? a : b; }\nint main() { auto m = my_max(1, 2.5); } // 推导冲突",
+    "good_example": "template <typename T> T my_max(T a, T b) { return a > b ? a : b; }\nint main() { auto m = my_max<double>(1, 2.5); }",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-references"],
+    "challenges": [
+      {
+        "id": "cpp-tpl-c1",
+        "prompt": "预测下面代码的编译或运行结果：",
+        "code": "#include <iostream>\ntemplate <typename T>\nT add(T a, T b) { return a + b; }\nint main() {\n    std::cout << add<double>(2, 1.5) << '\\n';\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "3.5",
+        "choices": [
+          "编译失败（类型不匹配）",
+          "输出 3",
+          "输出 3.5",
+          "输出 2"
+        ],
+        "correct_choice": 2,
+        "explanation": "显式指定模板实参 <double> 后，2 隐式转换为 double(2.0)，相加输出 3.5。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-stl",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Stl",
+    "title": "STL 容器与迭代器失效（vector / map / sort）",
+    "summary": "优先使用 std::vector、std::string 和 <algorithm>；注意向 vector push_back 可能导致扩容，使旧的引用与迭代器失效。",
+    "intuition": "std::vector::at(i) 带越界检查会抛异常，而 v[i] 不检查越界；使用容器前记得包含对应头文件并写 std:: 前缀。",
+    "common_pitfalls": [
+      "忘记 #include <algorithm> 或 #include <vector>。",
+      "在 range-for 遍历 vector 的同时往里 push_back 触发迭代器失效。"
+    ],
+    "bad_example": "std::vector<int> v = {3, 1, 2};\nsort(v.begin(), v.end()); // 缺少 std:: 与 <algorithm>",
+    "good_example": "#include <algorithm>\n#include <vector>\nstd::vector<int> v = {3, 1, 2};\nstd::sort(v.begin(), v.end());",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-templates"],
+    "challenges": [
+      {
+        "id": "cpp-stl-c1",
+        "prompt": "预测下面使用 std::vector 和 std::sort 的输出：",
+        "code": "#include <algorithm>\n#include <iostream>\n#include <vector>\nint main() {\n    std::vector<int> v = {4, 1, 3, 2};\n    std::sort(v.begin(), v.end());\n    std::cout << v.front() << ' ' << v.back() << '\\n';\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "1 4",
+        "choices": [
+          "4 2",
+          "1 4",
+          "4 1",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "std::sort 默认升序排序得到 {1, 2, 3, 4}，front() 为 1，back() 为 4。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-oop",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Oop",
+    "title": "类、构造初始化列表与多态虚函数",
+    "summary": "class 成员默认 private，struct 默认 public；通过基类指针实现多态必须在基类方法上加 virtual，并给多态基类提供虚析构函数。",
+    "intuition": "没有 virtual 时，C++ 按指针的静态类型决定调用哪个函数（早绑定），而不是实际对象的动态类型。",
+    "common_pitfalls": [
+      "基类函数未加 virtual，导致派生类覆写未生效。",
+      "忘记在基类写 virtual ~Base() = default;。"
+    ],
+    "bad_example": "struct Base { void f() {} };\nstruct Sub : Base { void f() override {} }; // 非虚函数不能 override",
+    "good_example": "struct Base { virtual void f() {} virtual ~Base() = default; };\nstruct Sub : Base { void f() override {} };",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-const"],
+    "challenges": [
+      {
+        "id": "cpp-oop-c1",
+        "prompt": "预测下面未加 virtual 时的输出：",
+        "code": "#include <iostream>\nstruct Base { void name() const { std::cout << \"Base\\n\"; } };\nstruct Sub : Base { void name() const { std::cout << \"Sub\\n\"; } };\nint main() {\n    Sub s;\n    const Base& ref = s;\n    ref.name();\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "Base",
+        "choices": [
+          "输出 Sub",
+          "输出 Base",
+          "编译失败",
+          "输出 Base 和 Sub"
+        ],
+        "correct_choice": 1,
+        "explanation": "Base::name 未声明为 virtual，通过 Base& 调用时按静态类型静态绑定到 Base::name，输出 Base。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-raii",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:MemoryManagement",
+    "title": "RAII 与智能指针（unique_ptr）",
+    "summary": "C++ 通过对象析构函数自动管理资源（RAII）；优先使用 std::unique_ptr 和 std::make_unique，避免裸 new/delete 引发内存泄漏。",
+    "intuition": "std::unique_ptr 独占所有权不可拷贝，只能 std::move 转移；离开作用域时自动释放堆内存，即使中途抛异常也不泄漏。",
+    "common_pitfalls": [
+      "尝试直接拷贝 std::unique_ptr（编译报错：copy constructor is deleted）。",
+      "用 new[] 分配却用 delete 而非 delete[]。"
+    ],
+    "bad_example": "auto a = std::make_unique<int>(5);\nauto b = a; // 编译错误：unique_ptr 不可拷贝",
+    "good_example": "auto a = std::make_unique<int>(5);\nauto b = std::move(a);",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-pointers", "cpp-oop"],
+    "challenges": [
+      {
+        "id": "cpp-raii-c1",
+        "prompt": "预测下面使用 std::unique_ptr 移动后的输出：",
+        "code": "#include <iostream>\n#include <memory>\nint main() {\n    auto a = std::make_unique<int>(42);\n    auto b = std::move(a);\n    std::cout << (a == nullptr ? \"null\" : \"non-null\") << ' ' << *b << '\\n';\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "null 42",
+        "choices": [
+          "编译失败",
+          "non-null 42",
+          "null 42",
+          "运行时段错误"
+        ],
+        "correct_choice": 2,
+        "explanation": "std::move 后所有权转移给 b，原 unique_ptr a 变为空指针 nullptr，因此输出 null 42。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-exceptions",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Exceptions",
+    "title": "异常抛出与按 const 引用捕获",
+    "summary": "使用 throw 抛出标准异常（如 std::out_of_range），并在 catch 中按 const 引用捕获（const std::exception& e），避免对象切片。",
+    "intuition": "vector::at() 越界时会抛出 std::out_of_range，若没有捕获会导致程序调用 std::terminate 异常退出。",
+    "common_pitfalls": [
+      "catch (std::exception e) 按值捕获导致派生异常信息被切片。",
+      "未捕获 vector::at 或 stoi 抛出的异常。"
+    ],
+    "bad_example": "std::vector<int> v{1};\nint x = v.at(5); // 未捕获 std::out_of_range",
+    "good_example": "try {\n    std::vector<int> v{1};\n    int x = v.at(5);\n    (void)x;\n} catch (const std::out_of_range& e) {\n    std::cout << \"caught\\n\";\n}",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-stl"],
+    "challenges": [
+      {
+        "id": "cpp-exc-c1",
+        "prompt": "预测下面代码的输出：",
+        "code": "#include <iostream>\n#include <stdexcept>\n#include <vector>\nint main() {\n    std::vector<int> v{10, 20};\n    try {\n        std::cout << v.at(5) << '\\n';\n    } catch (const std::out_of_range&) {\n        std::cout << \"out_of_range\\n\";\n    }\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "out_of_range",
+        "choices": [
+          "输出 0",
+          "输出 out_of_range",
+          "程序崩溃退出",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "v.at(5) 越界抛出 std::out_of_range，被 catch 块捕获并打印 out_of_range。"
+      }
+    ]
+  }
+]

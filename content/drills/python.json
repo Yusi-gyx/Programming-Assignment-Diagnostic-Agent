@@ -1,0 +1,116 @@
+[
+  {
+    "id": "drill-py-syntax-01",
+    "language": "Python",
+    "knowledge_point": "Python:Syntax",
+    "title": "修复函数定义缺失冒号（SyntaxError）",
+    "difficulty": "easy",
+    "prompt": "读取一个整数 n，输出 `n * 3`。",
+    "starter_code": "def triple(n)\n    return n * 3\n\nn = int(input().strip())\nprint(triple(n))\n",
+    "reference_solution": "def triple(n):\n    return n * 3\n\nn = int(input().strip())\nprint(triple(n))\n",
+    "test_cases": [
+      { "name": "basic", "input": "4\n", "expected_output": "12" },
+      { "name": "neg", "input": "-3\n", "expected_output": "-9" }
+    ],
+    "hints": [
+      "Python 的 `def`、`if`、`for` 语句头结尾必须带冒号。",
+      "检查第 1 行 `def triple(n)`。",
+      "在 `def triple(n)` 末尾加上 `:`。"
+    ]
+  },
+  {
+    "id": "drill-py-indentation-01",
+    "language": "Python",
+    "knowledge_point": "Python:Indentation",
+    "title": "修复循环中错误缩进的提前 return",
+    "difficulty": "easy",
+    "prompt": "读取一行空格分隔的整数，若列表中包含偶数输出 `YES`，否则输出 `NO`。",
+    "starter_code": "def has_even(nums):\n    for x in nums:\n        if x % 2 == 0:\n            return True\n        return False\n\nnums = [int(t) for t in input().split()]\nprint(\"YES\" if has_even(nums) else \"NO\")\n",
+    "reference_solution": "def has_even(nums):\n    for x in nums:\n        if x % 2 == 0:\n            return True\n    return False\n\nnums = [int(t) for t in input().split()]\nprint(\"YES\" if has_even(nums) else \"NO\")\n",
+    "test_cases": [
+      { "name": "second_even", "input": "1 2 3\n", "expected_output": "YES" },
+      { "name": "all_odd", "input": "1 3 5\n", "expected_output": "NO" }
+    ],
+    "hints": [
+      "注意函数是不是在检查完第一个元素后就提前返回了？",
+      "观察 `return False` 的缩进层级。",
+      "把 `return False` 向左减少一层缩进，放到 `for` 循环外部。"
+    ]
+  },
+  {
+    "id": "drill-py-types-01",
+    "language": "Python",
+    "knowledge_point": "Python:Types",
+    "title": "将 input() 字符串转为整数后再求和",
+    "difficulty": "easy",
+    "prompt": "读取两行各一个整数，输出它们的数学之和。",
+    "starter_code": "a = input().strip()\nb = input().strip()\nprint(a + b)\n",
+    "reference_solution": "a = int(input().strip())\nb = int(input().strip())\nprint(a + b)\n",
+    "test_cases": [
+      { "name": "sum", "input": "12\n30\n", "expected_output": "42" },
+      { "name": "single_digit", "input": "3\n4\n", "expected_output": "7" }
+    ],
+    "hints": [
+      "`input()` 始终返回字符串，字符串 `+` 做的是拼接而不是加法。",
+      "查看 `a` 和 `b` 的读取与 `a + b`。",
+      "用 `int(...)` 将 `a` 和 `b` 转为整数后再相加。"
+    ]
+  },
+  {
+    "id": "drill-py-ds-01",
+    "language": "Python",
+    "knowledge_point": "Python:DataStructures",
+    "title": "修复二维列表共享行引用陷阱",
+    "difficulty": "medium",
+    "prompt": "输入 n（如 2），创建一个 n×n 零矩阵并将主对角线元素设为 1，按行空格分隔输出。",
+    "starter_code": "n = int(input().strip())\ngrid = [[0] * n] * n\nfor i in range(n):\n    grid[i][i] = 1\nfor row in grid:\n    print(\" \".join(str(x) for x in row))\n",
+    "reference_solution": "n = int(input().strip())\ngrid = [[0] * n for _ in range(n)]\nfor i in range(n):\n    grid[i][i] = 1\nfor row in grid:\n    print(\" \".join(str(x) for x in row))\n",
+    "test_cases": [
+      { "name": "n2", "input": "2\n", "expected_output": "1 0\n0 1" },
+      { "name": "n3", "input": "3\n", "expected_output": "1 0 0\n0 1 0\n0 0 1" }
+    ],
+    "hints": [
+      "`[[0] * n] * n` 会让每一行指向同一个列表对象，改一行相当于改所有行。",
+      "查看 `grid = [[0] * n] * n` 这一行。",
+      "改用列表推导式：`grid = [[0] * n for _ in range(n)]`。"
+    ]
+  },
+  {
+    "id": "drill-py-functions-01",
+    "language": "Python",
+    "knowledge_point": "Python:Functions",
+    "title": "消除可变默认参数造成的跨调用污染",
+    "difficulty": "medium",
+    "prompt": "读取两行单词，分别调用 `wrap(word)` 得到单元素列表并输出两次返回列表的长度（空格分隔，应恒为 `1 1`）。",
+    "starter_code": "def wrap(item, bucket=[]):\n    bucket.append(item)\n    return bucket\n\na = input().strip()\nb = input().strip()\nprint(len(wrap(a)), len(wrap(b)))\n",
+    "reference_solution": "def wrap(item, bucket=None):\n    if bucket is None:\n        bucket = []\n    bucket.append(item)\n    return bucket\n\na = input().strip()\nb = input().strip()\nprint(len(wrap(a)), len(wrap(b)))\n",
+    "test_cases": [
+      { "name": "two_words", "input": "foo\nbar\n", "expected_output": "1 1" },
+      { "name": "same_word", "input": "x\nx\n", "expected_output": "1 1" }
+    ],
+    "hints": [
+      "Python 函数默认参数只在定义时创建一次，多次调用共享同一个列表对象。",
+      "查看 `def wrap(item, bucket=[]):`。",
+      "把默认参数改为 `bucket=None`，并在函数内 `if bucket is None: bucket = []`。"
+    ]
+  },
+  {
+    "id": "drill-py-exceptions-01",
+    "language": "Python",
+    "knowledge_point": "Python:Exceptions",
+    "title": "安全处理除零异常（ZeroDivisionError）",
+    "difficulty": "easy",
+    "prompt": "读取两个整数 a 和 b，输出整数商 `a // b`；若 b 为 0 则输出 `DIV_ZERO`。",
+    "starter_code": "a, b = map(int, input().split())\nprint(a // b)\n",
+    "reference_solution": "a, b = map(int, input().split())\nif b == 0:\n    print(\"DIV_ZERO\")\nelse:\n    print(a // b)\n",
+    "test_cases": [
+      { "name": "normal", "input": "10 3\n", "expected_output": "3" },
+      { "name": "zero", "input": "10 0\n", "expected_output": "DIV_ZERO" }
+    ],
+    "hints": [
+      "当 `b == 0` 时，直接执行 `a // b` 会抛出 `ZeroDivisionError` 异常。",
+      "检查 `print(a // b)` 前是否做了零值判断或异常捕获。",
+      "判断 `if b == 0: print(\"DIV_ZERO\")`（或 `try ... except ZeroDivisionError:`）。"
+    ]
+  }
+]
