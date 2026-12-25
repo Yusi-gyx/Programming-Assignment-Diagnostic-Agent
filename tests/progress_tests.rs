@@ -211,7 +211,8 @@ fn test_cooperative_cancellation_in_batch() {
     }
 
     let compiler = CompilerTool::new();
-    let program = std::env::temp_dir().join("pada_cancel_test");
+    let program =
+        std::env::temp_dir().join(format!("pada_cancel_test{}", std::env::consts::EXE_SUFFIX));
     compiler
         .compile_file(&fixture("runner/io_program.rs"), Some(&program))
         .unwrap();

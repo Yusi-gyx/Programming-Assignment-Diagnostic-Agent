@@ -227,7 +227,9 @@ fn check_root_cause_logic(
     manifest: &Manifest,
 ) -> (bool, String, Vec<pada::models::TestResult>) {
     let temp = tempfile::tempdir().expect("创建临时目录失败");
-    let binary = temp.path().join("submission.bin");
+    let binary = temp
+        .path()
+        .join(format!("submission{}", std::env::consts::EXE_SUFFIX));
     let output = compiler
         .compile_file(&dir.join("submission.rs"), Some(&binary))
         .expect("rustc 执行失败");
@@ -492,7 +494,9 @@ fn check_progress_logic(
     before_tests: &[pada::models::TestResult],
 ) -> (bool, String) {
     let temp = tempfile::tempdir().expect("创建临时目录失败");
-    let binary = temp.path().join("solution.bin");
+    let binary = temp
+        .path()
+        .join(format!("solution{}", std::env::consts::EXE_SUFFIX));
     let output = compiler
         .compile_file(&dir.join("solution.rs"), Some(&binary))
         .expect("rustc 执行失败");

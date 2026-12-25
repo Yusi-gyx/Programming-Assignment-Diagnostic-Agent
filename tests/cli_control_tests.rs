@@ -245,7 +245,7 @@ fn recheck_prints_deterministic_round_diff() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn slash_menu_updates_before_enter_is_pressed() {
     let temp = tempfile::tempdir().unwrap();
     let problem = temp.path().join("problem.md");

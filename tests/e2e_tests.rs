@@ -33,7 +33,8 @@ fn fixture(relative: &str) -> PathBuf {
 /// 编译 fixture 到临时二进制，返回路径
 fn compile_fixture(fixture_path: &str, tag: &str) -> PathBuf {
     let compiler = CompilerTool::new();
-    let out = std::env::temp_dir().join(format!("pada_e2e_{}", tag));
+    let out =
+        std::env::temp_dir().join(format!("pada_e2e_{}{}", tag, std::env::consts::EXE_SUFFIX));
     compiler
         .compile_file(&fixture(fixture_path), Some(&out))
         .expect("编译 fixture 失败");

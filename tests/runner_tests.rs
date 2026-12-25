@@ -25,7 +25,11 @@ fn fixture(relative: &str) -> PathBuf {
 /// 不同测试使用不同 `tag`，避免并行测试时输出路径冲突。
 fn compile_io_program(tag: &str) -> PathBuf {
     let compiler = CompilerTool::new();
-    let out = std::env::temp_dir().join(format!("pada_test_io_{}", tag));
+    let out = std::env::temp_dir().join(format!(
+        "pada_test_io_{}{}",
+        tag,
+        std::env::consts::EXE_SUFFIX
+    ));
     compiler
         .compile_file(&fixture("runner/io_program.rs"), Some(&out))
         .expect("编译 io_program 失败，请先实现 CompilerTool::compile_file");
@@ -34,7 +38,7 @@ fn compile_io_program(tag: &str) -> PathBuf {
 
 fn compile_program(fixture_path: &str, tag: &str) -> PathBuf {
     let compiler = CompilerTool::new();
-    let out = std::env::temp_dir().join(format!("pada_test_{tag}"));
+    let out = std::env::temp_dir().join(format!("pada_test_{tag}{}", std::env::consts::EXE_SUFFIX));
     compiler
         .compile_file(&fixture(fixture_path), Some(&out))
         .expect("编译运行器 fixture 失败");
@@ -70,7 +74,9 @@ fn test_run_program_empty_input() {
 fn runner_caps_output_without_blocking_the_child() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("large_output.rs");
-    let program = temp.path().join("large_output");
+    let program = temp
+        .path()
+        .join(format!("large_output{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(
         &source,
         "fn main() { for _ in 0..10_000 { print!(\"x\"); } }",

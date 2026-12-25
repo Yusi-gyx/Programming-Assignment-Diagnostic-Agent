@@ -59,7 +59,10 @@ fn test_data_structures_basic_usage() {
 fn test_full_flow_valid_program() {
     // 完整流程：编译合法程序 → 运行测试 → 全部通过
     let compiler = CompilerTool::new();
-    let program = std::env::temp_dir().join("pada_integration_valid");
+    let program = std::env::temp_dir().join(format!(
+        "pada_integration_valid{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     let compile_out = compiler
         .compile_file(&fixture("valid/hello.rs"), Some(&program))
         .unwrap();
@@ -83,7 +86,10 @@ fn test_full_flow_valid_program() {
 fn test_compile_then_run_workflow() {
     // 编译运行型程序 → 执行测试用例 → 验证结果一致性
     let compiler = CompilerTool::new();
-    let program = std::env::temp_dir().join("pada_integration_io");
+    let program = std::env::temp_dir().join(format!(
+        "pada_integration_io{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     compiler
         .compile_file(&fixture("runner/io_program.rs"), Some(&program))
         .unwrap();
@@ -104,7 +110,10 @@ fn test_compile_then_run_workflow() {
 
 #[test]
 fn real_logic_fixture_is_reported_as_logic_error() {
-    let program = std::env::temp_dir().join("pada_integration_off_by_one");
+    let program = std::env::temp_dir().join(format!(
+        "pada_integration_off_by_one{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     let compile = CompilerTool::new()
         .compile_file(&fixture("logic/off_by_one.rs"), Some(&program))
         .unwrap();
