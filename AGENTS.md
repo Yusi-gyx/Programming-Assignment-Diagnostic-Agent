@@ -27,23 +27,27 @@
 - 调用对应工具链做语法/编译检查、构建和目标发现
 - 解析编译错误并映射到**带语言归属**的知识点
 - 四种语言均可执行外部 stdin/stdout 用例，共用超时、取消、输出限制和沙箱层
-- 分层提示、诊断报告、自动生成边界测试、多轮提示交互、Markdown 报告导出
-- Rust 官方本地知识库（The Book、Rust Reference、rustc Error Index），诊断时离线检索并把权威资料推荐进 Level 3+ 提示
+- 诊断、分层提示（默认严格逐级隐藏 `DisclosureMode::Progressive`，可由 `--show-evidence`/`/evidence` 切换 `FullEvidence`）、诊断报告、自动生成边界测试、多轮提示交互、Markdown 报告导出
+- 进程内 `TutorSession` + 强类型 `SessionEvent` 架构：CLI 与本地 Web（HTTP SSE + `Last-Event-ID` + 带外 `/cancel` + CSRF 防护 + 模块化 `web/` ES2022 前端）共享单一事实来源
+- Rust 官方本地知识库（The Book、Rust Reference、rustc Error Index），诊断和概念学习时离线检索（BM25 + 同义词）并把权威资料推荐进 Level 3+ 提示
+- 面向编程新手的学习闭环：
+  - `pada learn`：34 篇多语言离线概念课（`content/lessons/*.json`）、错误码/关键词检索、真实工具链沙箱 Predict-the-Output 实验
+  - `pada notebook`：自动错题本（`<data_dir>/notebook/entries.json`），记录修复前后行级 diff、个人笔记、历史回填和 Markdown 导出
+  - `pada practice`：基于遗忘衰减与动态半衰期的间隔复习队列、28 道双验证离线微练习（`content/drills/*.json`）、隔离工作区判题与可选双验证 LLM 变式题
 
-以下 Agent 基础设施也属于 **V1 强制实现项**：
+以下 Agent 基础设施也属于强制实现项：
 
-- **R3 模型配置**：endpoint、API key、上下文长度、reasoning、价格、profile 切换
-- **R4 进度与打断**：长任务实时展示进度，并支持协作式取消
+- **R3 模型配置**：endpoint、API key（Unix `0600` 原子写入 + 主机变更保护）、上下文长度、reasoning、价格、profile 切换，以及 `[toolchain]` 与 `[budget]`（会话/周期/日/周）配置
+- **R4 进度与打断**：长任务实时展示进度，并支持协作式取消（CLI 非阻塞取消监听 + Web 带外 `/cancel`）
 - **R5 历史与轨迹**：保存、加载、回放会话及工具调用轨迹
-- **R6 Token 与成本**：统计每次调用、会话累计和历史累计用量，并支持预算中断
+- **R6 Token 与成本**：统计每次调用、会话累计和历史/按日/按周累计用量，并支持预算中断
 
-V2 再考虑：
+后续扩展方向：
 
-- 用户知识掌握模型与遗忘衰减（已有实验性实现）
-- 薄弱点识别
 - C/C++/Python 官方资料知识库（数据模型已预留）
+- 更多进阶学习路径与项目脚手架模板
 
-不要主动提前实现 V2，除非用户明确要求。不要扩展到 Java、JavaScript、Go 等其他语言。
+不要扩展到 Java、JavaScript、Go 等其他语言。
 
 ---
 
@@ -109,8 +113,7 @@ LLM 主要负责：
 知识点带语言命名空间（`Language` + 每语言知识点枚举），不得把 Rust 的
 Ownership/Borrowing 用于 C/C++/Python，反向亦然。
 
-确定性核心实现仍以 Rust 为主（项目自身代码）；确有收益时可使用 Python、Shell
-等辅助实现，但不得拆散核心确定性诊断逻辑。
+确定性核心实现以 Rust 为主；项目不再局限于纯 Rust 文件：本地 Web 前端采用模块化原生 ES2022 JS/CSS/HTML（`web/`，配合 `node --test` 单测），离线课程与微练习数据采用结构化 JSON（`content/`）并由 Python 静态校验脚本（`scripts/validate_content.py`）保障完整性，但不得拆散 Rust 侧核心确定性诊断与判题逻辑。
 
 不要自行下载编译器、解释器或学生项目依赖；工具不可用时返回明确的环境诊断，
 不得 panic。
@@ -124,29 +127,43 @@ Ownership/Borrowing 用于 C/C++/Python，反向亦然。
 ```text
 src/
 ├── lib.rs
-├── main.rs
+├── main.rs            # 极薄入口，仅委派至 cli::run()
+├── app/               # 进程内 TutorSession、强类型 SessionEvent、doctor 检查
+├── cli/               # CLI 参数解析、Raw TTY 补全、非阻塞取消、事件渲染
+├── web/               # 本地 HTTP/SSE 服务、CSRF 安全校验、REST API、静态资源嵌入
+├── learn/             # 多语言离线概念课目录、错误码/KB 融合与沙箱预测实验
+├── notebook/          # 自动错题本持久化、行级 diff、历史回填与 Markdown 导出
+├── practice/          # 间隔复习调度、离线微练习目录、隔离工作区与双验证沙箱
 ├── language.rs        # Language 枚举与确定性语言识别
 ├── languages/         # 语言后端（rust/c/cpp/python）
 ├── analysis/          # 解析、分类、提示、diff（语言无关入口 + 各语言解析器）
 ├── tools/             # compiler(rustc/cargo)、native(clang/gcc/cmake)、python、process、runner
-├── kb/                # Rust 官方知识库（同步、索引、检索）
+├── kb/                # Rust 官方知识库（同步、索引、BM25 检索）
 ├── agent/
 ├── memory/
 ├── config/
 ├── history/
 ├── telemetry/
 └── ...
+web/                   # 原生 ES2022 前端（index.html、styles.css、js/*.js、tests/*.test.mjs）
+content/               # 离线结构化课程（lessons/*.json）与微练习（drills/*.json）
+scripts/               # validate_content.py 等辅助校验脚本
 ```
 
 测试：
 
 ```text
 tests/
-├── compiler_tests.rs        # rustc/cargo（真实工具链，环境检测后跳过）
-├── native_compiler_tests.rs # clang/gcc/cmake（同上）
-├── python_tests.rs          # python3/pytest（同上）
-├── language_tests.rs        # 语言识别与歧义拒绝
-├── kb_tests.rs              # 知识库（固定小 fixture，不依赖公网）
+├── compiler_tests.rs              # rustc/cargo（真实工具链，环境检测后跳过）
+├── native_compiler_tests.rs       # clang/gcc/cmake（同上）
+├── python_tests.rs                # python3/pytest（同上）
+├── language_tests.rs              # 语言识别与歧义拒绝
+├── kb_tests.rs                    # 知识库（固定小 fixture，不依赖公网）
+├── progressive_disclosure_tests.rs# 默认严格逐级隐藏与 /evidence 切换
+├── web_tests.rs                   # SSE、Last-Event-ID、带外取消、CSRF 与伴学 API
+├── learn_tests.rs                 # 概念课与四语言沙箱实验
+├── notebook_tests.rs              # 错题自动采集、前后 diff、回填与导出
+├── practice_tests.rs              # 间隔复习与全部 28 道微练习真实双验证
 └── fixtures/
     ├── rust/   # 所有权、借用、Option、迭代器、Cargo 项目等
     ├── c/      # 语法、指针、可运行程序、失败用例、CMake 项目
@@ -156,8 +173,8 @@ tests/
 
 要求：
 
-- `main.rs` 只负责 CLI 初始化、配置读取、创建 Agent、启动工作流和结果输出
-- 不要把大量业务逻辑堆在 `main.rs`
+- `main.rs` 保持极薄入口，只调用 `cli::run()`
+- CLI 与 Web 共享 `app::TutorSession`，不要在 UI 层复制核心诊断/判题/提示逻辑
 - 模块职责应清晰
 - 语言相关逻辑应尽量与通用 Agent 逻辑分离，但避免无必要的复杂抽象
 

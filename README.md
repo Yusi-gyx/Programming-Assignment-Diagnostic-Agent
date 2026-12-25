@@ -1,10 +1,10 @@
-# PADA — 多语言编程作业诊断 Agent
+# PADA — 多语言编程学习诊断与伴学 Agent
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向编程学习的诊断 Agent，支持 **Rust、C、C++ 和 Python**，提供 CLI 和本地 Web 界面。它结合编译器/解释器错误、测试结果和可选的大模型分析，用分层提示帮助学习者理解代码为什么出错，以及需要补充哪些知识。
+PADA（Programming Assignment Diagnostic Agent）是一个面向编程新手的多语言诊断与学习伴侣，支持 **Rust、C、C++ 和 Python**，提供 CLI 和本地 Web 界面。它把作业诊断、**默认严格逐级隐藏的五级提示**、离线概念微课与预测实验（`learn`）、自动错题本（`notebook`）和间隔复习微练习（`practice`）连成完整学习闭环。
 
-对 Rust，PADA 还内置本地官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），诊断时离线推荐与当前错误相关的官方资料。
+对 Rust，PADA 还内置本地官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），诊断与学习时离线推荐与当前错误相关的官方资料。
 
-PADA 默认引导用户自行修改代码；只有最高提示等级才提供参考方案。
+PADA 默认引导用户自行修改代码；只有最高提示等级才提供参考方案，且绝不自动改写学生作业源码。
 
 > **平台兼容性：** 当前版本主要在 Linux/WSL2 环境中开发和验证，并非只能在 WSL2 中运行。macOS 和原生 Windows 尚未经过完整兼容性测试；部分终端取消和子进程管理行为可能存在差异。Windows 用户目前优先推荐使用 WSL2。
 
@@ -113,15 +113,18 @@ pada diagnose \
 - 解析 rustc/Cargo JSON、GCC/Clang 文本和 Python SyntaxError/IndentationError 的位置、错误码及帮助信息
 - 对错误分类并映射到**带语言命名空间**的知识点（Rust 的 Ownership 不会出现在 C/C++/Python 诊断中）
 - 运行原生测试（cargo test / ctest / pytest）和 stdin/stdout JSON 测试，四种语言共用超时、取消、输出限制和沙箱层
-- 提供五级教学提示，支持修改后的多轮重新诊断
-- `recheck` 展示已解决、新出现、仍存在的问题及测试状态变化
-- Rust 官方知识库：本地、离线、可追溯，Level 3+ 提示附带真实官方资料推荐
+- 提供**默认严格逐级隐藏**的五级教学提示（Level 1–3 按等级渐进披露证据，可随时通过 `--show-evidence` / `/evidence` 切换查看完整底层证据），支持修改后的多轮重新诊断
+- `recheck` 展示已解决、新出现、仍存在的问题及测试状态变化，并在问题修复时自动为错题本记录前后源码 diff
+- **概念学习与沙箱实验（`pada learn`）**：内置 34 篇 Rust/C/C++/Python 离线概念课，支持错误码/关键词检索、Rust 官方资料融合与真实工具链 Predict-the-Output 实验
+- **自动错题本（`pada notebook`）**：自动采集并去重作业错误，修复后生成前后行级 diff，支持个人笔记、历史回填与 Markdown 导出
+- **间隔复习与微练习（`pada practice`）**：结合遗忘衰减曲线生成到期复习队列，内置 28 道通过真实双验证的离线微练习，在隔离工作区判题并更新掌握度，可选生成双验证 LLM 变式题
+- Rust 官方知识库：本地、离线、可追溯（BM25 + 中英同义词），Level 3+ 提示与 Rust 概念课附带真实官方资料推荐
 - 可选接入 OpenAI Chat Completions 兼容模型，增强提示并生成边界测试
 - 导出 Markdown 报告，保存、恢复和回放诊断会话
-- 记录 Token 与成本，支持会话预算和跨会话预算
-- 为长任务显示阶段进度，并支持协作式取消
+- 记录 Token 与成本，支持会话预算、历史周期预算以及 `[budget]` 按日/按周预算限制
+- 为长任务显示阶段进度，并支持协作式取消（CLI 非阻塞监听 + Web 带外 `/cancel`）
 - 隔离学生代码并限制内存、进程数、运行时间和输出大小
-- 提供与 CLI 功能一致的本地 Web 界面
+- 提供由进程内 SSE 事件流驱动、带 CSRF 防护的模块化本地 Web 工作台
 
 基础编译、测试、分类和提示不依赖模型；未配置模型、未同步知识库时仍可正常使用。
 
@@ -133,15 +136,20 @@ pada diagnose \
 pada web
 ```
 
-然后访问 `http://127.0.0.1:7878`。Web 界面覆盖新诊断（含语言选择）、单文件/项目提交、导师会话、分层提示、自由追问、实时 `/` 命令候选、重新检查、测试、模型配置、历史、恢复、回放、导出、Token 用量、进度、取消和环境检查。右侧默认把诊断流渲染为错误卡片、阶段进度、状态消息、统计面板和 Markdown 代码块，也可以随时切换到“原始”视图查看完整 CLI 输出。标题栏的 `A− / px / A+` 控件可在 10–20 px 之间调整两种输出视图的字号，点击中间数值恢复默认值；偏好保存在浏览器本地。
+然后访问 `http://127.0.0.1:7878`。Web 服务与 CLI 共享同一进程内 `TutorSession` 引擎，通过 **HTTP SSE（`GET /api/sessions/{id}/events`，支持 `Last-Event-ID` 断线续传和心跳保活）** 实时推送结构化诊断卡片、阶段进度、模型流式输出和用量统计，并提供独立的 **带外 `POST /api/sessions/{id}/cancel`**，可随时打断卡住的编译或模型调用。
 
-诊断输出是流式显示的：会话运行期间，新输出以约 100 毫秒的粒度增量刷新，模型回复和工具进度会边生成边出现，而不是等待整段完成。页面右上角可以在浅色、深色和跟随系统三种主题之间切换；选择会保存在浏览器本地，下次打开时自动应用。
+工作台包含六个主要视图：
 
-“模型配置”打开可视化 Profile 面板，可从 DeepSeek、Ollama 或自定义 OpenAI 兼容接口预设开始，直接新增、编辑、删除和一键启用配置，并调整上下文、Reasoning、价格及高级输出上限。读取配置时不会把已保存的 API Key 返回浏览器；Key 输入留空表示保留，只有勾选“清除已保存的 Key”才会删除。Profile 切换对新会话生效，已经运行的会话保持启动时的配置。
+1. **作业诊断**：支持语言选择、单文件/项目提交、严格逐级隐藏 / 完整证据切换、实时 `/` 命令候选、自由追问、`/recheck` 差异与实时流式卡片；
+2. **概念学习（Learn）**：浏览 34 篇离线多语言概念课、按错误码检索，并在真实工具链沙箱中运行 Predict-the-Output 与自由实验；
+3. **错题本（Notebook）**：按语言/状态筛选自动收集的错题、查看修复前后 diff、保存个人笔记、从历史会话回填或导出 Markdown；
+4. **间隔练习（Practice）**：查看遗忘曲线推荐队列、直接挑选或开始微练习，在浏览器内编辑并在真实沙箱判题；
+5. **学习进度**：按语言查看知识点掌握度进度条与薄弱项；
+6. **历史与回放**：查看执行轨迹、回放报告或一键恢复历史会话。
 
-“高级 CLI 参数”入口接受除 `web`、`--data-dir` 和内部参数外的全部 PADA 参数，因此 CLI 新增能力不需要在 Web 端重新实现。浏览器中填写的路径是运行 PADA 服务的本机路径，不会上传文件。
+“模型配置”面板支持 DeepSeek、Ollama 及自定义 OpenAI 兼容预设的新增、编辑、删除与启用，并可同时配置 `[toolchain]` 默认编译器与 `[budget]` 预算上限。安全边界：页面无内联脚本（严格 CSP），所有写接口强制校验随机生成的 `X-PADA-Token`（CSRF）与同源请求头；读取配置绝不返回明文 API Key，变更 Endpoint 主机时拒绝静默沿用旧 Key。
 
-Web 服务默认只监听回环地址且没有身份认证。如果确实需要从其他设备访问，必须显式指定地址并确认风险：
+Web 服务默认只监听回环地址。如果确实需要从其他设备访问，必须显式指定地址并确认风险：
 
 ```bash
 pada web --bind 0.0.0.0:7878 --allow-remote
@@ -196,20 +204,23 @@ pada diagnose \
 
 程序需要正常退出，且 stdout 去除首尾空白后与 `expected_output` 完全一致。Cargo 多二进制项目运行外部测试时，还需用 `--bin <名称>` 指定目标；纯库项目只能运行自身的 Cargo 测试。
 
-### 五级提示
+### 五级提示与默认严格逐级隐藏
 
-| 等级 | 提示内容 |
-|---|---|
-| 1 | 错误类别 |
-| 2 | 错误位置 |
-| 3 | 相关知识点 |
-| 4 | 修改方向 |
-| 5 | 参考方案 |
+PADA 默认采用**严格逐级隐藏模式（`Progressive`）**，防止在低提示等级下泄露高层诊断细节：
 
-使用 `--hint <1-5>` 指定初始等级：
+| 等级 | 默认可见内容 | 默认隐藏内容 |
+|---|---|---|
+| 1 | 错误类别与失败用例数 | 文件/行号、错误码、失败用例名、原始报错、期望/实际输出 |
+| 2 | 文件位置、主位置源码行或失败用例名 | 错误码、知识点、官方资料、原始报错、期望/实际输出 |
+| 3 | 错误码、相关知识点、Rust 官方资料推荐 | 原始完整编译报错、期望/实际输出、运行时错误详情 |
+| 4 | 完整底层证据 + 修改方向 | 完整修正代码 |
+| 5 | 完整底层证据 + 最小参考方案 | 不直接修改学生源码 |
+
+使用 `--hint <1-5>` 指定初始等级，需要一次性展示完整底层证据时附加 `--show-evidence`（或在导师模式输入 `/evidence` 切换）：
 
 ```bash
 pada diagnose --problem problem.md --code main.rs --hint 3
+pada diagnose --problem problem.md --code main.rs --hint 1 --show-evidence
 ```
 
 ### 导师模式
@@ -219,8 +230,10 @@ pada diagnose --problem problem.md --code main.rs --hint 3
 | 命令 | 作用 |
 |---|---|
 | `/next` / `/hint [1-5]` | 升级提示或切换提示等级 |
+| `/evidence` | 在严格逐级隐藏与完整底层证据模式间切换 |
 | `/ask [问题]` | 在 hint 3/4/5 后围绕当前错误追问；模型只解释和引导，不提供直接修改方法 |
-| `/recheck` | 重新读取修改后的代码，诊断并展示与上一轮的差异 |
+| `/recheck` | 重新读取修改后的代码，诊断并展示与上一轮的差异，同时更新错题本与掌握度 |
+| `/notebook [笔记]` | 查看当前错题记录或为最近错题添加个人笔记 |
 | `/show` | 再次显示当前报告 |
 | `/test <文件.json>` | 更换外部测试并重新诊断 |
 | `/case` | 使用模型生成边界测试 |
@@ -258,9 +271,23 @@ context_length = 32768
 reasoning = false
 input_price = 0.0
 output_price = 0.0
+
+[toolchain]
+# 可选：持久化 C / C++ / Python 工具链与语言标准默认值
+# cc = "/usr/bin/clang"
+# cxx = "/usr/bin/clang++"
+# python = "/usr/bin/python3"
+# c_std = "c11"
+# cpp_std = "c++20"
+
+[budget]
+# 可选：持久化 Token 预算上限
+# session_tokens = 20000
+# daily_tokens = 100000
+# weekly_tokens = 500000
 ```
 
-`endpoint` 支持服务根地址、`/v1` 地址或完整的 Chat Completions 地址。云端服务通常需要 API Key；本地兼容服务可以留空。API Key 会以明文保存在配置文件中，请限制文件权限并避免提交到版本控制。
+`endpoint` 支持服务根地址、`/v1` 地址或完整的 Chat Completions 地址。云端服务通常需要 API Key；本地兼容服务可以留空。配置文件在 Unix 上以 `0600` 权限原子保存，仍应避免提交到版本控制。
 
 使用指定 profile 或让模型生成测试：
 
@@ -270,6 +297,30 @@ pada diagnose \
   --code main.rs \
   --profile local \
   --generate-tests
+```
+
+### 概念学习、错题本与间隔复习微练习
+
+除了作业诊断，PADA 提供面向编程新手的三项离线伴学命令：
+
+```bash
+# 1. 概念学习与真实沙箱预测实验（34 篇离线多语言课程）
+pada learn --language rust               # 列出 Rust 概念课
+pada learn E0382                         # 按错误码或知识点直接学习并融合 Rust 官方资料
+pada learn lab rust-ownership            # 进入 Predict-the-Output 沙箱实验
+
+# 2. 自动错题本（诊断自动采集，/recheck 修复后记录前后 diff）
+pada notebook list                       # 查看错题列表
+pada notebook show <id>                  # 查看错题详情与前后源码 diff
+pada notebook note <id> "遍历容器改用引用" # 添加个人总结笔记
+pada notebook backfill                   # 从已有历史会话幂等回填错题
+pada notebook export --out review.md     # 导出 Markdown 错题集
+
+# 3. 间隔复习与隔离微练习（28 道双验证离线微练习）
+pada practice queue                      # 查看基于遗忘衰减的到期复习队列
+pada practice list --language python     # 浏览各语言微练习
+pada practice start                      # 在隔离工作区启动推荐微练习（不修改作业文件）
+pada practice check <drill-id>           # 用真实工具链判题并更新掌握度
 ```
 
 ### Rust 官方知识库
@@ -369,25 +420,33 @@ pada doctor
 
 ## 开发
 
-`src/main.rs` 只负责 CLI/Web 启动和工作流编排，`src/web.rs` 负责本地界面适配，主要领域逻辑位于其他库模块：
+`src/main.rs` 仅作为极薄入口委派给 `src/cli/`，核心会话逻辑位于 `src/app/`（CLI 与 Web 共用），前端和离线课程内容分别放在 `web/` 和 `content/`：
 
 ```text
 src/
+├── app/         # 进程内 TutorSession、强类型 SessionEvent 与 doctor 检查
+├── cli/         # CLI 参数解析、Raw TTY 补全、非阻塞取消和终端渲染
+├── web/         # 本地 HTTP/SSE 事件流、CSRF 防护、REST API 与静态资源嵌入
+├── learn/       # 离线多语言概念课目录、错误码/KB 融合与沙箱实验
+├── notebook/    # 自动错题本、行级 diff、笔记、回填与 Markdown 导出
+├── practice/    # 间隔复习调度、离线微练习、隔离工作区与双验证沙箱
 ├── agent/       # DiagnosticEngine、交互、模型任务、提示增强、导出与进度
 ├── analysis/    # rustc/GCC/Clang/Python 解析、分类、知识点映射、轮次差异和基础提示
-├── config/      # 模型 profile 与配置向导
+├── config/      # 模型 profile、[toolchain]、[budget] 与配置向导
 ├── history/     # 会话、轨迹和序列化
-├── kb/          # Rust 官方知识库（同步、索引、确定性检索）
+├── kb/          # Rust 官方知识库（同步、索引、BM25 确定性检索）
 ├── language.rs  # Language 枚举与确定性语言识别
 ├── languages/   # 语言后端（rust / c / cpp / python）
-├── memory/      # 学习画像与反馈
-├── telemetry/   # Token、成本与预算
+├── memory/      # 遗忘衰减学习画像与间隔复习调度
+├── telemetry/   # Token、成本与会话/日/周/周期预算
 ├── tools/       # rustc/cargo、clang/gcc/cmake、python、运行器和测试生成
 ├── models.rs    # 核心领域类型（含带语言命名空间的知识点）
-├── report.rs    # 终端与 Markdown 报告
-├── storage.rs   # 数据目录与文件生命周期
-├── web.rs       # 本地 Web 服务、页面与会话适配
-└── main.rs      # CLI / Web 启动入口
+├── report.rs    # 严格逐级隐藏终端与 Markdown 报告
+├── storage.rs   # 数据目录与原子持久化
+└── main.rs      # 极薄入口
+web/             # 模块化 ES2022 Web UI（HTML/CSS/JS）与 node --test 单测
+content/         # 离线结构化课程（lessons/*.json）与微练习（drills/*.json）
+scripts/         # validate_content.py 等静态内容校验脚本
 ```
 
 ### 第三方库
@@ -405,12 +464,14 @@ src/
 | `unicode-width` | 计算终端文本显示宽度 |
 | `libc` | Unix 平台的进程与终端控制 |
 
-常用开发命令：
+常用开发与验证命令：
 
 ```bash
-cargo test --all-targets
 cargo fmt --check
-cargo clippy --all-targets --all-features
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets --no-fail-fast
+node --test web/tests/*.test.mjs
+python3 scripts/validate_content.py
 ```
 
 测试样例按语言放在 `tests/fixtures/{rust,c,cpp,python}/`，知识库测试使用 `tests/fixtures/kb/` 中的固定小型 fixture，不依赖公网。真实工具链的集成测试先检测环境，不可用时显式跳过。架构与实现约束参见 [DESIGN.md](DESIGN.md)，开发约定参见 [AGENTS.md](AGENTS.md)。

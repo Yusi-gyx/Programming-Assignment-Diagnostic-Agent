@@ -1,10 +1,10 @@
 # PADA 设计文档
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust、C、C++、Python 编程学习的诊断 Agent，提供 CLI 和本地 Web 两种界面。它的目标不是尽快替学习者改好代码，而是把题目、编译器/解释器诊断、测试结果和可选的模型分析组织成一条可复查的教学证据链，帮助学习者回答两个问题：
+PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust、C、C++、Python 编程学习的诊断与伴学 Agent，提供 CLI 和本地 Web 两种界面。它的目标不是尽快替学习者改好代码，而是把题目、编译器/解释器诊断、测试结果、离线概念课、错题本、间隔复习微练习和可选的模型分析组织成一条可复查的教学闭环，帮助学习者回答两个问题：
 
 > 代码为什么错？我还没有掌握什么知识？
 
-对 Rust，PADA 还维护一个本地、离线、可追溯的官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），把真实诊断与官方章节确定性关联起来。
+对 Rust，PADA 还维护一个本地、离线、可追溯的官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），把真实诊断和概念课程与官方章节确定性关联起来。
 
 ---
 
@@ -121,21 +121,21 @@ PADA 没有让模型“阅读代码后猜错误”，而是先运行所选语言
 
 低优先级信息只能增强解释，不能改写高优先级事实。
 
-### 2.2 五级提示控制，而不是一次性答案生成
+### 2.2 五级提示控制与默认严格逐级隐藏（`DisclosureMode::Progressive`）
 
-提示等级由 `HintLevel` 枚举表示，并由 Rust 控制状态转换：
+提示等级由 `HintLevel` 枚举表示，披露模式由 `DisclosureMode`（`Progressive` 默认 / `FullEvidence`）控制，两者均由 Rust 确定性执行，同时作用于 CLI 文本、Markdown 报告、SSE 推送事件和 Web 诊断卡片：
 
-| 等级 | 内容 | 主要数据来源 | 是否允许模型增强 |
+| 等级 | 严格逐级隐藏（默认 `Progressive`）下可见内容 | 默认隐藏内容 | 是否允许模型增强 |
 |---|---|---|---|
-| Level 1 `Category` | 编译错误或逻辑错误 | 编译状态、测试状态 | 否 |
-| Level 2 `Location` | 文件位置、span 或失败用例 | `CompilerDiagnostic`、`TestResult` | 否 |
-| Level 3 `Concept` | 相关 Rust 知识点、通用例子、自检问题 | 静态映射；复杂测试失败可由模型补充 | 可选 |
-| Level 4 `Direction` | 针对当前证据的修改方向 | 错误码方向表、失败输入/期望/实际 | 可选 |
-| Level 5 `Solution` | 最小参考步骤与关键片段 | 已验证证据下的模型生成或编译器建议 | 可选 |
+| Level 1 `Category` | 错误类别与失败用例数（全部通过时展示通过用例名） | 文件位置、主行源码、错误码、失败用例名、原始编译器报错、期望/实际输出 | 否 |
+| Level 2 `Location` | 文件与行列位置、主位置源码行或失败用例名 | 错误码、知识点、官方资料、原始编译器报错、期望/实际输出 | 否 |
+| Level 3 `Concept` | 错误码、带语言归属的知识点、Rust 官方知识库推荐、通用示例与自检问题 | 原始编译器完整消息、期望/实际输出、运行时错误详情 | 可选 |
+| Level 4 `Direction` | 全部原始编译证据、失败输入/期望/实际/运行错误、针对性修改方向 | 完整修正版代码 | 可选 |
+| Level 5 `Solution` | 全部证据 + 最小参考步骤与关键片段 | 不直接改写学生源文件 | 可选 |
 
-技术实现上，`analysis::hint` 总能生成确定性基础提示；`agent::solution::SolutionHintService` 只为 Level 3–5 做按需增强。Level 3 的提示词只允许讲通用概念和不同于本题的示例；Level 4 禁止输出完整修正版；Level 5 才允许给最小相关代码片段。
+用户可通过 `--show-evidence`、导师命令 `/evidence` 或 Web 证据开关显式切换为 `FullEvidence` 查看全部底层诊断证据。技术实现上，`analysis::hint` 总能生成确定性基础提示；`agent::solution::SolutionHintService` 只为 Level 3–5 做按需增强。Level 3 的提示词只允许讲通用概念和不同于本题的示例；Level 4 禁止输出完整修正版；Level 5 才允许给最小相关代码片段。
 
-这套门控确保基础诊断为零模型调用，也让用户能够通过 `next` 或 `hint 1..5` 主动决定暴露多少信息。
+这套门控确保基础诊断为零模型调用，且在 Level 1–3 不会把高等级证据（如完整编译器错误、期望输出）提前泄露在报告或卡片中。
 
 在查看 Level 3–5 提示后，学生还可以用 `ask [问题]` 进入围绕当前错误的多轮追问对话（`agent::dialogue`）。不携带问题的 `ask` 只切换模式，并等待 `pada[对话]>` 后的新输入，不会复用上一问。对话循环会区分自然语言问题与 Slash 命令：重复输入空的 `/ask` 只提示当前已在对话模式，其他 Slash 命令也不会被误发给模型，`/ask 问题` 则只提交命令后的问题正文。对话深度同样与当前提示等级挂钩：Level 3 只谈概念，Level 4 可谈修改方向，Level 5 可讨论参考方案思路。模型回复流式渲染：普通文本实时输出并按 Markdown 语义着色（标题、加粗、斜体、行内代码）；代码使用终端默认前景与背景，以适配用户的浅色、深色或自定义终端主题。模型输出受双重约束——系统提示词要求只解释和引导、不得给出直接修改方法，Rust 端再对每个代码段做确定性拦截：学生自定义标识符（含短变量名）重叠、与提交源码的代码行结构高度相似，或包含逐字复制的语句时，该代码段会被隐藏并替换为占位说明。无关的通用示例仍可展示；此规则是保守的代码泄露防线，不代替对非代码自然语言答案的模型约束。每次对话回复后都会输出该次模型调用的耗时、Token 与成本统计；对话的每一轮（用户输入、模型请求/响应、用量）都写入 `Session` 轨迹。模型生成期间只有取消命令立即生效，其他输入要求在下一次提示出现后重新提交，避免跨轮误复用。
 
@@ -191,41 +191,37 @@ PADA 的命令行采用与现代编程 Agent 相近的三层入口，但所有�
 
 导师会话使用 `/` 前缀命令，并在进入会话时展示提示等级、effort 和模型 profile。在 Unix TTY 中，输入层短暂进入 raw mode：首字符为 `/` 时立即在输入框下方展示命令目录，后续字符按前缀实时过滤，唯一候选可用 `Tab` 补全；提交、EOF 或异常退出时通过 RAII 恢复原终端属性。非 TTY 与非 Unix 环境退回稳定的逐行输入。`/next`、`/hint`、`/recheck` 等命令只驱动 Rust 中定义的状态转换；普通文本等价于 `/ask`，但仍经过 Level 3–5 门控、预算检查和代码泄露拦截。旧式无前缀命令继续兼容。当前选择可组合的行式界面而非全屏 TUI，以保留管道输出、屏幕阅读器支持和集成测试的稳定性。
 
-### 2.7 与 CLI 同源的本地 Web 界面
+### 2.7 进程内事件流驱动的本地 Web 界面
 
-Web 模式通过 `pada web` 启动。`web.rs` 只负责 HTTP、浏览器页面和进程生命周期，不复制编译、测试、提示、模型、历史或预算逻辑。每个浏览器会话启动同一个 PADA 可执行文件，并通过内部管道交互模式传递输入、增量收集 stdout/stderr；因此 Web 中的导师命令、恢复流程和未来 CLI 子命令仍走同一条 Rust 工作流。模型配置面板通过本地 JSON API 调用 `config` 模块的领域类型、校验与持久化，和 CLI 配置向导读写同一份 `config.toml`。
+Web 模式通过 `pada web` 启动。核心会话编排已下沉到 `app::TutorSession`，CLI（`src/cli/`）与本地 Web（`src/web/`）共享同一进程内引擎和强类型 `SessionEvent` 事件协议，彻底移除子进程 stdout 文本抓取与 100ms 轮询：
 
-浏览器提供常用诊断表单、会话输入框、实时 Slash 候选，以及允许传入完整参数数组的高级入口。CLI 文本流在浏览器展示层被安全解析为诊断卡片、阶段进度、状态提示、统计面板与 Markdown 代码块，并保留原始文本切换；解析只改变展示，不重新判断诊断事实。历史选择与执行轨迹在格式化视图中按序号、标题、文件路径、描述和步骤分别着色与分组，原始视图仍保留 CLI 原文。格式化视图把诊断及模型调用统计从对话正文中抽取到独立侧栏，把导师/对话模式与 Hint 等级收纳在输入栏底部；侧栏可以隐藏，并可通过鼠标拖拽或键盘调整宽度，显示状态和宽度保存在 localStorage。左侧独立的“当前学习进度”入口通过只读 API 加载统一数据目录中的学习画像，不要求启动导师会话，也不向模型发起请求；Rust 侧复用遗忘衰减后的掌握度计算，Web 用对齐卡片与百分比进度条展示知识点、练习次数、最近练习时间和薄弱标记，CLI 的 `/progress` 保持兼容并使用改进的等宽条形摘要。Web 中输入旧式 `/process` 或 `/progress` 时转到独立视图，`/understood`、`/notyet` 反馈只确认已记录，不再把整份画像打印到诊断对话。Web 服务只观察子进程 stdout 来维护明确的 `input_ready` 状态，不再依据可能乱序合并的 stdout/stderr 最后一行推测；浏览器和输入 API 都以该状态为准，模型生成或诊断执行期间拒绝普通输入，避免命令被取消监听器当作生成期输入消费。输入 API 每次只接受一个逻辑行，防止一次请求绕过状态门控预先排队多个命令；空行仍被允许，以支持逐步模式中的 Enter/c 操作。历史入口区分可选择并继续的“历史会话”和执行后即退出的只读“执行轨迹”。进入对话模式时输入框占位文案同步提示用户直接提问。代码块的前景和背景均来自当前 Web 主题变量，不假定深色背景。高级入口拒绝递归启动 `web`、覆盖服务数据目录或启用内部参数。服务端限制请求体、单次输入、会话数量和每个会话保留的输出大小。
+- **HTTP SSE 实时事件流**：每个会话维护有界 `EventRingBuffer`（`Mutex + Condvar`）；浏览器通过 `GET /api/sessions/{id}/events` 订阅，支持 `Last-Event-ID` 断线续传和 15 秒 `: heartbeat` 保活；会话状态、阶段进度、严格按 `DisclosureMode` 门控后的结构化诊断卡片、模型流式输出、用量统计和等待输入状态均通过事件驱动推送；
+- **带外取消与会话回收**：`POST /api/sessions/{id}/cancel` 直接触发该会话的 `CancelToken`，无需排队等待输入提示即可立即打断卡住的编译、测试或模型调用；后台 reaper 线程按 TTL 自动回收空闲已结束会话；
+- **模块化前端资产（`web/`）**：浏览器 UI 拆分为 `web/index.html`、`web/styles.css` 与 `web/js/{app,sse,render,config,kb,learn,notebook,practice}.js`（原生 ES2022 模块，经 `include_str!` 嵌入二进制），配合严格 CSP（无内联脚本），并由 `node --test web/tests/*.test.mjs` 提供前端单测覆盖。页面集成六大工作区视图：**作业诊断、概念学习、错题本、间隔练习、学习进度、历史与回放**，并保留浅色/深色/跟随系统主题和 10–20 px 字号调节。
 
 Web 安全边界如下：
 
-- 默认只监听 `127.0.0.1:7878`，不提供身份认证；
-- 非回环监听必须显式使用 `--allow-remote`，并提示只能用于受信任网络；
-- 浏览器中的文件路径指向服务端本机，不实现隐式上传；
-- 学生程序仍经过原有 sandbox、资源、超时和输出限制；
-- 普通退出写入 `/exit` 以保存会话，强制终止只作用于对应的 Web 子进程。
-- 配置读取接口只返回 API Key 是否存在，不把密钥值发回浏览器；编辑时空 Key 保留原值，清除必须显式选择。
+- 默认只监听 `127.0.0.1:7878`；非回环监听必须显式使用 `--allow-remote` 并提示风险；
+- **CSRF 与跨站防护（`src/web/security.rs`）**：每次启动从 `/dev/urandom` 生成 128-bit 随机令牌注入首页 `<meta name="pada-csrf">`，所有写接口（`POST`/`PUT`/`DELETE`）严格校验 `X-PADA-Token`、`Host`、`Origin`/`Sec-Fetch-Site` 及 `Content-Type: application/json`，不通过一律返回 `403`；
+- **API Key 防外泄保护**：配置读取接口只返回 `has_api_key`；编辑 Profile 时若变更了 Endpoint 主机/端口，服务端拒绝静默沿用旧 API Key，必须显式重填或清空；`config.toml` 在 Unix 上以 `0600` 权限原子落盘；
+- 浏览器中的文件路径指向服务端本机，`/api/fs/list` 仅只读浏览目录，不上传文件；学生代码仍经过原有 sandbox、资源、超时和输出限制。
 
-输出以流式方式呈现。服务端为每个会话启动后台线程持续排空 stdout/stderr 并追加到共享转录缓冲（超过上限时丢弃最早内容并标记截断）；浏览器每 100 毫秒轮询一次会话状态，富文本视图只对已完成行重建，未完成的最后一行作为独立的实时尾部追加，因此模型逐字输出和工具进度都能接近实时地出现，长会话也不会因整页重排而卡顿。原始视图仍显示完整文本。
+进度按“读取输入—编译—分析/测试—验证—报告/模型”等具体阶段通过 `SessionEvent::Progress` 与 `indicatif` 展示。模型调用运行在工作线程中，由 `CancelToken` 统一传递取消信号给子进程与 SSE 流解析器；CLI 的 `kb sync` 与长任务采用 `libc::poll` 非阻塞取消监听，取消或完成后立即释放终端控制权。
 
-浏览器界面提供浅色、深色和跟随系统三种主题。偏好保存在浏览器 localStorage 中，并在页面首帧渲染前由内联脚本应用，避免深色模式下闪白；选择“跟随系统”时监听 `prefers-color-scheme` 变化自动切换。输出区还提供 10–20 px 的字体缩小、重置和放大控制，偏好同样保存在 localStorage，并同时作用于格式化与原始视图。主题与字号只是展示层状态，不影响任何诊断逻辑。
-
-模型配置采用 Profile 卡片作为主视图：卡片直接展示当前状态、模型、Endpoint、上下文、Reasoning 和 Key 是否已设置，并提供启用、编辑与删除操作；新建表单提供 DeepSeek、Ollama 和自定义 OpenAI 兼容接口预设，同时保留上下文长度、价格、Reasoning 协议及分任务输出上限等 R3 字段。Profile 保存成功后配置层立即关闭并恢复主界面交互；保存失败时保留表单以便修正。切换配置只影响随后创建或重新加载配置的会话，不替换已运行会话的内存状态。
-
-进度按“读取输入—编译—分析/测试—验证—报告/模型”等具体阶段展示。模型调用运行在工作线程中，主线程轮询终端取消命令；`AtomicBool` 将取消信号传给流式响应解析器。已完成的会话步骤会在取消前保存，便于恢复。
-
-### 2.8 语言后端与确定性语言识别
+### 2.8 语言后端、确定性语言识别与工具链/周期预算配置
 
 多语言支持遵循“语言无关核心 + 语言后端”的架构：
 
-- `Language` 是强类型枚举（`Rust`、`C`、`Cpp`、`Python`），是所有公共结构（提交目标、诊断、知识点、报告、历史、LLM 上下文）的组成部分；
+- `Language` 是强类型枚举（`Rust`、`C`、`Cpp`、`Python`），是所有公共结构（提交目标、诊断、知识点、报告、历史、学习画像、课程、错题、微练习、LLM 上下文）的组成部分；
 - `SubmissionTarget` 覆盖四种单文件与三类项目（Cargo、CMake、Python 项目），C 与 C++ 共用 CMake 结构但语言归属不同；
 - 每种语言一个后端，覆盖：目标识别、工具链探测、语法/编译检查、构建、可执行目标发现、原生测试、诊断解析、知识点映射和源码上下文收集；
 - 诊断工作流、五级提示、差异诊断、报告、历史、预算和模型约束对所有语言共用。
 
 语言识别是确定性的：单文件按扩展名识别（`.rs`/`.c`/`.cc|.cpp|.cxx|.C`/`.py`）；项目按清单文件识别（`Cargo.toml` → Rust）。CMake 项目无法从清单唯一判断 C 或 C++，Python 项目无法唯一判断入口文件时，PADA 拒绝猜测，要求用户通过 `--language`、`--entry` 或 `--target` 显式指定。`--language auto` 是唯一默认值，且只执行上述确定性规则。
 
-工具链探测同样确定：C 依次探测 `clang`、`gcc`；C++ 依次探测 `clang++`、`g++`；Python 探测 `python3`（均可用 `--cc`、`--cxx`、`--python` 或等价配置覆盖）。工具不存在时返回明确的环境诊断，不 panic、不下载。
+工具链探测同样确定：C 依次探测 `clang`、`gcc`；C++ 依次探测 `clang++`、`g++`；Python 探测 `python3`（均可在 `config.toml` 的 `[toolchain]` 节中持久化默认值，并用 CLI `--cc`/`--cxx`/`--python`/`--c-std`/`--cpp-std` 覆盖）。工具不存在时返回明确的环境诊断，不 panic、不下载。
+
+预算配置支持 `[budget]` 节（`session_tokens`、`period_tokens`、`daily_tokens`、`weekly_tokens`），`telemetry::UsageTracker` 按 UTC 日期维护每日用量（`daily_tokens`），所有写盘通过只读重读-合并-原子替换防止并发覆盖，并在每次模型调用前阻断超额请求。
 
 读取旧会话与旧报告时，缺失的语言字段按 serde 默认回退为 Rust；重新保存时写入显式语言。
 
@@ -247,11 +243,29 @@ Web 安全边界如下：
 
 1. rustc 错误码精确映射（E0382 → Error Index 对应块）；
 2. Rust 知识点到官方章节的策划映射（Ownership → Book 第 4.1 章）；
-3. 本地全文检索作为补充（标题/正文词频评分）。
+3. 本地全文检索作为补充（BM25 + 中英术语同义词扩展，先去重再截断）。
 
 评分、去重（按文档 + anchor）和数量限制稳定确定，不依赖向量数据库或 embedding 服务。
 
-诊断集成：Rust 诊断完成知识点映射后检索资料，推荐进入 Level 3 及以上提示、CLI 报告、Web 诊断卡片、Markdown 导出和会话历史。每条推荐展示资料标题、章节、官方链接（含 anchor）、相关性原因、来源与版本。推荐必须来自本地索引的真实记录；知识库未同步时基础诊断照常工作并提示 `pada kb sync rust-official`；C/C++/Python 诊断不查询 Rust 知识库。历史轨迹记录检索查询、命中文档 ID 和评分，不复制整份文档。模型若使用知识库增强解释，只能引用本次检索返回的来源，程序侧对输出中的引用做校验。
+诊断集成：Rust 诊断完成知识点映射后检索资料，推荐进入 Level 3 及以上提示（在 Level 1–2 保持隐藏，升级到 Level 3+ 时按需延迟检索并写入报告）、CLI 报告、Web 诊断卡片、Markdown 导出和会话历史。每条推荐展示资料标题、章节、官方链接（含 anchor）、相关性原因、来源与版本。推荐必须来自本地索引的真实记录；知识库未同步时基础诊断照常工作并提示 `pada kb sync rust-official`；C/C++/Python 诊断不查询 Rust 知识库。历史轨迹记录检索查询、命中文档 ID 和评分，不复制整份文档。模型若使用知识库增强解释，只能引用本次检索返回的来源，程序侧对输出中的引用做校验。
+
+### 2.10 新手学习闭环：`learn`、`notebook` 与 `practice`
+
+在作业诊断的基础上，PADA 扩展了三个确定性优先的伴学模块，形成“概念学习 → 作业诊断 → 错题沉淀 → 间隔复习微练习”的完整闭环：
+
+1. **概念学习与预测实验（`src/learn/`，`pada learn`，Web `/api/learn/*`）**：
+   - `content/lessons/{rust,c,cpp,python}.json` 提供 34 篇离线结构化概念课（Rust 10、C 8、C++ 8、Python 8），每篇包含核心直觉、错误/正确对照示例、常见陷阱、自检问题和 1–2 道 Predict-the-Output 实验题；严格遵守语言命名空间；
+   - 支持按课程 ID、知识点名、错误码（如 `E0382`）或关键词检索；Rust 课程自动融合本地官方知识库条目；
+   - `pada learn lab <topic>` 与 Web 沙箱实验用真实工具链执行代码并比对学生预测，答题结果以 `LearnQuiz` 事件写入 `KnowledgeProfile`。
+
+2. **自动错题本（`src/notebook/`，`pada notebook`，Web `/api/notebook/*`）**：
+   - 持久化在 `<data_dir>/notebook/entries.json`；诊断出现编译或测试失败时按 `(language, assignment_title, error_category, error_code/summary)` 自动去重记录（`Open`），并在 `/recheck` 问题解决时自动标记 `Resolved`、保存修复前后代码与确定性行级 diff（LCS），同时向学习画像记录 `Resolved` 正向掌握证据；
+   - 支持列出/按语言与状态筛选、为错题附加个人总结笔记（CLI `pada notebook note` / 导师模式 `/notebook` / Web）、从历史自动会话幂等回填（`pada notebook backfill`），以及导出为 Markdown 复习笔记。
+
+3. **间隔复习与针对性微练习（`src/practice/`，`pada practice`，Web `/api/practice/*`）**：
+   - `memory::KnowledgeProfile` 采用先衰减后更新的掌握度公式与动态遗忘半衰期 `stability_days`，按语言隔离生成复习队列（`due_for_review`）；
+   - `content/drills/{rust,c,cpp,python}.json` 提供 28 道离线微练习（Rust 10、C 6、C++ 6、Python 6），均经 `scripts/validate_content.py` 结构校验与真实双验证沙箱（`starter_code` 必然失败 + `reference_solution` 必然编译通过且 100% 通过 `test_cases`）；
+   - 启动练习时在隔离目录 `<data_dir>/practice/active/<drill_id>/` 生成 `problem.md` 与起始源码，绝不触碰学生真实作业文件；提交代码后由真实工具链判题，并按使用的提示级别权重更新 `KnowledgeProfile`；可选接入 LLM 生成同知识点变式题，变式题必须通过同样的双验证沙箱后才会展示给学生。
 
 ---
 
@@ -261,26 +275,37 @@ Web 安全边界如下：
 
 ```mermaid
 flowchart TB
-    U[学习者] --> CLI[main.rs<br/>启动引导、子命令、Slash 命令、流程编排]
-    U --> WEB[web.rs<br/>本地 HTTP、浏览器 UI、会话适配]
-    WEB --> CLI
+    U[学习者] --> CLI[src/cli/ + main.rs<br/>启动引导、子命令、Raw TTY 补全、事件渲染]
+    U --> WEB[src/web/ + web/<br/>本地 HTTP/SSE、CSRF、ES2022 模块化 UI]
+    CLI --> APP[src/app/TutorSession<br/>进程内统一会话引擎与强类型 SessionEvent]
+    WEB --> APP
+
+    subgraph LEARN_LOOP[伴学闭环]
+        LN[src/learn/<br/>34 篇离线概念课 + 沙箱实验]
+        NB[src/notebook/<br/>自动错题本 + 前后 diff + 导出]
+        PRX[src/practice/<br/>间隔队列 + 28 道双验证微练习]
+    end
+
+    CLI --> LEARN_LOOP
+    WEB --> LEARN_LOOP
+    APP --> NB
 
     subgraph INPUT[输入与配置]
         A[题目 Markdown]
         S[多语言单文件 / Cargo、CMake、Python 项目]
         T[stdin/stdout JSON 用例]
-        C[config.toml / Model Profile]
+        C[config.toml / Profile / Toolchain / Budget]
         H[历史 Session]
         KB[Rust 官方知识库<br/>本地索引]
     end
 
-    A --> CLI
-    S --> CLI
-    T --> CLI
-    C --> CLI
-    H --> CLI
+    A --> APP
+    S --> APP
+    T --> APP
+    C --> APP
+    H --> APP
 
-    CLI --> WF[agent::workflow<br/>DiagnosticEngine]
+    APP --> WF[agent::workflow<br/>DiagnosticEngine]
 
     subgraph DET[确定性诊断核心]
         LB[languages<br/>rust / c / cpp / python 后端]
@@ -295,7 +320,7 @@ flowchart TB
         CL[analysis::classifier<br/>错误分类与按语言知识点映射]
         HI[analysis::hint<br/>Level 1-5 基础提示]
         DF[analysis::diff<br/>跨轮稳定差异]
-        KBX[kb<br/>官方资料同步、索引、检索]
+        KBX[kb<br/>官方资料同步、索引、BM25 检索]
     end
 
     WF --> LB
@@ -312,9 +337,9 @@ flowchart TB
     PT --> PP --> CL
     RN --> CL
     CL --> KBX
-    CLI --> DF
+    APP --> DF
 
-    HI --> RP[report<br/>DiagnosticReport]
+    HI --> RP[report<br/>DiagnosticReport + DisclosureMode]
     DF --> RP
     KBX --> RP
 
@@ -326,7 +351,7 @@ flowchart TB
         LC[agent::llm<br/>OpenAI 兼容客户端 / SSE]
     end
 
-    CLI --> CX
+    APP --> CX
     CL --> TM
     HI --> SH
     CX --> TM
@@ -340,23 +365,28 @@ flowchart TB
     TG -. 经 Rust 校验后加入用例集 .-> T
 
     subgraph INFRA[Agent 基础设施]
-        CFG[config<br/>Profile / EffortPolicy]
-        PR[agent::progress + model_task<br/>进度 / 协作式取消]
+        CFG[config<br/>Profile / Toolchain / Budget / EffortPolicy]
+        PR[agent::progress + model_task<br/>进度 / 协作式 CancelToken]
         HS[history<br/>步骤、轨迹、恢复、回放]
-        US[telemetry<br/>Token、成本、预算]
-        DS[storage<br/>统一本地数据目录]
+        US[telemetry<br/>Token、成本、日/周/周期预算]
+        MEM[memory<br/>遗忘衰减掌握度与复习调度]
+        DS[storage<br/>统一本地数据目录与原子写盘]
     end
 
     C --> CFG --> LC
-    CLI --> PR
+    APP --> PR
     CT --> HS
     RN --> HS
     LC --> HS
     LC --> US
+    APP --> MEM
+    LEARN_LOOP --> MEM
     HS --> DS
     US --> DS
+    MEM --> DS
+    NB --> DS
     RP --> DS
-    RP --> OUT[终端 / Web / Markdown]
+    RP --> OUT[终端 / Web SSE / Markdown]
     DS --> OUT
 ```
 
@@ -366,8 +396,13 @@ flowchart TB
 
 | 模块 | 核心职责 | 明确不负责 |
 |---|---|---|
-| `main.rs` | CLI 启动引导、`diagnose/resume/history/replay/config/doctor/web/kb` 子命令、导师交互、启动 Web 服务并调用库模块 | 解析规则、错误码映射、测试判定等领域逻辑 |
-| `web.rs` | 本地 HTTP、嵌入式浏览器页面、Web 会话及同源 CLI 子进程的输入输出适配 | 复制诊断、配置、历史、预算或提示业务逻辑 |
+| `main.rs` + `cli/` | 极薄 CLI 入口、参数解析、终端 Raw TTY 补全、非阻塞取消监听和事件渲染 | 诊断业务状态机、Web HTTP 适配 |
+| `app/` | 进程内 `TutorSession`、强类型 `SessionEvent`/`EventSink`、工具链 `doctor` 检查 | 具体 CLI 排版或浏览器 DOM |
+| `web/` (`src/web/` + `web/`) | 本地 HTTP/SSE 事件流、CSRF 防护、带外取消、REST API 与模块化 ES2022 前端 | 复制诊断、提示、配置或判题逻辑 |
+| `learn/` | 34 篇离线多语言概念课加载、按错误码/关键词检索、Rust 知识库融合、真实沙箱预测实验 | 修改学生作业源码 |
+| `notebook/` | 自动错题采集、去重、修复前后行级 diff、笔记、历史回填与 Markdown 导出 | 编译判题与模型提示 |
+| `practice/` | 间隔复习推荐、28 道离线微练习目录、隔离工作区管理、双验证沙箱与可选变式生成 | 修改学生真实作业目录 |
+| `content/` + `scripts/` | 离线课程与微练习 JSON 数据（`content/{lessons,drills}/`）与 Python 静态校验脚本（`scripts/validate_content.py`） | 运行时确定性核心逻辑 |
 | `language.rs` | `Language` 枚举、扩展名/清单文件识别与歧义拒绝 | 工具链探测与执行 |
 | `languages` | 各语言后端：工具链探测、检查、构建、目标发现、原生测试、诊断解析、知识点映射、源码上下文 | 提示分级、报告格式、模型调用 |
 | `models.rs` | `Assignment`、`TestResult`、`Diagnostic`、`ErrorCategory`、`KnowledgePoint`（带语言命名空间）、`HintLevel` 等跨模块领域类型 | IO、网络和工作流 |
@@ -392,7 +427,7 @@ flowchart TB
 | `telemetry` | API usage 记录、单次/会话/历史累计、成本和预算阻断 | 本地猜测精确 Token 数 |
 | `report.rs` | 终端文本、分页/颜色、Markdown 报告 | 诊断和提示决策 |
 | `storage.rs` | 统一管理配置、报告、自动会话、导出会话和用量文件 | 领域分析 |
-| `memory` | 实验性学习反馈与画像 | V1 基础诊断的必需输入 |
+| `memory` | 遗忘衰减掌握度（先衰减后更新 + 动态半衰期）、按语言隔离摘要与间隔复习调度 | 直接修改学生源码 |
 
 ### 3.3 主流程时序
 
@@ -494,17 +529,21 @@ Assignment + SubmissionTarget + ExecutionLimits
 
 ```text
 .pada/
-├── config.toml
+├── config.toml        # Model Profile + [toolchain] + [budget]（Unix 0600 原子写入）
 ├── reports/
 ├── sessions/
 │   ├── auto/          # 最近自动会话，当前上限 20
 │   └── exported/
 ├── usage/
-│   └── history.json
+│   └── history.json   # 含 UTC 按日/按周统计，读-改-写原子持久化
 ├── kb/
 │   └── rust-official/ # 知识库索引与文档块（显式同步后生成）
-└── learning/
-    └── profile.json   # V2 实验数据
+├── learning/
+│   └── profile.json   # 按语言隔离的知识掌握度与复习半衰期
+├── notebook/
+│   └── entries.json   # 自动错题本（含前后源码 diff 与个人笔记）
+└── practice/
+    └── active/        # 隔离微练习工作区（绝不触碰学生作业目录）
 ```
 
 系统有三条信任边界：
@@ -575,7 +614,9 @@ PADA 不自行下载编译器、解释器、依赖或学生项目依赖。沙箱
 ```bash
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets
+cargo test --all-targets --no-fail-fast
+node --test web/tests/*.test.mjs
+python3 scripts/validate_content.py
 ```
 
 其中确定性逻辑——错误码映射、语言识别、测试判定、提示级别、状态转换、配置 profile、Token/成本/预算、知识库检索排序和模型输出校验——必须优先拥有单元测试；涉及真实工具链的数据流再由 fixture 与集成测试覆盖。
