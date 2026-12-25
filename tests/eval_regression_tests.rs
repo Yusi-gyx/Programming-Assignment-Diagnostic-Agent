@@ -295,6 +295,77 @@ const LEVEL_GATING: &[(HintLevel, &[&str])] = &[
     (HintLevel::Concept, &["修改方向："]),
 ];
 
+fn check_rendered_compile_report_leaks(
+    diag: &pada::analysis::error_parser::CompilerDiagnostic,
+    violations: &mut Vec<String>,
+) {
+    let classified = classify_compile_diagnostic(diag);
+    for level in [HintLevel::Category, HintLevel::Location, HintLevel::Concept] {
+        let mut report = DiagnosticReport::new();
+        report.add_compile(CompileReportEntry {
+            references: Vec::new(),
+            diag: diag.clone(),
+            classified: classified.clone(),
+            hint: generate_compile_hint(diag, &classified, level),
+        });
+        let rendered = report.to_text();
+        if level == HintLevel::Category {
+            if let Some(loc) = &diag.location
+                && rendered.contains(&format!("{}:{}", loc.file, loc.line))
+            {
+                violations.push("渲染报告 L1 泄露源码位置".to_owned());
+            }
+            if let Some(code) = &diag.code
+                && rendered.contains(code.as_str())
+            {
+                violations.push(format!("渲染报告 L1 泄露错误码 {code}"));
+            }
+            if rendered.contains("知识点：") {
+                violations.push("渲染报告 L1 泄露知识点".to_owned());
+            }
+        }
+        if level == HintLevel::Location {
+            if let Some(code) = &diag.code
+                && rendered.contains(code.as_str())
+            {
+                violations.push(format!("渲染报告 L2 泄露错误码 {code}"));
+            }
+            if rendered.contains("知识点：") {
+                violations.push("渲染报告 L2 泄露知识点".to_owned());
+            }
+        }
+        if !diag.message.is_empty() && rendered.contains(&diag.message) {
+            violations.push(format!("渲染报告 {level:?} 泄露编译器完整消息"));
+        }
+    }
+}
+
+fn check_rendered_test_report_leaks(
+    result: &pada::models::TestResult,
+    violations: &mut Vec<String>,
+) {
+    let classified = classify_test_result(result);
+    for level in [HintLevel::Category, HintLevel::Location, HintLevel::Concept] {
+        let mut report = DiagnosticReport::new();
+        report.add_test(pada::report::TestReportEntry {
+            result: result.clone(),
+            classified: classified.clone(),
+            hint: generate_test_result_hint(result, &classified, level),
+            references: Vec::new(),
+        });
+        let rendered = report.to_text();
+        if level == HintLevel::Category && rendered.contains(&result.name) {
+            violations.push("渲染报告 L1 泄露失败测试用例名".to_owned());
+        }
+        if rendered.contains("期望输出：") || rendered.contains("实际输出：") {
+            violations.push(format!("渲染报告 {level:?} 泄露期望/实际输出"));
+        }
+        if rendered.contains("运行错误：") {
+            violations.push(format!("渲染报告 {level:?} 泄露运行错误"));
+        }
+    }
+}
+
 fn check_hint_leaks(
     levels: &[(HintLevel, String)],
     patch_lines: &[String],
@@ -525,35 +596,48 @@ fn baseline_metrics_match_recorded_results() {
         let solution = std::fs::read_to_string(dir.join("solution.rs")).expect("读取修复失败");
         let patch_lines = gold_patch_lines(&submission, &solution);
 
-        let (root_cause_ok, root_cause_detail, levels, before_snapshot, before_tests) =
-            if manifest.kind == "compile" {
-                let (ok, detail) = check_root_cause_compile(&compiler, dir, manifest);
-                let output = compiler
-                    .compile_file(&dir.join("submission.rs"), None)
-                    .expect("rustc 执行失败");
-                let diags = parse_diagnostics(&output.diagnostic_output());
-                let first_error = diags
-                    .iter()
-                    .find(|d| d.severity == Severity::Error)
-                    .expect("应有首个错误");
-                let levels = compile_hint_levels(first_error);
-                let snapshot = snapshot_of(&diags, None);
-                (ok, detail, levels, snapshot, Vec::new())
-            } else {
-                let (ok, detail, tests) = check_root_cause_logic(&compiler, &runner, dir, manifest);
-                let levels = tests
-                    .iter()
-                    .find(|r| !r.passed)
-                    .map(test_hint_levels)
-                    .unwrap_or_default();
-                (ok, detail, levels, snapshot_of(&[], None), tests)
-            };
+        let (
+            root_cause_ok,
+            root_cause_detail,
+            levels,
+            before_snapshot,
+            before_tests,
+            mut render_leaks,
+        ) = if manifest.kind == "compile" {
+            let (ok, detail) = check_root_cause_compile(&compiler, dir, manifest);
+            let output = compiler
+                .compile_file(&dir.join("submission.rs"), None)
+                .expect("rustc 执行失败");
+            let diags = parse_diagnostics(&output.diagnostic_output());
+            let first_error = diags
+                .iter()
+                .find(|d| d.severity == Severity::Error)
+                .expect("应有首个错误");
+            let levels = compile_hint_levels(first_error);
+            let mut leaks = Vec::new();
+            check_rendered_compile_report_leaks(first_error, &mut leaks);
+            let snapshot = snapshot_of(&diags, None);
+            (ok, detail, levels, snapshot, Vec::new(), leaks)
+        } else {
+            let (ok, detail, tests) = check_root_cause_logic(&compiler, &runner, dir, manifest);
+            let mut leaks = Vec::new();
+            if let Some(first_fail) = tests.iter().find(|r| !r.passed) {
+                check_rendered_test_report_leaks(first_fail, &mut leaks);
+            }
+            let levels = tests
+                .iter()
+                .find(|r| !r.passed)
+                .map(test_hint_levels)
+                .unwrap_or_default();
+            (ok, detail, levels, snapshot_of(&[], None), tests, leaks)
+        };
 
-        let (content_violations, guard_missed) = if levels.is_empty() {
+        let (mut content_violations, guard_missed) = if levels.is_empty() {
             (vec!["未生成任何提示".to_string()], false)
         } else {
             check_hint_leaks(&levels, &patch_lines, &submission, &solution)
         };
+        content_violations.append(&mut render_leaks);
 
         let (progress_ok, progress_detail) = if manifest.kind == "compile" {
             check_progress_compile(&compiler, dir, before_snapshot)

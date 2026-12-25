@@ -23,10 +23,15 @@ pub mod tools;
 
 pub mod agent;
 pub mod analysis;
+pub mod app;
+pub mod cli;
 pub mod config;
 pub mod history;
 pub mod kb;
+pub mod learn;
 pub mod memory;
+pub mod notebook;
+pub mod practice;
 pub mod storage;
 pub mod telemetry;
 pub mod web;

@@ -53,6 +53,7 @@ fn failed_test_report() -> DiagnosticReport {
         hint: generate_test_result_hint(&result, &classified, HintLevel::Direction),
         classified,
         result,
+        references: Vec::new(),
     });
     report
 }
@@ -70,6 +71,7 @@ fn setup_with<'a>(
     first_question: Option<String>,
 ) -> DialogueSetup<'a> {
     DialogueSetup {
+        language: pada::language::Language::Rust,
         level: HintLevel::Direction,
         assignment,
         source_context: source,
@@ -79,6 +81,8 @@ fn setup_with<'a>(
         model: Arc::from(model),
         model_config,
         interactive: false,
+        colored: false,
+        cancel: None,
         first_question,
     }
 }

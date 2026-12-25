@@ -11,7 +11,9 @@ use pada::analysis::hint::{generate_compile_hint, generate_test_hint, generate_t
 use pada::models::{
     Diagnostic, ErrorCategory, HintLevel, KnowledgePoint, RustKnowledgePoint, TestResult,
 };
-use pada::report::{CompileReportEntry, DiagnosticReport, TestReportEntry, format_test_run};
+use pada::report::{
+    CompileReportEntry, DiagnosticReport, DisclosureMode, TestReportEntry, format_test_run,
+};
 
 // ============================================================
 // 辅助构造函数
@@ -112,13 +114,20 @@ fn test_compile_entry_text_format() {
         classified,
         hint,
     };
-    let report = DiagnosticReport::new();
-    // 通过 to_text 间接测试格式化
-    let mut r = report;
+    let mut r = DiagnosticReport::new();
     r.add_compile(entry);
-    let text = r.to_text();
 
-    // 应包含 DESIGN.md §5.3 格式的各部分
+    // 默认逐级隐藏模式：Level 1 只展示错误类别与提示，不提前泄露位置/错误码/知识点
+    let progressive = r.to_text();
+    assert!(progressive.contains("[编译错误]"), "应有编译错误标签");
+    assert!(progressive.contains("提示"), "应有提示行");
+    assert!(!progressive.contains("main.rs:7:5"), "Level 1 不应泄露位置");
+    assert!(!progressive.contains("E0382"), "Level 1 不应泄露错误码");
+    assert!(!progressive.contains("知识点"), "Level 1 不应泄露知识点");
+
+    // 完整证据模式（--show-evidence / FullEvidence）：保留完整字段
+    r.set_disclosure(DisclosureMode::FullEvidence);
+    let text = r.to_text();
     assert!(text.contains("[编译错误]"), "应有编译错误标签");
     assert!(text.contains("main.rs:7:5"), "应有位置信息");
     assert!(text.contains("E0382"), "应有错误码");
@@ -131,7 +140,7 @@ fn test_compile_entry_text_format() {
 fn test_compile_entry_no_location() {
     let diag = make_diag(Some("E0382"), None);
     let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
-    let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
+    let hint = generate_compile_hint(&diag, &classified, HintLevel::Location);
 
     let entry = CompileReportEntry {
         references: Vec::new(),
@@ -152,7 +161,7 @@ fn test_compile_entry_no_location() {
 fn test_compile_entry_no_knowledge_point() {
     let diag = make_diag(Some("E9999"), Some(make_loc()));
     let classified = make_classified(vec![]);
-    let hint = generate_compile_hint(&diag, &classified, HintLevel::Category);
+    let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
 
     let entry = CompileReportEntry {
         references: Vec::new(),
@@ -171,7 +180,7 @@ fn test_compile_entry_no_knowledge_point() {
 fn test_compile_entry_markdown_format() {
     let diag = make_diag(Some("E0382"), Some(make_loc()));
     let classified = make_classified(vec![KnowledgePoint::Rust(RustKnowledgePoint::Ownership)]);
-    let hint = generate_compile_hint(&diag, &classified, HintLevel::Concept);
+    let hint = generate_compile_hint(&diag, &classified, HintLevel::Direction);
 
     let entry = CompileReportEntry {
         references: Vec::new(),
@@ -233,16 +242,28 @@ fn test_test_failure_text_format() {
         result,
         classified: make_classified(vec![]),
         hint,
+        references: Vec::new(),
     };
     let mut report = DiagnosticReport::new();
     report.add_test(entry);
-    let text = report.to_text();
 
-    assert!(text.contains("[逻辑错误]"), "应有逻辑错误标签");
-    assert!(text.contains("test_case_03"), "应有用例名");
-    assert!(text.contains("3 2 1"), "应有期望输出");
-    assert!(text.contains("1 2 3"), "应有实际输出");
-    assert!(text.contains("提示"), "应有提示行");
+    // 默认逐级隐藏模式：Level 1 隐藏用例名与期望/实际输出
+    let progressive = report.to_text();
+    assert!(progressive.contains("[逻辑错误]"), "应有逻辑错误标签");
+    assert!(progressive.contains("提示"), "应有提示行");
+    assert!(
+        !progressive.contains("test_case_03"),
+        "Level 1 不应泄露用例名"
+    );
+    assert!(!progressive.contains("3 2 1"), "Level 1 不应泄露期望输出");
+
+    // FullEvidence 模式展示完整期望与实际输出
+    let full = report.to_full_text();
+    assert!(full.contains("[逻辑错误]"), "应有逻辑错误标签");
+    assert!(full.contains("test_case_03"), "应有用例名");
+    assert!(full.contains("3 2 1"), "应有期望输出");
+    assert!(full.contains("1 2 3"), "应有实际输出");
+    assert!(full.contains("提示"), "应有提示行");
 }
 
 #[test]
@@ -254,6 +275,7 @@ fn test_test_failure_markdown_format() {
         result,
         classified: make_classified(vec![]),
         hint,
+        references: Vec::new(),
     };
     let mut report = DiagnosticReport::new();
     report.add_test(entry);
@@ -285,6 +307,7 @@ fn test_run_summary_and_runtime_error_are_visible() {
         result: result.clone(),
         classified,
         hint,
+        references: Vec::new(),
     });
 
     let summary = format_test_run(&[result], false);
@@ -312,6 +335,7 @@ fn test_failure_report_displays_model_mapped_knowledge_points() {
         result,
         classified,
         hint,
+        references: Vec::new(),
     });
 
     assert!(report.to_text().contains("迭代器 / Iterator、算法逻辑"));
@@ -344,6 +368,7 @@ fn test_mixed_report_text() {
         result,
         classified: make_classified(vec![]),
         hint,
+        references: Vec::new(),
     });
 
     let text = report.to_text();
@@ -372,6 +397,7 @@ fn test_mixed_report_markdown_has_both_sections() {
         result,
         classified: make_classified(vec![]),
         hint,
+        references: Vec::new(),
     });
 
     let md = report.to_markdown();
@@ -504,6 +530,7 @@ fn streamed_test_hint_starts_on_the_line_after_its_label() {
             HintLevel::Concept,
         ),
         result,
+        references: Vec::new(),
     });
 
     assert!(report.test_stream_prefix(0, false).ends_with("提示：\n"));

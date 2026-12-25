@@ -1,0 +1,10 @@
+//! 离线概念学习与沙箱预测实验模块（`pada learn` 与 Web `/api/learn/*`）。
+
+pub mod catalog;
+pub mod lab;
+
+pub use catalog::{
+    ExpectedBehavior, Lesson, LessonDetail, PredictChallenge, all_lessons, enrich_lesson_with_kb,
+    find_lesson, format_lesson_card, format_topic_list, lessons_for_language,
+};
+pub use lab::{ExperimentOutcome, run_free_experiment, run_predict_experiment};

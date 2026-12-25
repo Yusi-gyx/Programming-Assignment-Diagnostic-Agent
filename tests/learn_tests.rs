@@ -1,0 +1,123 @@
+//! M4 离线概念学习与沙箱预测实验集成测试。
+
+use pada::language::Language;
+use pada::learn::{
+    ExpectedBehavior, all_lessons, find_lesson, lessons_for_language, run_free_experiment,
+    run_predict_experiment,
+};
+use pada::memory::KnowledgeProfile;
+use pada::tools::process::SandboxMode;
+
+#[test]
+fn lesson_catalog_covers_all_four_languages_with_strict_namespacing() {
+    let all = all_lessons();
+    assert!(all.len() >= 34, "expected >= 34 lessons, got {}", all.len());
+    assert!(lessons_for_language(Some(Language::Rust)).len() >= 10);
+    assert!(lessons_for_language(Some(Language::C)).len() >= 8);
+    assert!(lessons_for_language(Some(Language::Cpp)).len() >= 8);
+    assert!(lessons_for_language(Some(Language::Python)).len() >= 8);
+
+    for lesson in all {
+        assert_eq!(
+            lesson.knowledge_point.language(),
+            lesson.language,
+            "lesson {} violates language namespace isolation",
+            lesson.id
+        );
+        assert!(
+            !lesson.challenges.is_empty(),
+            "lesson {} must have at least one predict challenge",
+            lesson.id
+        );
+        for ch in &lesson.challenges {
+            assert!(
+                ch.correct_choice < ch.choices.len(),
+                "challenge {} has out-of-bounds correct_choice",
+                ch.id
+            );
+        }
+    }
+}
+
+#[test]
+fn lesson_lookup_supports_error_codes_ids_and_chinese_keywords() {
+    let by_code = find_lesson("e0382", None).expect("find E0382");
+    assert_eq!(by_code.id, "rust-ownership");
+
+    let by_zh = find_lesson("所有权", None).expect("find 所有权");
+    assert_eq!(by_zh.id, "rust-ownership");
+
+    let c_ptr = find_lesson("pointers", Some(Language::C)).expect("find C pointers");
+    assert_eq!(c_ptr.language, Language::C);
+
+    let py_indent = find_lesson("缩进", Some(Language::Python)).expect("find Python indentation");
+    assert_eq!(py_indent.id, "python-indentation");
+}
+
+#[test]
+fn rust_predict_experiment_runs_real_compiler_and_updates_mastery() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile_path = temp.path().join("profile.json");
+    let lesson = find_lesson("rust-ownership", Some(Language::Rust)).unwrap();
+
+    // 挑战 1：编译失败预测（E0382）
+    let ch1 = &lesson.challenges[0];
+    let out1 = run_predict_experiment(
+        lesson,
+        ch1,
+        ch1.correct_choice,
+        SandboxMode::Off,
+        Some(&profile_path),
+    )
+    .unwrap();
+    assert!(!out1.compiled);
+    assert_eq!(out1.actual_behavior, ExpectedBehavior::CompileError);
+    assert_eq!(out1.user_passed, Some(true));
+
+    // 挑战 2：正确输出 21 -> 42
+    let ch2 = &lesson.challenges[1];
+    let out2 = run_predict_experiment(
+        lesson,
+        ch2,
+        ch2.correct_choice,
+        SandboxMode::Off,
+        Some(&profile_path),
+    )
+    .unwrap();
+    assert!(out2.compiled);
+    assert_eq!(out2.actual_behavior, ExpectedBehavior::Output);
+    assert_eq!(out2.stdout.trim(), "21 -> 42");
+    assert_eq!(out2.user_passed, Some(true));
+
+    let profile = KnowledgeProfile::load(&profile_path).unwrap();
+    let mastery = profile.mastery.get(&lesson.knowledge_point).unwrap();
+    assert_eq!(mastery.history.len(), 2);
+    assert!(mastery.score > 0.65);
+}
+
+#[test]
+fn multi_language_sandbox_experiments_execute_c_cpp_and_python() {
+    if pada::tools::native::detect_native_compiler(Language::C).is_some() {
+        let lesson = find_lesson("c-pointers", Some(Language::C)).unwrap();
+        let ch = &lesson.challenges[0];
+        let out = run_free_experiment(Language::C, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
+        assert!(out.compiled, "{}", out.compile_output);
+        assert_eq!(out.stdout.trim(), "15");
+    }
+    if pada::tools::native::detect_native_compiler(Language::Cpp).is_some() {
+        let lesson = find_lesson("cpp-stl", Some(Language::Cpp)).unwrap();
+        let ch = &lesson.challenges[0];
+        let out =
+            run_free_experiment(Language::Cpp, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
+        assert!(out.compiled, "{}", out.compile_output);
+        assert_eq!(out.stdout.trim(), "1 4");
+    }
+    if pada::tools::python::detect_python_interpreter().is_some() {
+        let lesson = find_lesson("python-data-structures", Some(Language::Python)).unwrap();
+        let ch = &lesson.challenges[0];
+        let out =
+            run_free_experiment(Language::Python, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
+        assert!(out.compiled, "{}", out.compile_output);
+        assert_eq!(out.stdout.trim(), "9 9");
+    }
+}

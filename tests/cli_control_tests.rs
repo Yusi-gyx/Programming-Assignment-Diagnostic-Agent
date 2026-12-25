@@ -405,13 +405,14 @@ fn loading_tests_replaces_the_round_output_and_resets_to_hint_one() {
         new_round.contains("测试结果"),
         "test results missing: {stdout}"
     );
+    // 默认严格逐级隐藏：重置到 Hint 1 时不提前泄露失败用例名和实际输出
     assert!(
-        new_round.contains("generated_case"),
-        "case missing: {stdout}"
+        !new_round.contains("实际：0"),
+        "Hint 1 should hide actual output by default: {stdout}"
     );
     assert!(
-        new_round.contains("实际：0"),
-        "actual output missing: {stdout}"
+        new_round.contains("逻辑错误"),
+        "Hint 1 should show logic error category: {stdout}"
     );
 }
 
@@ -499,6 +500,7 @@ fn cli_run_timeout_becomes_runtime_diagnostic() {
             tests.to_str().unwrap(),
             "--run-timeout",
             "1",
+            "--show-evidence",
             "--no-interactive",
         ])
         .output()

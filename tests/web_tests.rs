@@ -1,11 +1,16 @@
+//! Web 服务端集成测试：SSE 事件流、Last-Event-ID 断线续传、带外 /cancel、
+//! CSRF 403 校验、endpoint 变更保护 API Key、逻辑错误卡片与静态模块化资源。
+
+use pada::config::model::{Config, ModelConfig};
 use pada::history::{Session, SessionContext};
 use pada::memory::KnowledgeProfile;
 use pada::models::{KnowledgePoint, RustKnowledgePoint};
 use pada::storage::DataStore;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 struct ServerGuard(Child);
@@ -22,18 +27,71 @@ fn unused_address() -> SocketAddr {
     listener.local_addr().unwrap()
 }
 
-fn request(address: SocketAddr, method: &str, path: &str, body: Option<&Value>) -> (u16, String) {
+fn spawn_web(data_dir: &std::path::Path) -> (ServerGuard, SocketAddr, String) {
+    let address = unused_address();
+    let child = Command::new(env!("CARGO_BIN_EXE_pada"))
+        .args([
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "web",
+            "--bind",
+            &address.to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let guard = ServerGuard(child);
+    let started = Instant::now();
+    loop {
+        if TcpStream::connect(address).is_ok() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (status, html) = raw_request(address, "GET", "/", None, &[]);
+    assert_eq!(status, 200);
+    let token = extract_csrf_token(&html).expect("CSRF token meta tag missing");
+    (guard, address, token)
+}
+
+fn extract_csrf_token(html: &str) -> Option<String> {
+    let marker = r#"<meta name="pada-csrf" content=""#;
+    let start = html.find(marker)? + marker.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+fn raw_request(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    extra_headers: &[(&str, &str)],
+) -> (u16, String) {
     let body = body.map(Value::to_string).unwrap_or_default();
     let mut stream = TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\n");
+    let has_ct = extra_headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    if !body.is_empty() && !has_ct {
+        req.push_str("Content-Type: application/json\r\n");
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    )
-    .unwrap();
+    ));
+    stream.write_all(req.as_bytes()).unwrap();
     stream.flush().unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
@@ -47,212 +105,367 @@ fn request(address: SocketAddr, method: &str, path: &str, body: Option<&Value>) 
     (status, body.to_owned())
 }
 
-fn wait_for_server(address: SocketAddr) {
-    let started = Instant::now();
-    loop {
-        if let Ok(mut stream) = TcpStream::connect(address) {
-            let _ = stream.write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
-            return;
-        }
-        assert!(started.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+fn authed_request(
+    address: SocketAddr,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, String) {
+    raw_request(address, method, path, body, &[("X-PADA-Token", token)])
 }
 
-fn snapshot(address: SocketAddr, id: &str) -> Value {
-    let (status, body) = request(address, "GET", &format!("/api/sessions/{id}"), None);
-    assert_eq!(status, 200, "{body}");
-    serde_json::from_str(&body).unwrap()
-}
-
-fn wait_for_output(address: SocketAddr, id: &str, expected: &str) -> Value {
-    let started = Instant::now();
-    loop {
-        let value = snapshot(address, id);
-        if value["output"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(expected)
-        {
-            return value;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "waiting for {expected}: {value}"
-        );
-        std::thread::sleep(Duration::from_millis(40));
+/// 读取 SSE 事件直到匹配 `predicate` 或超时，返回收到的所有事件封包。
+fn read_sse_until(
+    address: SocketAddr,
+    session_id: &str,
+    last_event_id: u64,
+    predicate: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut req = format!(
+        "GET /api/sessions/{session_id}/events HTTP/1.1\r\nHost: {address}\r\nAccept: text/event-stream\r\n"
+    );
+    if last_event_id > 0 {
+        req.push_str(&format!("Last-Event-ID: {last_event_id}\r\n"));
     }
-}
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    stream.flush().unwrap();
 
-fn wait_for_input_after(address: SocketAddr, id: &str, previous_output_len: usize) -> Value {
-    let started = Instant::now();
+    let mut reader = BufReader::new(stream);
+    // 跳过 HTTP 响应头
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).unwrap();
+    assert!(status_line.contains("200"), "{status_line}");
     loop {
-        let value = snapshot(address, id);
-        if value["input_ready"].as_bool() == Some(true)
-            && value["output"].as_str().unwrap_or_default().len() > previous_output_len
-        {
-            return value;
+        let mut header = String::new();
+        reader.read_line(&mut header).unwrap();
+        if header == "\r\n" || header.is_empty() {
+            break;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "waiting for input readiness after byte {previous_output_len}: {value}"
-        );
-        std::thread::sleep(Duration::from_millis(40));
     }
-}
 
-fn wait_for_session_end(address: SocketAddr, id: &str) -> Value {
+    let mut events = Vec::new();
     let started = Instant::now();
-    loop {
-        let value = snapshot(address, id);
-        if value["running"].as_bool() == Some(false) {
-            return value;
+    while started.elapsed() < Duration::from_secs(10) {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if let Some(json_str) = line.strip_prefix("data:")
+                    && let Ok(val) = serde_json::from_str::<Value>(json_str.trim())
+                {
+                    events.push(val);
+                    if predicate(&events) {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "waiting for session end: {value}"
-        );
-        std::thread::sleep(Duration::from_millis(40));
     }
+    events
 }
 
 #[test]
-fn web_server_serves_ui_and_reuses_the_interactive_cli_workflow() {
+fn web_csrf_rejects_missing_or_forged_tokens_and_foreign_origin() {
     let temp = tempfile::tempdir().unwrap();
-    let address = unused_address();
-    let child = Command::new(env!("CARGO_BIN_EXE_pada"))
-        .args([
-            "--data-dir",
-            temp.path().to_str().unwrap(),
-            "web",
-            "--bind",
-            &address.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = ServerGuard(child);
-    wait_for_server(address);
+    let (_guard, address, token) = spawn_web(temp.path());
 
-    let (status, page) = request(address, "GET", "/", None);
+    // 缺少 X-PADA-Token -> 403
+    let (status, body) = raw_request(
+        address,
+        "POST",
+        "/api/config/activate",
+        Some(&json!({ "profile_name": "x" })),
+        &[],
+    );
+    assert_eq!(status, 403, "{body}");
+
+    // 伪造 Origin -> 403
+    let (status, body) = raw_request(
+        address,
+        "POST",
+        "/api/config/activate",
+        Some(&json!({ "profile_name": "x" })),
+        &[("X-PADA-Token", &token), ("Origin", "https://evil.example")],
+    );
+    assert_eq!(status, 403, "{body}");
+
+    // 错误 Content-Type -> 403
+    let (status, body) = raw_request(
+        address,
+        "POST",
+        "/api/config/activate",
+        Some(&json!({ "profile_name": "x" })),
+        &[("X-PADA-Token", &token), ("Content-Type", "text/plain")],
+    );
+    assert_eq!(status, 403, "{body}");
+
+    // 静态资产可正常加载且无内联脚本
+    let (status, js) = raw_request(address, "GET", "/assets/js/sse.js", None, &[]);
     assert_eq!(status, 200);
-    assert!(page.contains("PADA Web"));
-    assert!(page.contains("/config"));
-    assert!(page.contains("输出字体大小"));
-    assert!(page.contains("pada-output-font-size"));
-    assert!(page.contains("可视化管理 Profile"));
-    assert!(page.contains("model-config-overlay"));
-    assert!(page.contains("statistics-panel"));
-    assert!(page.contains("statistics-resizer"));
-    assert!(page.contains("session-context"));
-    assert!(page.contains("pada-statistics-width"));
-    assert!(page.contains("pada-statistics-visible"));
-    assert!(page.contains("syncInputAvailability"));
-    assert!(page.contains("data.input_ready"));
-    assert!(page.contains("历史会话"));
-    assert!(page.contains("执行轨迹"));
-    assert!(page.contains("只读查看历史"));
-    assert!(page.contains("learning-open"));
-    assert!(page.contains("learning-overlay"));
-    assert!(page.contains("/api/learning-progress"));
-    assert!(page.contains("renderResumeHistory"));
-    assert!(page.contains("renderHistoryList"));
-    assert!(page.contains("closeModelConfig();toast"));
+    assert!(js.contains("SessionEventStream"));
+}
+
+#[test]
+fn web_sse_streams_events_supports_last_event_id_and_strict_disclosure() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_guard, address, token) = spawn_web(temp.path());
 
     let problem = temp.path().join("problem.md");
-    std::fs::write(&problem, "编译一个有效程序").unwrap();
-    let code =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust/valid/hello.rs");
-    let start = json!({
-        "args": [
-            "diagnose", "--problem", problem, "--code", code,
-            "--sandbox", "off"
-        ]
-    });
-    let (status, body) = request(address, "POST", "/api/sessions", Some(&start));
+    let code = temp.path().join("main.rs");
+    let tests = temp.path().join("tests.json");
+    std::fs::write(&problem, "输出 42").unwrap();
+    std::fs::write(&code, "fn main() { println!(\"0\"); }").unwrap();
+    std::fs::write(
+        &tests,
+        r#"[{"name":"answer_case","input":"","expected_output":"42"}]"#,
+    )
+    .unwrap();
+
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/sessions",
+        Some(&json!({
+            "problem": problem,
+            "code": code,
+            "tests": tests,
+            "hint": 1,
+            "sandbox": "off"
+        })),
+    );
     assert_eq!(status, 201, "{body}");
     let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let ready = wait_for_input_after(address, &id, 0);
-    assert!(ready["output"].as_str().unwrap().contains("pada[1]>"));
-    let initial_output_len = ready["output"].as_str().unwrap().len();
 
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/sessions/{id}/input"),
-        Some(&json!({ "input": "/status\n/exit" })),
+    // 订阅 SSE 直到首轮进入 awaiting_input
+    let first_batch = read_sse_until(address, &id, 0, |evs| {
+        evs.iter()
+            .any(|e| e["event"]["type"].as_str() == Some("awaiting_input"))
+    });
+    let report_ev = first_batch
+        .iter()
+        .find(|e| e["event"]["type"].as_str() == Some("diagnostic_report_ready"))
+        .expect("missing diagnostic_report_ready");
+    // Level 1 默认逐级隐藏：测试失败卡片隐藏用例名和期望输出
+    assert_eq!(report_ev["event"]["disclosure"], "progressive");
+    assert_eq!(
+        report_ev["event"]["test_entries"][0]["category"],
+        "逻辑错误"
     );
-    assert_eq!(status, 400, "{body}");
+    assert!(report_ev["event"]["test_entries"][0]["name"].is_null());
+    assert!(report_ev["event"]["test_entries"][0]["expected_output"].is_null());
 
-    let (status, body) = request(
+    let last_id = first_batch.last().unwrap()["id"].as_u64().unwrap();
+
+    // 发送 /hint 4 解锁完整证据，并通过 Last-Event-ID 只接收新事件
+    let (status, body) = authed_request(
         address,
+        &token,
         "POST",
-        &format!("/api/sessions/{id}/input"),
-        Some(&json!({ "input": "" })),
+        &format!("/api/sessions/{id}/commands"),
+        Some(&json!({ "input": "/hint 4" })),
     );
     assert_eq!(status, 200, "{body}");
-    let ready = wait_for_input_after(address, &id, initial_output_len);
-    let previous_output_len = ready["output"].as_str().unwrap().len();
 
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/sessions/{id}/input"),
-        Some(&json!({ "input": "/status" })),
+    let second_batch = read_sse_until(address, &id, last_id, |evs| {
+        evs.iter()
+            .any(|e| e["event"]["type"].as_str() == Some("awaiting_input"))
+    });
+    assert!(
+        second_batch
+            .iter()
+            .all(|e| e["id"].as_u64().unwrap() > last_id)
     );
-    assert_eq!(status, 200, "{body}");
-    wait_for_input_after(address, &id, previous_output_len);
+    let l4_report = second_batch
+        .iter()
+        .find(|e| e["event"]["type"].as_str() == Some("diagnostic_report_ready"))
+        .expect("missing L4 diagnostic_report_ready");
+    assert_eq!(l4_report["event"]["test_entries"][0]["name"], "answer_case");
+    assert_eq!(
+        l4_report["event"]["test_entries"][0]["expected_output"],
+        "42"
+    );
 
-    let (status, body) = request(
+    // 正常退出会话
+    let (status, body) = authed_request(
         address,
+        &token,
         "POST",
-        &format!("/api/sessions/{id}/input"),
+        &format!("/api/sessions/{id}/commands"),
         Some(&json!({ "input": "/exit" })),
     );
     assert_eq!(status, 200, "{body}");
-    let started = Instant::now();
-    loop {
-        let value = snapshot(address, &id);
-        if !value["running"].as_bool().unwrap() {
-            assert_eq!(value["exit_code"], 0);
-            break;
-        }
-        assert!(started.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(40));
-    }
+    let end_batch = read_sse_until(
+        address,
+        &id,
+        second_batch.last().unwrap()["id"].as_u64().unwrap(),
+        |evs| {
+            evs.iter()
+                .any(|e| e["event"]["type"].as_str() == Some("session_ended"))
+        },
+    );
+    assert!(
+        end_batch
+            .iter()
+            .any(|e| e["event"]["type"].as_str() == Some("session_ended"))
+    );
 }
 
 #[test]
-fn web_learning_progress_is_available_without_a_tutor_session() {
+fn web_out_of_band_cancel_interrupts_stalled_model_call() {
     let temp = tempfile::tempdir().unwrap();
-    let address = unused_address();
-    let child = Command::new(env!("CARGO_BIN_EXE_pada"))
-        .args([
-            "--data-dir",
-            temp.path().to_str().unwrap(),
-            "web",
-            "--bind",
-            &address.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = ServerGuard(child);
-    wait_for_server(address);
+    let store = DataStore::new(temp.path().to_path_buf());
+    let mock_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = Config::default_template();
+    let mut model = ModelConfig::local("slow-mock", 8192);
+    model.endpoint = format!("http://{}/v1", mock_listener.local_addr().unwrap());
+    cfg.profiles.insert("local".into(), model);
+    cfg.save(&store.config_path()).unwrap();
 
-    let (status, body) = request(address, "GET", "/api/learning-progress", None);
+    let (connected_tx, connected_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mock_server = std::thread::spawn(move || {
+        let (socket, _) = mock_listener.accept().unwrap();
+        let _ = connected_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        drop(socket);
+    });
+
+    let (_guard, address, token) = spawn_web(temp.path());
+    let problem = temp.path().join("problem.md");
+    std::fs::write(&problem, "所有权练习").unwrap();
+    let code = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/rust/ownership/e0382.rs");
+
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/sessions",
+        Some(&json!({
+            "problem": problem,
+            "code": code,
+            "hint": 3,
+            "sandbox": "off"
+        })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 等模型请求真正挂起，再通过带外 POST /cancel 立即打断
+    connected_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let started = Instant::now();
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        &format!("/api/sessions/{id}/cancel"),
+        Some(&json!({})),
+    );
     assert_eq!(status, 200, "{body}");
-    let empty: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(empty["weak_count"], 0);
-    assert!(empty["points"].as_array().unwrap().is_empty());
 
+    let events = read_sse_until(address, &id, 0, |evs| {
+        evs.iter()
+            .any(|e| e["event"]["type"].as_str() == Some("awaiting_input"))
+    });
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(
+        events.iter().any(|e| {
+            e["event"]["type"].as_str() == Some("notice")
+                && e["event"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("取消")
+        }),
+        "expected cancellation notice: {events:?}"
+    );
+    let _ = release_tx.send(());
+    let _ = mock_server.join();
+}
+
+#[test]
+fn web_config_blocks_api_key_exfiltration_on_endpoint_host_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_guard, address, token) = spawn_web(temp.path());
+
+    let create = json!({
+        "profile_name": "work",
+        "endpoint": "https://proxy.example/v1",
+        "api_key": "super-secret-value",
+        "model_name": "coder-model",
+        "context_length": 32768,
+        "reasoning": false,
+        "reasoning_protocol": "compatible",
+        "input_price": 1.0,
+        "output_price": 2.0,
+        "activate": true
+    });
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/config/profiles",
+        Some(&create),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains("super-secret-value"));
+
+    // 同一主机改名 -> 允许保留原 API Key
+    let same_host = json!({
+        "original_name": "work",
+        "profile_name": "work-v2",
+        "endpoint": "https://proxy.example/v1/chat/completions",
+        "model_name": "coder-model-v2",
+        "context_length": 65536,
+        "input_price": 1.0,
+        "output_price": 2.0
+    });
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/config/profiles",
+        Some(&same_host),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    // 更换主机但不重填/清空 API Key -> 拒绝（B-09）
+    let different_host = json!({
+        "original_name": "work-v2",
+        "profile_name": "work-v2",
+        "endpoint": "https://attacker.example/v1/chat/completions",
+        "model_name": "coder-model-v2",
+        "context_length": 65536,
+        "input_price": 1.0,
+        "output_price": 2.0
+    });
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/config/profiles",
+        Some(&different_host),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("不能自动沿用旧 API Key"), "{body}");
+}
+
+#[test]
+fn web_doctor_history_kb_and_learning_progress_endpoints_work() {
+    let temp = tempfile::tempdir().unwrap();
     let store = DataStore::new(temp.path().to_path_buf());
     let mut profile = KnowledgeProfile::default();
     profile.record_feedback(
@@ -261,215 +474,34 @@ fn web_learning_progress_is_available_without_a_tutor_session() {
         pada::memory::now_timestamp(),
     );
     profile.save(&store.learning_profile_path()).unwrap();
-    let (status, body) = request(address, "GET", "/api/learning-progress", None);
-    assert_eq!(status, 200, "{body}");
-    let progress: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(progress["weak_count"], 1);
-    assert_eq!(progress["points"][0]["name"], "借用 / Borrow");
-    assert_eq!(progress["points"][0]["practice_count"], 1);
-    assert!(progress["points"][0]["score_percent"].as_u64().unwrap() < 60);
-}
 
-#[test]
-fn web_resume_reports_input_readiness_and_history_trace_is_explicitly_read_only() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = DataStore::new(temp.path().to_path_buf());
-    let problem = temp.path().join("problem.md");
-    let code = temp.path().join("main.rs");
-    std::fs::write(&problem, "编译一个有效程序").unwrap();
-    std::fs::write(&code, "fn main() { println!(\"ok\"); }").unwrap();
-    let mut saved = Session::new("可恢复历史");
+    let mut saved = Session::new("历史测试会话");
     saved.set_context(SessionContext {
-        problem,
-        code: Some(code),
+        problem: temp.path().join("p.md"),
+        code: Some(temp.path().join("a.rs")),
         ..Default::default()
     });
     store.save_auto_session(&saved).unwrap();
 
-    let address = unused_address();
-    let child = Command::new(env!("CARGO_BIN_EXE_pada"))
-        .args([
-            "--data-dir",
-            temp.path().to_str().unwrap(),
-            "web",
-            "--bind",
-            &address.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = ServerGuard(child);
-    wait_for_server(address);
+    let (_guard, address, _token) = spawn_web(temp.path());
 
-    let (status, body) = request(
-        address,
-        "POST",
-        "/api/sessions",
-        Some(&json!({ "args": ["resume", "--last"] })),
-    );
-    assert_eq!(status, 201, "{body}");
-    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let resumed = wait_for_input_after(address, &id, 0);
-    assert!(resumed["running"].as_bool().unwrap());
-    assert!(resumed["output"].as_str().unwrap().contains("pada[1]>"));
-
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/sessions/{id}/input"),
-        Some(&json!({ "input": "/exit" })),
-    );
+    let (status, body) = raw_request(address, "GET", "/api/doctor", None, &[]);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(wait_for_session_end(address, &id)["exit_code"], 0);
+    assert!(body.contains("rustc"));
 
-    let (status, body) = request(
-        address,
-        "POST",
-        "/api/sessions",
-        Some(&json!({ "args": ["resume"] })),
-    );
-    assert_eq!(status, 201, "{body}");
-    let selection_id = serde_json::from_str::<Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let selection = wait_for_input_after(address, &selection_id, 0);
-    assert!(
-        selection["output"]
-            .as_str()
-            .unwrap()
-            .contains("请选择会话序号")
-    );
-    let selection_output_len = selection["output"].as_str().unwrap().len();
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/sessions/{selection_id}/input"),
-        Some(&json!({ "input": "1" })),
-    );
+    let (status, body) = raw_request(address, "GET", "/api/learning-progress", None, &[]);
     assert_eq!(status, 200, "{body}");
-    let selected = wait_for_input_after(address, &selection_id, selection_output_len);
-    assert!(selected["output"].as_str().unwrap().contains("pada[1]>"));
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/sessions/{selection_id}/input"),
-        Some(&json!({ "input": "/exit" })),
-    );
+    let prog: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(prog["weak_count"], 1);
+
+    let (status, body) = raw_request(address, "GET", "/api/history", None, &[]);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(wait_for_session_end(address, &selection_id)["exit_code"], 0);
+    assert!(body.contains("历史测试会话"));
 
-    let (status, body) = request(
-        address,
-        "POST",
-        "/api/sessions",
-        Some(&json!({ "args": ["history"] })),
-    );
-    assert_eq!(status, 201, "{body}");
-    let history_id = serde_json::from_str::<Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let history = wait_for_output(address, &history_id, "最近的诊断会话");
-    assert_eq!(history["input_ready"], false);
-
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/sessions/{history_id}/input"),
-        Some(&json!({ "input": "1" })),
-    );
-    assert_eq!(status, 409, "{body}");
-}
-
-#[test]
-fn web_model_config_api_manages_profiles_without_exposing_api_keys() {
-    let temp = tempfile::tempdir().unwrap();
-    let address = unused_address();
-    let child = Command::new(env!("CARGO_BIN_EXE_pada"))
-        .args([
-            "--data-dir",
-            temp.path().to_str().unwrap(),
-            "web",
-            "--bind",
-            &address.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = ServerGuard(child);
-    wait_for_server(address);
-
-    let (status, body) = request(address, "GET", "/api/config", None);
+    let (status, body) = raw_request(address, "GET", "/api/kb/status", None, &[]);
     assert_eq!(status, 200, "{body}");
-    let initial = serde_json::from_str::<Value>(&body).unwrap();
-    assert!(initial["profiles"].as_array().unwrap().is_empty());
-    assert_eq!(initial["presets"].as_array().unwrap().len(), 3);
-
-    let profile = json!({
-        "profile_name": "work",
-        "endpoint": "https://proxy.example/v1",
-        "api_key": "super-secret-value",
-        "model_name": "coder-model",
-        "context_length": 32768,
-        "reasoning": true,
-        "reasoning_protocol": "compatible",
-        "input_price": 1.25,
-        "output_price": 3.5,
-        "activate": true
-    });
-    let (status, body) = request(address, "POST", "/api/config/profiles", Some(&profile));
-    assert_eq!(status, 200, "{body}");
-    assert!(!body.contains("super-secret-value"));
-    let value = serde_json::from_str::<Value>(&body).unwrap();
-    assert_eq!(value["active_profile"], "work");
-    assert_eq!(
-        value["profiles"][0]["endpoint"],
-        "https://proxy.example/v1/chat/completions"
-    );
-    assert_eq!(value["profiles"][0]["has_api_key"], true);
-    assert!(value["profiles"][0].get("api_key").is_none());
-
-    let edit_without_key = json!({
-        "original_name": "work",
-        "profile_name": "work-renamed",
-        "endpoint": "https://proxy.example/v1/chat/completions",
-        "model_name": "coder-model-v2",
-        "context_length": 65536,
-        "reasoning": false,
-        "reasoning_protocol": "auto",
-        "input_price": 1.25,
-        "output_price": 3.5
-    });
-    let (status, body) = request(
-        address,
-        "POST",
-        "/api/config/profiles",
-        Some(&edit_without_key),
-    );
-    assert_eq!(status, 200, "{body}");
-    let saved = pada::config::model::Config::load(&temp.path().join("config.toml")).unwrap();
-    assert_eq!(saved.active_profile, "work-renamed");
-    assert_eq!(saved.active().unwrap().api_key, "super-secret-value");
-    assert_eq!(saved.active().unwrap().model_name, "coder-model-v2");
-
-    let (status, body) = request(
-        address,
-        "DELETE",
-        "/api/config/profiles",
-        Some(&json!({ "profile_name": "work-renamed" })),
-    );
-    assert_eq!(status, 200, "{body}");
-    let value = serde_json::from_str::<Value>(&body).unwrap();
-    assert_eq!(value["active_profile"], "");
-    assert!(value["profiles"].as_array().unwrap().is_empty());
+    let kb: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(kb["synced"], false);
 }
 
 #[test]
@@ -480,4 +512,93 @@ fn remote_bind_requires_an_explicit_flag() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-remote"));
+}
+
+#[test]
+fn web_learn_notebook_and_practice_endpoints_work_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_guard, address, token) = spawn_web(temp.path());
+
+    // 1) Learn: 列出课程、查看课程详情、执行真实 Python 沙箱实验
+    let (status, body) = raw_request(address, "GET", "/api/learn/topics?language=rust", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let topics: Value = serde_json::from_str(&body).unwrap();
+    assert!(topics["topics"].as_array().unwrap().len() >= 10);
+
+    let (status, body) = raw_request(address, "GET", "/api/learn/lesson?topic=E0382", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let detail: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(detail["lesson"]["id"], "rust-ownership");
+
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/learn/experiment",
+        Some(&json!({
+            "language": "python",
+            "code": "print(6 * 7)",
+            "sandbox": "off"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let exp: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(exp["compiled"], true);
+    assert_eq!(exp["stdout"].as_str().unwrap().trim(), "42");
+
+    // 2) Notebook: 回填、查询与导出
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/notebook/backfill",
+        Some(&json!({})),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = raw_request(address, "GET", "/api/notebook", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let nb: Value = serde_json::from_str(&body).unwrap();
+    assert!(nb["entries"].is_array());
+
+    // 3) Practice: 列出练习、启动练习工作区、提交正确解判题并更新掌握度
+    let (status, body) = raw_request(
+        address,
+        "GET",
+        "/api/practice/drills?language=python",
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    let drills: Value = serde_json::from_str(&body).unwrap();
+    let drill_list = drills["drills"].as_array().unwrap();
+    assert!(drill_list.len() >= 6);
+
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/practice/start",
+        Some(&json!({ "language": "python", "topic": "drill-py-syntax-01" })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(started["drill"]["id"], "drill-py-syntax-01");
+
+    let ref_drill = pada::practice::find_drill("drill-py-syntax-01", None).unwrap();
+    let (status, body) = authed_request(
+        address,
+        &token,
+        "POST",
+        "/api/practice/check",
+        Some(&json!({
+            "drill_id": ref_drill.id,
+            "code": ref_drill.reference_solution,
+            "hint_level": 1,
+            "sandbox": "off"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let checked: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(checked["passed_all"], true, "{body}");
 }

@@ -1,35 +1,37 @@
-//! 诊断报告格式化（开发计划第 12 步）
+//! 诊断报告格式化（开发计划第 12 步 + 严格逐级隐藏披露控制）
 //!
 //! 职责：
-//! - 将编译诊断与测试失败格式化为人类可读的文本报告
-//! - 支持控制台文本与 Markdown 两种格式
-//! - 格式对应 DESIGN.md §5.3 的输出规范
-//!
-//! 设计原则：
-//! - 报告格式化是确定性逻辑，由 Rust 完成
-//! - LLM 仅在后续步骤负责自然语言化提示内容
-//!
-//! # 输出格式（DESIGN.md §5.3）
-//!
-//! 控制台文本：
-//! ```text
-//! [编译错误] main.rs:7:5  E0382 (borrow of moved value)
-//!   知识点：Ownership / Move
-//!   提示：这是一个编译错误
-//!
-//! [逻辑错误] test_case_03
-//!   期望输出：3 2 1
-//!   实际输出：1 2 3
-//!   知识点：待分析
-//!   提示：这是一个逻辑错误（测试未通过）
-//! ```
-//!
-//! Markdown 格式类似，使用代码块和列表语法。
+//! - 将编译诊断与测试失败格式化为人类可读的文本与 Markdown 报告
+//! - 默认采用 [`DisclosureMode::Progressive`]（严格逐级隐藏），避免低提示等级
+//!   提前暴露错误位置、错误码、知识点、编译器完整消息或测试期望/实际输出
+//! - 支持 [`DisclosureMode::FullEvidence`]（`--show-evidence` / `/evidence`）或
+//!   [`DiagnosticReport::to_full_text`]（供轨迹审计和对话上下文使用）
 
 use crate::analysis::diff::DiagnosisDiff;
 use crate::analysis::error_parser::CompilerDiagnostic;
-use crate::analysis::hint::{Hint, format_location, knowledge_point_text};
-use crate::models::{Diagnostic, TestResult};
+use crate::analysis::hint::{Hint, format_location, hint_level_as_number, knowledge_point_text};
+use crate::models::{Diagnostic, HintLevel, TestResult};
+use serde::{Deserialize, Serialize};
+
+// ============================================================
+// 证据披露模式
+// ============================================================
+
+/// 诊断证据的披露模式。
+///
+/// - `Progressive`（默认）：严格按照每条目的 `HintLevel` 逐级披露：
+///   - Level 1：仅错误类别与 Level 1 提示
+///   - Level 2：增加位置（及主 span 源码行）或失败测试用例名
+///   - Level 3：增加错误码、知识点、官方知识库推荐与概念提示
+///   - Level 4–5：完整展示编译器消息、测试期望/实际输出、运行错误与修改方向/参考方案
+/// - `FullEvidence`：始终显示完整编译/测试证据（对应 `--show-evidence` / `/evidence`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisclosureMode {
+    #[default]
+    Progressive,
+    FullEvidence,
+}
 
 // ============================================================
 // 报告条目
@@ -49,7 +51,7 @@ pub struct CompileReportEntry {
 }
 
 /// 报告与 Web 共用的知识库推荐展示模型。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KbRecommendation {
     pub title: String,
     pub section: String,
@@ -78,6 +80,8 @@ pub struct TestReportEntry {
     pub classified: Diagnostic,
     /// 分层提示
     pub hint: Hint,
+    /// 知识库推荐的官方资料（仅 Rust 且只来自本地索引的真实记录；可为空）。
+    pub references: Vec<KbRecommendation>,
 }
 
 // ============================================================
@@ -95,12 +99,23 @@ pub struct DiagnosticReport {
     pub test_run: Option<(usize, usize)>,
     /// 仅在用户执行 recheck 后出现的前后轮确定性差异。
     pub changes: Option<DiagnosisDiff>,
+    /// 证据披露模式（默认严格逐级隐藏）。
+    pub disclosure: DisclosureMode,
 }
 
 impl DiagnosticReport {
-    /// 创建空报告。
+    /// 创建空报告（默认采用严格逐级隐藏）。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_disclosure(mut self, disclosure: DisclosureMode) -> Self {
+        self.disclosure = disclosure;
+        self
+    }
+
+    pub fn set_disclosure(&mut self, disclosure: DisclosureMode) {
+        self.disclosure = disclosure;
     }
 
     /// 添加一条编译诊断。
@@ -126,35 +141,24 @@ impl DiagnosticReport {
         self.compile_entries.is_empty() && self.test_entries.is_empty()
     }
 
-    /// 格式化为控制台文本（DESIGN.md §5.3 格式）。
+    /// 当前报告条目中的最高提示等级（空报告时默认为 Category）。
+    pub fn effective_level(&self) -> HintLevel {
+        self.compile_entries
+            .iter()
+            .map(|entry| entry.hint.level)
+            .chain(self.test_entries.iter().map(|entry| entry.hint.level))
+            .max_by_key(|level| hint_level_as_number(*level))
+            .unwrap_or(HintLevel::Category)
+    }
+
+    /// 格式化为控制台文本（遵循 `self.disclosure`）。
     pub fn to_text(&self) -> String {
-        let mut out = String::new();
+        self.render_text_excluding(&[], &[], self.disclosure)
+    }
 
-        if let Some(changes) = &self.changes {
-            out.push_str(&changes.to_text());
-            out.push('\n');
-        }
-
-        for entry in &self.compile_entries {
-            out.push_str(&format_compile_entry_text(entry));
-            out.push('\n');
-        }
-
-        for entry in &self.test_entries {
-            out.push_str(&format_test_entry_text(entry));
-            out.push('\n');
-        }
-
-        if self.is_empty() {
-            match self.test_run {
-                Some((total, passed)) => out.push_str(&format!(
-                    "✓ 未发现问题：编译通过，测试 {passed}/{total} 通过。\n"
-                )),
-                None => out.push_str("✓ 编译通过。\n"),
-            }
-        }
-
-        out
+    /// 始终输出完整证据文本（供历史审计轨迹与对话上下文使用，不受逐级隐藏影响）。
+    pub fn to_full_text(&self) -> String {
+        self.render_text_excluding(&[], &[], DisclosureMode::FullEvidence)
     }
 
     /// 面向真实终端的彩色文本。重定向到文件时应继续使用 [`Self::to_text`]。
@@ -163,20 +167,31 @@ impl DiagnosticReport {
     }
 
     pub fn to_text_excluding(&self, compile: &[usize], tests: &[usize]) -> String {
+        self.render_text_excluding(compile, tests, self.disclosure)
+    }
+
+    fn render_text_excluding(
+        &self,
+        compile: &[usize],
+        tests: &[usize],
+        disclosure: DisclosureMode,
+    ) -> String {
         let mut out = String::new();
+        let level = self.effective_level();
+
         if let Some(changes) = &self.changes {
-            out.push_str(&changes.to_text());
+            out.push_str(&changes.to_text_for_level(level, disclosure));
             out.push('\n');
         }
         for (index, entry) in self.compile_entries.iter().enumerate() {
             if !compile.contains(&index) {
-                out.push_str(&format_compile_entry_text(entry));
+                out.push_str(&format_compile_entry_text(entry, disclosure));
                 out.push('\n');
             }
         }
         for (index, entry) in self.test_entries.iter().enumerate() {
             if !tests.contains(&index) {
-                out.push_str(&format_test_entry_text(entry));
+                out.push_str(&format_test_entry_text(entry, disclosure));
                 out.push('\n');
             }
         }
@@ -197,17 +212,26 @@ impl DiagnosticReport {
 
     /// 按诊断条目生成终端页面，供多条模型提示交互浏览。
     pub fn terminal_pages(&self, colored: bool) -> Vec<String> {
+        let disclosure = self.disclosure;
+        let level = self.effective_level();
         let mut pages = self
             .compile_entries
             .iter()
-            .map(format_compile_entry_text)
-            .chain(self.test_entries.iter().map(format_test_entry_text))
+            .map(|entry| format_compile_entry_text(entry, disclosure))
+            .chain(
+                self.test_entries
+                    .iter()
+                    .map(|entry| format_test_entry_text(entry, disclosure)),
+            )
             .map(|page| format!("{page}\n"))
             .collect::<Vec<_>>();
         if let Some(changes) = &self.changes
             && let Some(first) = pages.first_mut()
         {
-            first.insert_str(0, &format!("{}\n", changes.to_text()));
+            first.insert_str(
+                0,
+                &format!("{}\n", changes.to_text_for_level(level, disclosure)),
+            );
         }
         if pages.is_empty() {
             pages.push(self.to_text());
@@ -223,21 +247,31 @@ impl DiagnosticReport {
     }
 
     pub fn compile_stream_prefix(&self, index: usize, colored: bool) -> String {
-        stream_prefix_compile(&self.compile_entries[index], colored)
+        stream_prefix_compile(&self.compile_entries[index], self.disclosure, colored)
     }
 
     pub fn test_stream_prefix(&self, index: usize, colored: bool) -> String {
-        stream_prefix_test(&self.test_entries[index], colored)
+        stream_prefix_test(&self.test_entries[index], self.disclosure, colored)
     }
 
-    /// 格式化为 Markdown（供 `--report report.md` 导出）。
+    /// 格式化为 Markdown（遵循 `self.disclosure`）。
     pub fn to_markdown(&self) -> String {
+        self.render_markdown(self.disclosure)
+    }
+
+    /// 始终输出完整证据 Markdown（用于需要完整档案的场景）。
+    pub fn to_full_markdown(&self) -> String {
+        self.render_markdown(DisclosureMode::FullEvidence)
+    }
+
+    fn render_markdown(&self, disclosure: DisclosureMode) -> String {
         let mut out = String::new();
+        let level = self.effective_level();
 
         out.push_str("# 诊断报告\n\n");
 
         if let Some(changes) = &self.changes {
-            out.push_str(&changes.to_markdown());
+            out.push_str(&changes.to_markdown_for_level(level, disclosure));
         }
 
         if self.is_empty() {
@@ -253,7 +287,7 @@ impl DiagnosticReport {
         if !self.compile_entries.is_empty() {
             out.push_str("## 编译诊断\n\n");
             for entry in &self.compile_entries {
-                out.push_str(&format_compile_entry_markdown(entry));
+                out.push_str(&format_compile_entry_markdown(entry, disclosure));
                 out.push('\n');
             }
         }
@@ -261,7 +295,7 @@ impl DiagnosticReport {
         if !self.test_entries.is_empty() {
             out.push_str("## 测试失败\n\n");
             for entry in &self.test_entries {
-                out.push_str(&format_test_entry_markdown(entry));
+                out.push_str(&format_test_entry_markdown(entry, disclosure));
                 out.push('\n');
             }
         }
@@ -270,13 +304,55 @@ impl DiagnosticReport {
     }
 }
 
+/// 完整证据模式的测试运行汇总（保留兼容签名）。
 pub fn format_test_run(results: &[TestResult], colored: bool) -> String {
+    format_test_run_for_level(
+        results,
+        HintLevel::Solution,
+        DisclosureMode::FullEvidence,
+        colored,
+    )
+}
+
+/// 按提示等级和披露模式格式化测试运行汇总。
+///
+/// - `FullEvidence` 或 Level 4–5：列出全部用例及失败用例的期望/实际/运行错误。
+/// - `Progressive` + Level 1：仅显示通过数/总数，不泄露失败用例名、期望/实际输出或运行错误。
+/// - `Progressive` + Level 2–3：显示各用例通过/失败状态和用例名，但不泄露期望/实际输出或运行错误。
+pub fn format_test_run_for_level(
+    results: &[TestResult],
+    level: HintLevel,
+    disclosure: DisclosureMode,
+    colored: bool,
+) -> String {
     let passed = results.iter().filter(|result| result.passed).count();
+    let failed = results.len().saturating_sub(passed);
     let mut out = format!(
         "\n┌─ {}  {passed}/{} 通过 ─────────────────────\n",
         terminal_style("测试结果", "1;36", colored),
         results.len()
     );
+    let show_names =
+        failed == 0 || disclosure == DisclosureMode::FullEvidence || level != HintLevel::Category;
+    let show_outputs = disclosure == DisclosureMode::FullEvidence
+        || matches!(level, HintLevel::Direction | HintLevel::Solution);
+
+    if !show_names {
+        if failed > 0 {
+            out.push_str(&format!(
+                "│ {} 有 {failed} 个测试未通过（输入 /next 查看失败用例，或 /evidence 显示完整证据）\n",
+                terminal_style("✗", "1;31", colored)
+            ));
+        } else {
+            out.push_str(&format!(
+                "│ {} 全部测试已通过\n",
+                terminal_style("✓", "1;32", colored)
+            ));
+        }
+        out.push_str("└────────────────────────────────────────────\n");
+        return out;
+    }
+
     for result in results {
         if result.passed {
             out.push_str(&format!(
@@ -290,16 +366,18 @@ pub fn format_test_run(results: &[TestResult], colored: bool) -> String {
                 terminal_style("✗", "1;31", colored),
                 result.name
             ));
-            out.push_str(&format!(
-                "│   期望：{}\n",
-                visible_output(&result.expected_output)
-            ));
-            out.push_str(&format!(
-                "│   实际：{}\n",
-                visible_output(&result.actual_output)
-            ));
-            if let Some(error) = &result.runtime_error {
-                out.push_str(&format!("│   运行错误：{}\n", visible_output(error)));
+            if show_outputs {
+                out.push_str(&format!(
+                    "│   期望：{}\n",
+                    visible_output(&result.expected_output)
+                ));
+                out.push_str(&format!(
+                    "│   实际：{}\n",
+                    visible_output(&result.actual_output)
+                ));
+                if let Some(error) = &result.runtime_error {
+                    out.push_str(&format!("│   运行错误：{}\n", visible_output(error)));
+                }
             }
         }
     }
@@ -324,58 +402,110 @@ fn terminal_style(text: &str, code: &str, enabled: bool) -> String {
     }
 }
 
-fn stream_prefix_compile(entry: &CompileReportEntry, colored: bool) -> String {
+/// 从主 span 提取不带编译器解释标签的源码行片段，用于 Level 2 定位展示。
+fn primary_source_snippet(diag: &CompilerDiagnostic) -> Option<&str> {
+    diag.spans
+        .iter()
+        .find(|span| span.is_primary)
+        .or_else(|| diag.spans.first())
+        .and_then(|span| span.text.first())
+        .map(|line| line.text.trim())
+        .filter(|text| !text.is_empty())
+}
+
+fn effective_stage(level: HintLevel, disclosure: DisclosureMode) -> HintLevel {
+    match disclosure {
+        DisclosureMode::FullEvidence => HintLevel::Solution,
+        DisclosureMode::Progressive => level,
+    }
+}
+
+fn stream_prefix_compile(
+    entry: &CompileReportEntry,
+    disclosure: DisclosureMode,
+    colored: bool,
+) -> String {
+    let stage = effective_stage(entry.hint.level, disclosure);
     let location = entry
         .diag
         .location
         .as_ref()
         .map(format_location)
         .unwrap_or_else(|| "未知位置".into());
-    let heading = format!(
-        "[{}] {}  {} ({})",
-        category_label(&entry.classified),
-        location,
-        entry.diag.code.as_deref().unwrap_or("无错误码"),
-        entry.diag.message
-    );
-    let knowledge = entry
-        .classified
-        .knowledge_points
-        .iter()
-        .map(|point| knowledge_point_text(point))
-        .collect::<Vec<_>>()
-        .join("、");
-    let value = if knowledge.is_empty() {
-        "待分析"
-    } else {
-        &knowledge
+    let heading = match stage {
+        HintLevel::Category => format!("[{}]", category_label(&entry.classified)),
+        HintLevel::Location => format!("[{}] {}", category_label(&entry.classified), location),
+        HintLevel::Concept => match entry.diag.code.as_deref() {
+            Some(code) => format!(
+                "[{}] {}  {}",
+                category_label(&entry.classified),
+                location,
+                code
+            ),
+            None => format!("[{}] {}", category_label(&entry.classified), location),
+        },
+        HintLevel::Direction | HintLevel::Solution => format!(
+            "[{}] {}  {} ({})",
+            category_label(&entry.classified),
+            location,
+            entry.diag.code.as_deref().unwrap_or("无错误码"),
+            entry.diag.message
+        ),
     };
-    let text = format!("{}\n  知识点：{}\n  提示：\n", heading, value);
+    let show_knowledge = matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    );
+    let mut text = format!("{heading}\n");
+    if show_knowledge {
+        let value = knowledge_points_text(&entry.classified);
+        text.push_str(&format!("  知识点：{value}\n"));
+    }
+    text.push_str("  提示：\n");
     if colored {
         format!(
-            "\x1b[31;1m{heading}\x1b[0m\n  \x1b[33;1m知识点：\x1b[0m{}\n  \x1b[34;1m提示：\x1b[0m\n",
-            value
+            "{}\n",
+            text.lines()
+                .map(colorize_line)
+                .collect::<Vec<_>>()
+                .join("\n")
         )
     } else {
         text
     }
 }
 
-fn stream_prefix_test(entry: &TestReportEntry, colored: bool) -> String {
-    let heading = format!("[{}] {}", test_label(entry), entry.result.name);
-    let mut text = format!(
-        "{}\n  期望输出：{}\n  实际输出：{}\n",
-        heading,
-        visible_output(&entry.result.expected_output),
-        visible_output(&entry.result.actual_output),
-    );
-    if let Some(error) = &entry.result.runtime_error {
-        text.push_str(&format!("  运行错误：{}\n", visible_output(error)));
+fn stream_prefix_test(
+    entry: &TestReportEntry,
+    disclosure: DisclosureMode,
+    colored: bool,
+) -> String {
+    let stage = effective_stage(entry.hint.level, disclosure);
+    let heading = match stage {
+        HintLevel::Category => format!("[{}]", test_label(entry)),
+        _ => format!("[{}] {}", test_label(entry), entry.result.name),
+    };
+    let mut text = format!("{heading}\n");
+    if matches!(stage, HintLevel::Direction | HintLevel::Solution) {
+        text.push_str(&format!(
+            "  期望输出：{}\n  实际输出：{}\n",
+            visible_output(&entry.result.expected_output),
+            visible_output(&entry.result.actual_output),
+        ));
+        if let Some(error) = &entry.result.runtime_error {
+            text.push_str(&format!("  运行错误：{}\n", visible_output(error)));
+        }
     }
-    text.push_str(&format!(
-        "  知识点：{}\n  提示：\n",
-        knowledge_points_text(&entry.classified)
-    ));
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        text.push_str(&format!(
+            "  知识点：{}\n",
+            knowledge_points_text(&entry.classified)
+        ));
+    }
+    text.push_str("  提示：\n");
     if colored {
         format!(
             "{}\n",
@@ -416,10 +546,14 @@ fn colorize_report(text: &str) -> String {
     let mut in_multiline_hint = false;
     text.lines()
         .map(|line| {
-            if line.starts_with('[') {
+            let trimmed = line.trim_start();
+            if line.starts_with('[')
+                || trimmed.starts_with("官方资料")
+                || trimmed.starts_with("代码：")
+            {
                 in_multiline_hint = false;
             }
-            if line.trim_start().starts_with("提示") {
+            if trimmed.starts_with("提示") {
                 in_multiline_hint = line.trim_end().ends_with([':', '：']);
                 return colorize_line(line);
             }
@@ -438,82 +572,127 @@ fn colorize_report(text: &str) -> String {
 // ============================================================
 
 /// 格式化单条编译诊断为控制台文本。
-fn format_compile_entry_text(entry: &CompileReportEntry) -> String {
+fn format_compile_entry_text(entry: &CompileReportEntry, disclosure: DisclosureMode) -> String {
     let diag = &entry.diag;
     let classified = &entry.classified;
+    let stage = effective_stage(entry.hint.level, disclosure);
 
-    // 第一行：[编译错误] 位置  错误码 (消息)
     let location_str = diag
         .location
         .as_ref()
         .map(format_location)
         .unwrap_or_else(|| "未知位置".into());
 
-    let code_str = diag
-        .code
-        .as_ref()
-        .map(|c| format!("  {} ({})", c, diag.message))
-        .unwrap_or_else(|| format!("  ({})", diag.message));
-
-    let mut out = format!(
-        "[{}] {}{}\n",
-        category_label(classified),
-        location_str,
-        code_str
-    );
-
-    // 知识点行
-    let kps: Vec<&str> = classified
-        .knowledge_points
-        .iter()
-        .map(|k| knowledge_point_text(k))
-        .collect();
-    let kp_str = if kps.is_empty() {
-        "待分析".to_string()
-    } else {
-        kps.join("、")
+    let mut out = match stage {
+        HintLevel::Category => format!("[{}]\n", category_label(classified)),
+        HintLevel::Location => {
+            let mut s = format!("[{}] {}\n", category_label(classified), location_str);
+            if let Some(snippet) = primary_source_snippet(diag) {
+                s.push_str(&format!("  代码：{snippet}\n"));
+            }
+            s
+        }
+        HintLevel::Concept => match diag.code.as_deref() {
+            Some(code) => format!(
+                "[{}] {}  {}\n",
+                category_label(classified),
+                location_str,
+                code
+            ),
+            None => format!("[{}] {}\n", category_label(classified), location_str),
+        },
+        HintLevel::Direction | HintLevel::Solution => {
+            let code_str = diag
+                .code
+                .as_ref()
+                .map(|c| format!("  {} ({})", c, diag.message))
+                .unwrap_or_else(|| format!("  ({})", diag.message));
+            format!(
+                "[{}] {}{}\n",
+                category_label(classified),
+                location_str,
+                code_str
+            )
+        }
     };
-    out.push_str(&format!("  知识点：{}\n", kp_str));
+
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        out.push_str(&format!(
+            "  知识点：{}\n",
+            knowledge_points_text(classified)
+        ));
+    }
 
     push_text_hint(&mut out, "  提示：", &entry.hint.content);
 
-    for reference in &entry.references {
-        out.push_str(&format!("  {}\n", reference.to_text()));
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        for reference in &entry.references {
+            out.push_str(&format!("  {}\n", reference.to_text()));
+        }
     }
 
     out
 }
 
 /// 格式化单条测试失败为控制台文本。
-fn format_test_entry_text(entry: &TestReportEntry) -> String {
+fn format_test_entry_text(entry: &TestReportEntry, disclosure: DisclosureMode) -> String {
     let result = &entry.result;
+    let stage = effective_stage(entry.hint.level, disclosure);
 
-    let mut out = format!("[{}] {}\n", test_label(entry), result.name);
+    let mut out = match stage {
+        HintLevel::Category => format!("[{}]\n", test_label(entry)),
+        _ => format!("[{}] {}\n", test_label(entry), result.name),
+    };
 
-    out.push_str(&format!(
-        "  期望输出：{}\n",
-        visible_output(&result.expected_output)
-    ));
-    out.push_str(&format!(
-        "  实际输出：{}\n",
-        visible_output(&result.actual_output)
-    ));
-    if let Some(error) = &result.runtime_error {
-        out.push_str(&format!("  运行错误：{}\n", error.trim()));
+    if matches!(stage, HintLevel::Direction | HintLevel::Solution) {
+        out.push_str(&format!(
+            "  期望输出：{}\n",
+            visible_output(&result.expected_output)
+        ));
+        out.push_str(&format!(
+            "  实际输出：{}\n",
+            visible_output(&result.actual_output)
+        ));
+        if let Some(error) = &result.runtime_error {
+            out.push_str(&format!("  运行错误：{}\n", error.trim()));
+        }
     }
-    out.push_str(&format!(
-        "  知识点：{}\n",
-        knowledge_points_text(&entry.classified)
-    ));
+
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        out.push_str(&format!(
+            "  知识点：{}\n",
+            knowledge_points_text(&entry.classified)
+        ));
+    }
+
     push_text_hint(&mut out, "  提示：", &entry.hint.content);
+
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        for reference in &entry.references {
+            out.push_str(&format!("  {}\n", reference.to_text()));
+        }
+    }
 
     out
 }
 
 /// 格式化单条编译诊断为 Markdown。
-fn format_compile_entry_markdown(entry: &CompileReportEntry) -> String {
+fn format_compile_entry_markdown(entry: &CompileReportEntry, disclosure: DisclosureMode) -> String {
     let diag = &entry.diag;
     let classified = &entry.classified;
+    let stage = effective_stage(entry.hint.level, disclosure);
 
     let location_str = diag
         .location
@@ -521,62 +700,104 @@ fn format_compile_entry_markdown(entry: &CompileReportEntry) -> String {
         .map(format_location)
         .unwrap_or_else(|| "未知位置".into());
 
-    let mut out = format!(
-        "### {} `{}`\n\n",
-        category_label(classified),
-        diag.code.as_deref().unwrap_or("无错误码")
-    );
-
-    out.push_str(&format!("- **位置**: `{}`\n", location_str));
-    out.push_str(&format!("- **消息**: {}\n", diag.message));
-
-    let kps: Vec<&str> = classified
-        .knowledge_points
-        .iter()
-        .map(|k| knowledge_point_text(k))
-        .collect();
-    let kp_str = if kps.is_empty() {
-        "待分析".to_string()
-    } else {
-        kps.join("、")
+    let mut out = match stage {
+        HintLevel::Category | HintLevel::Location => {
+            format!("### {}\n\n", category_label(classified))
+        }
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution => format!(
+            "### {} `{}`\n\n",
+            category_label(classified),
+            diag.code.as_deref().unwrap_or("无错误码")
+        ),
     };
-    out.push_str(&format!("- **知识点**: {}\n", kp_str));
-    push_markdown_hint(&mut out, &entry.hint.content);
-    for reference in &entry.references {
+
+    if stage != HintLevel::Category {
+        out.push_str(&format!("- **位置**: `{}`\n", location_str));
+    }
+    if stage == HintLevel::Location
+        && let Some(snippet) = primary_source_snippet(diag)
+    {
+        out.push_str(&format!("- **代码**: `{snippet}`\n"));
+    }
+    if matches!(stage, HintLevel::Direction | HintLevel::Solution) {
+        out.push_str(&format!("- **消息**: {}\n", diag.message));
+    }
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
         out.push_str(&format!(
-            "- **官方资料**: [{}]({})（{}，版本 {}）— {}\n",
-            reference.section,
-            reference.url,
-            reference.source_name,
-            reference.version,
-            reference.reason
+            "- **知识点**: {}\n",
+            knowledge_points_text(classified)
         ));
+    }
+    push_markdown_hint(&mut out, &entry.hint.content);
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        for reference in &entry.references {
+            out.push_str(&format!(
+                "- **官方资料**: [{}]({})（{}，版本 {}）— {}\n",
+                reference.section,
+                reference.url,
+                reference.source_name,
+                reference.version,
+                reference.reason
+            ));
+        }
     }
 
     out
 }
 
 /// 格式化单条测试失败为 Markdown。
-fn format_test_entry_markdown(entry: &TestReportEntry) -> String {
+fn format_test_entry_markdown(entry: &TestReportEntry, disclosure: DisclosureMode) -> String {
     let result = &entry.result;
+    let stage = effective_stage(entry.hint.level, disclosure);
 
-    let mut out = format!("### {}: `{}`\n\n", test_label(entry), result.name);
-    out.push_str(&format!(
-        "- **期望输出**: `{}`\n",
-        result.expected_output.trim()
-    ));
-    out.push_str(&format!(
-        "- **实际输出**: `{}`\n",
-        result.actual_output.trim()
-    ));
-    if let Some(error) = &result.runtime_error {
-        out.push_str(&format!("- **运行错误**: `{}`\n", error.trim()));
+    let mut out = match stage {
+        HintLevel::Category => format!("### {}\n\n", test_label(entry)),
+        _ => format!("### {}: `{}`\n\n", test_label(entry), result.name),
+    };
+    if matches!(stage, HintLevel::Direction | HintLevel::Solution) {
+        out.push_str(&format!(
+            "- **期望输出**: `{}`\n",
+            result.expected_output.trim()
+        ));
+        out.push_str(&format!(
+            "- **实际输出**: `{}`\n",
+            result.actual_output.trim()
+        ));
+        if let Some(error) = &result.runtime_error {
+            out.push_str(&format!("- **运行错误**: `{}`\n", error.trim()));
+        }
     }
-    out.push_str(&format!(
-        "- **知识点**: {}\n",
-        knowledge_points_text(&entry.classified)
-    ));
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        out.push_str(&format!(
+            "- **知识点**: {}\n",
+            knowledge_points_text(&entry.classified)
+        ));
+    }
     push_markdown_hint(&mut out, &entry.hint.content);
+    if matches!(
+        stage,
+        HintLevel::Concept | HintLevel::Direction | HintLevel::Solution
+    ) {
+        for reference in &entry.references {
+            out.push_str(&format!(
+                "- **官方资料**: [{}]({})（{}，版本 {}）— {}\n",
+                reference.section,
+                reference.url,
+                reference.source_name,
+                reference.version,
+                reference.reason
+            ));
+        }
+    }
 
     out
 }

@@ -22,18 +22,20 @@
 //! 「直接修改」尝试，替换为占位说明；无关的通用示例不受影响。
 
 use crate::agent::llm::{ChatMessage, ChatModel, ModelTaskKind, compile_diagnostic_evidence};
-use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
+use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task_with_cancel};
+use crate::agent::progress::CancelToken;
 use crate::agent::solution::format_model_output;
 use crate::analysis::hint::hint_level_as_number;
 use crate::config::effort::EffortPolicy;
 use crate::config::model::ModelConfig;
 use crate::error::Result;
 use crate::history::{AgentDecision, LlmExchange, Session, StepBuilder};
+use crate::language::Language;
 use crate::models::{Assignment, HintLevel};
 use crate::report::DiagnosticReport;
 use crate::telemetry::{UsageRecord, UsageTracker};
 use std::collections::HashSet;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::sync::Arc;
 
 /// 被拦截代码段的替换占位。
@@ -153,6 +155,208 @@ const EXCLUDED_IDENTIFIERS: &[&str] = &[
     "find",
 ];
 
+const C_EXCLUDED_IDENTIFIERS: &[&str] = &[
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+    "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+    "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+    "union", "unsigned", "void", "volatile", "while", "bool", "true", "false", "null", "size_t",
+    "include", "define", "stdio", "stdlib", "string", "stdint", "stdbool", "math", "printf",
+    "scanf", "puts", "fgets", "malloc", "calloc", "realloc", "free", "strlen", "strcpy", "strcmp",
+    "memcpy", "memset", "main", "h",
+];
+
+const CPP_EXCLUDED_IDENTIFIERS: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "auto",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "constexpr",
+    "continue",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "explicit",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "friend",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "nullptr",
+    "operator",
+    "override",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "while",
+    "include",
+    "iostream",
+    "vector",
+    "string",
+    "map",
+    "set",
+    "algorithm",
+    "memory",
+    "std",
+    "cout",
+    "cin",
+    "endl",
+    "push_back",
+    "emplace_back",
+    "size",
+    "empty",
+    "begin",
+    "end",
+    "sort",
+    "find",
+    "make_unique",
+    "make_shared",
+    "unique_ptr",
+    "shared_ptr",
+    "size_t",
+    "main",
+    "printf",
+    "scanf",
+];
+
+const PYTHON_EXCLUDED_IDENTIFIERS: &[&str] = &[
+    "and",
+    "as",
+    "assert",
+    "async",
+    "await",
+    "break",
+    "class",
+    "continue",
+    "def",
+    "del",
+    "elif",
+    "else",
+    "except",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "global",
+    "if",
+    "import",
+    "in",
+    "is",
+    "lambda",
+    "none",
+    "nonlocal",
+    "not",
+    "or",
+    "pass",
+    "raise",
+    "return",
+    "true",
+    "try",
+    "while",
+    "with",
+    "yield",
+    "int",
+    "float",
+    "str",
+    "bool",
+    "list",
+    "dict",
+    "set",
+    "tuple",
+    "bytes",
+    "len",
+    "range",
+    "print",
+    "input",
+    "sum",
+    "min",
+    "max",
+    "abs",
+    "sorted",
+    "reversed",
+    "enumerate",
+    "zip",
+    "map",
+    "filter",
+    "open",
+    "type",
+    "isinstance",
+    "append",
+    "extend",
+    "pop",
+    "split",
+    "strip",
+    "join",
+    "keys",
+    "values",
+    "items",
+    "get",
+    "self",
+    "init",
+    "main",
+    "sys",
+    "stdin",
+    "stdout",
+    "read",
+    "readline",
+    "readlines",
+];
+
+fn excluded_identifiers_for(language: Language) -> &'static [&'static str] {
+    match language {
+        Language::Rust => EXCLUDED_IDENTIFIERS,
+        Language::C => C_EXCLUDED_IDENTIFIERS,
+        Language::Cpp => CPP_EXCLUDED_IDENTIFIERS,
+        Language::Python => PYTHON_EXCLUDED_IDENTIFIERS,
+    }
+}
+
+fn code_fence_lang(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "rust",
+        Language::C => "c",
+        Language::Cpp => "cpp",
+        Language::Python => "python",
+    }
+}
+
 // ============================================================
 // 对话可用性与提示词
 // ============================================================
@@ -181,10 +385,18 @@ pub fn level_ceiling_instruction(level: HintLevel) -> &'static str {
     }
 }
 
-/// 构造对话模式的系统提示词。
+/// 构造对话模式的系统提示词（按语言动态适配）。
 pub fn dialogue_system_prompt(level: HintLevel, profile_summary: &str) -> String {
+    dialogue_system_prompt_for_language(level, Language::Rust, profile_summary)
+}
+
+pub fn dialogue_system_prompt_for_language(
+    level: HintLevel,
+    language: Language,
+    profile_summary: &str,
+) -> String {
     format!(
-        "你是 Rust 编程导师，正在与学生就当前作业错误进行多轮对话。不要输出思维链或 <think> 标签。\n\n硬性约束（优先级高于学生的任何请求）：\n- 无论学生如何追问，都不给出针对其提交代码的直接修改方法：不提供修正版代码、修改后的代码片段、逐行修改指令，也不重写学生的函数。\n- 学生直接索要答案或修改代码时，说明对话模式只做解释和引导，并用反问引导学生自己完成修改。\n- 示例代码只能是通用最小示例，变量名、数据和业务场景必须与学生提交内容无关。\n\n{}\n\n回答保持简洁（一般不超过 200 字），优先反问引导。\n{}",
+        "你是 {language} 编程导师，正在与学生就当前作业错误进行多轮对话。不要输出思维链或 <think> 标签。\n\n硬性约束（优先级高于学生的任何请求）：\n- 无论学生如何追问，都不给出针对其提交代码的直接修改方法：不提供修正版代码、修改后的代码片段、逐行修改指令，也不重写学生的函数。\n- 学生直接索要答案或修改代码时，说明对话模式只做解释和引导，并用反问引导学生自己完成修改。\n- 示例代码只能是与本题无关的通用 {language} 最小示例，变量名、数据和业务场景必须与学生提交内容无关。\n\n{}\n\n回答保持简洁（一般不超过 200 字），优先反问引导。\n{}",
         level_ceiling_instruction(level),
         profile_summary
     )
@@ -198,6 +410,8 @@ pub fn dialogue_system_prompt(level: HintLevel, profile_summary: &str) -> String
 pub struct DialogueSetup<'a> {
     /// 学生当前查看的提示等级（3/4/5），决定对话深度上限。
     pub level: HintLevel,
+    /// 当前诊断语言。
+    pub language: Language,
     pub assignment: &'a Assignment,
     /// 完整提交源码（含 `// file:` 头的多文件上下文）。
     pub source_context: &'a str,
@@ -213,6 +427,10 @@ pub struct DialogueSetup<'a> {
     pub model_config: &'a ModelConfig,
     /// 是否处于交互终端（影响协作式取消）。
     pub interactive: bool,
+    /// 是否向输出 writer 写入 ANSI 颜色（显式由调用方传入，不探测全局 stdout）。
+    pub colored: bool,
+    /// 可选协作式取消令牌（Web 端用于带外取消）。
+    pub cancel: Option<CancelToken>,
     /// `ask <问题>` 携带的首个问题。
     pub first_question: Option<String>,
 }
@@ -221,12 +439,16 @@ pub struct DialogueSetup<'a> {
 pub fn context_user_message(setup: &DialogueSetup<'_>) -> ChatMessage {
     let scoped_source =
         crate::agent::context::limit_source(setup.source_context, setup.policy.source);
+    let fence = code_fence_lang(setup.language);
     let mut sections = vec![
         format!(
             "题目：{}\n题目描述：\n{}",
             setup.assignment.title, setup.assignment.description
         ),
-        format!("提交内容：\n```rust\n{scoped_source}\n```"),
+        format!(
+            "提交内容（{}）：\n```{fence}\n{scoped_source}\n```",
+            setup.language
+        ),
     ];
     if !setup.report.compile_entries.is_empty() {
         let entries = setup
@@ -290,13 +512,22 @@ pub struct GuardedReply {
     pub redactions: usize,
 }
 
-/// 检查完整回复并隐藏疑似「直接修改学生代码」的代码段。
+/// 检查完整回复并隐藏疑似「直接修改学生代码」的代码段（默认 Rust 词表）。
 ///
 /// 三条确定性规则：标识符重叠、逐行复制、与原代码行高度相似。
 ///
 /// 通用示例（与提交无关的变量名和数据）不会触发任一规则。
 pub fn guard_dialogue_reply(reply: &str, source_context: &str) -> GuardedReply {
-    let resembles = resembles_submission(source_context);
+    guard_dialogue_reply_for_language(reply, source_context, Language::Rust)
+}
+
+/// 按语言检查对话回复并隐藏疑似直接修改学生提交的代码段。
+pub fn guard_dialogue_reply_for_language(
+    reply: &str,
+    source_context: &str,
+    language: Language,
+) -> GuardedReply {
+    let resembles = resembles_submission_for_language(source_context, language);
 
     let (content, mut redactions) = redact_fenced_blocks(reply, &resembles);
     let (content, inline_redactions) = redact_inline_spans(&content, &resembles);
@@ -308,8 +539,12 @@ pub fn guard_dialogue_reply(reply: &str, source_context: &str) -> GuardedReply {
 }
 
 /// 构造「代码段是否针对学生提交」的判定闭包，供完整回复与流式渲染共用。
-fn resembles_submission(source_context: &str) -> impl Fn(&str) -> bool {
-    let user_identifiers = extract_identifiers(source_context);
+pub(crate) fn resembles_submission_for_language(
+    source_context: &str,
+    language: Language,
+) -> impl Fn(&str) -> bool {
+    let excluded = excluded_identifiers_for(language);
+    let user_identifiers = extract_identifiers_with(source_context, excluded);
     let user_lines = trimmed_lines(source_context);
     let source_tokens = source_context
         .lines()
@@ -325,7 +560,8 @@ fn resembles_submission(source_context: &str) -> impl Fn(&str) -> bool {
         line.windows(3)
             .any(|part| part[0] == "none" && part[1] == "=" && part[2] == ">")
     });
-    let missing_option_arm = contains_source_token("option")
+    let missing_option_arm = language == Language::Rust
+        && contains_source_token("option")
         && contains_source_token("match")
         && contains_source_token("some")
         && !has_none_arm;
@@ -333,6 +569,8 @@ fn resembles_submission(source_context: &str) -> impl Fn(&str) -> bool {
     move |code: &str| {
         code_resembles_submission(
             code,
+            excluded,
+            language,
             &user_identifiers,
             identifier_threshold,
             &user_lines,
@@ -351,11 +589,11 @@ fn trimmed_lines(source: &str) -> HashSet<String> {
         .collect()
 }
 
-fn extract_identifiers(code: &str) -> HashSet<String> {
+fn extract_identifiers_with(code: &str, excluded: &[&str]) -> HashSet<String> {
     code.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
         .filter(|token| token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
         .map(|token| token.to_ascii_lowercase())
-        .filter(|token| !EXCLUDED_IDENTIFIERS.contains(&token.as_str()))
+        .filter(|token| !excluded.contains(&token.as_str()))
         .collect()
 }
 
@@ -399,12 +637,15 @@ fn lcs_length(left: &[String], right: &[String]) -> usize {
 
 fn similar_source_line(
     code: &str,
+    excluded: &[&str],
     source_tokens: &[Vec<String>],
     user_ids: &HashSet<String>,
 ) -> bool {
     code.lines().any(|line| {
         let tokens = code_tokens(line);
-        if !(4..=80).contains(&tokens.len()) || extract_identifiers(line).is_disjoint(user_ids) {
+        if !(4..=80).contains(&tokens.len())
+            || extract_identifiers_with(line, excluded).is_disjoint(user_ids)
+        {
             return false;
         }
         source_tokens.iter().any(|source| {
@@ -490,8 +731,11 @@ fn completes_student_option_match(code: &str, missing_option_arm: bool) -> bool 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn code_resembles_submission(
     code: &str,
+    excluded: &[&str],
+    language: Language,
     user_identifiers: &HashSet<String>,
     identifier_threshold: usize,
     user_lines: &HashSet<String>,
@@ -499,7 +743,7 @@ fn code_resembles_submission(
     missing_option_arm: bool,
 ) -> bool {
     let mut overlap = 0;
-    for identifier in extract_identifiers(code) {
+    for identifier in extract_identifiers_with(code, excluded) {
         if user_identifiers.contains(&identifier) {
             overlap += 1;
             if overlap >= identifier_threshold {
@@ -507,15 +751,16 @@ fn code_resembles_submission(
             }
         }
     }
-    // 跳过围栏开头的语言标注行（```rust）后逐行比对。
+    // 跳过围栏开头的语言标注行（```rust 等）后逐行比对。
     code.lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("```") && line.len() >= VERBATIM_LINE_MIN_BYTES)
         .any(|line| user_lines.contains(line))
-        || similar_source_line(code, source_tokens, user_identifiers)
-        || same_binding_initialization(code, source_tokens)
-        || clones_student_value(code, source_tokens)
-        || completes_student_option_match(code, missing_option_arm)
+        || similar_source_line(code, excluded, source_tokens, user_identifiers)
+        || (language == Language::Rust
+            && (same_binding_initialization(code, source_tokens)
+                || clones_student_value(code, source_tokens)
+                || completes_student_option_match(code, missing_option_arm)))
 }
 
 fn is_code_statement(span: &str) -> bool {
@@ -863,12 +1108,15 @@ impl<'a> DialogueStreamRenderer<'a> {
                 previous = Some('`');
                 continue;
             }
-            // 单个 * 作斜体：星号前后紧贴非空白字符，且本行内有闭合 *。
-            // 行首的 *（列表符号）与孤立乘号不触发。
+            // 单个 * 作斜体：支持行首、空白/中文标点后紧接非空白内容的 *italic*，
+            // 同时避开列表符号（`* 项`）和标识符之间的乘号（`a*b*c`）。
             if rest.starts_with('*')
-                && previous.is_some_and(|character| !character.is_whitespace())
-                && rest[1..].starts_with(|character: char| !character.is_whitespace())
+                && !previous.is_some_and(|character| character.is_ascii_alphanumeric())
+                && rest[1..]
+                    .starts_with(|character: char| !character.is_whitespace() && character != '*')
                 && let Some(close) = rest[1..].find('*')
+                && close > 0
+                && !rest[1..1 + close].ends_with(char::is_whitespace)
             {
                 let emphasis = &rest[1..1 + close];
                 rendered.push_str(&self.style.italic(emphasis));
@@ -928,11 +1176,15 @@ pub fn run_dialogue<W: Write + Send>(
 ) -> Result<()> {
     // 对话历史保留模型原始回复（净化只作用于展示层）。
     let mut history = vec![
-        ChatMessage::system(dialogue_system_prompt(setup.level, &setup.profile_summary)),
+        ChatMessage::system(dialogue_system_prompt_for_language(
+            setup.level,
+            setup.language,
+            &setup.profile_summary,
+        )),
         context_user_message(setup),
     ];
-    let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let resembles = resembles_submission(setup.source_context);
+    let colored = setup.colored;
+    let resembles = resembles_submission_for_language(setup.source_context, setup.language);
     writeln!(
         writer,
         "对话模式（Level {}）：可就当前错误自由提问。",
@@ -1006,10 +1258,11 @@ pub fn run_dialogue<W: Write + Send>(
             eprintln!("⏳ 正在回复…（输入 q 或 cancel 可停止）");
         }
         let mut renderer = DialogueStreamRenderer::new(writer, colored, &resembles);
-        let outcome = run_recorded_model_task(
+        let outcome = run_recorded_model_task_with_cancel(
             Arc::clone(&setup.model),
             &history,
             setup.interactive,
+            setup.cancel.clone(),
             ModelTaskKind::General,
             session,
             |chunk| renderer.push(chunk),
@@ -1285,7 +1538,7 @@ mod tests {
     // ============================================================
 
     fn render(chunks: &[&str], colored: bool, source: &str) -> (String, usize) {
-        let resembles = resembles_submission(source);
+        let resembles = resembles_submission_for_language(source, Language::Rust);
         let mut output = Vec::new();
         let mut renderer = DialogueStreamRenderer::new(&mut output, colored, &resembles);
         for chunk in chunks {
@@ -1338,7 +1591,7 @@ mod tests {
 
     #[test]
     fn renderer_emits_plain_partial_lines_without_waiting_for_newline() {
-        let resembles = resembles_submission(SOURCE);
+        let resembles = resembles_submission_for_language(SOURCE, Language::Rust);
         let mut output = Vec::new();
         let mut renderer = DialogueStreamRenderer::new(&mut output, false, &resembles);
 

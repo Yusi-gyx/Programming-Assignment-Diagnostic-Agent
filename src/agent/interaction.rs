@@ -1,4 +1,4 @@
-//! CLI 多轮交互所需的确定性状态与命令解析。
+//! CLI / Web 多轮交互所需的确定性状态与命令解析。
 
 use crate::models::HintLevel;
 
@@ -16,6 +16,10 @@ pub const COMMAND_CATALOG: &[CommandInfo] = &[
     CommandInfo {
         name: "/hint",
         description: "查看或切换提示等级",
+    },
+    CommandInfo {
+        name: "/evidence",
+        description: "切换逐级隐藏 / 完整证据视图",
     },
     CommandInfo {
         name: "/recheck",
@@ -36,6 +40,18 @@ pub const COMMAND_CATALOG: &[CommandInfo] = &[
     CommandInfo {
         name: "/case",
         description: "生成边界测试",
+    },
+    CommandInfo {
+        name: "/learn",
+        description: "学习当前知识点概念卡片",
+    },
+    CommandInfo {
+        name: "/notebook",
+        description: "查看或记录错题本笔记",
+    },
+    CommandInfo {
+        name: "/practice",
+        description: "开启针对薄弱点的微练习",
     },
     CommandInfo {
         name: "/status",
@@ -100,6 +116,8 @@ pub fn matching_commands(input: &str) -> Vec<CommandInfo> {
 pub enum InteractiveCommand {
     Next,
     Hint(Option<u8>),
+    HintInvalid(String),
+    Evidence(Option<bool>),
     Recheck,
     Show,
     Usage,
@@ -110,6 +128,9 @@ pub enum InteractiveCommand {
     Effort(Option<String>),
     Tests(Option<String>),
     Case,
+    Learn(Option<String>),
+    Notebook(Option<String>),
+    Practice(Option<String>),
     Save(Option<String>),
     Ask(Option<String>),
     Help,
@@ -117,13 +138,45 @@ pub enum InteractiveCommand {
     Prompt(String),
 }
 
+/// 剥离命令头后保留剩余参数文本（保留空格并剥离成对引号）。
+fn rest_arg(input: &str, head: &str) -> Option<String> {
+    let rest = input.strip_prefix(head)?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let unquoted = if (rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2)
+        || (rest.starts_with('\'') && rest.ends_with('\'') && rest.len() >= 2)
+    {
+        &rest[1..rest.len() - 1]
+    } else {
+        rest
+    };
+    let trimmed = unquoted.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 pub fn parse_command(input: &str) -> InteractiveCommand {
     let input = input.trim();
     let mut parts = input.split_whitespace();
-    match parts.next().unwrap_or("") {
+    let head = parts.next().unwrap_or("");
+    match head {
         "/next" | "\\next" | "next" => InteractiveCommand::Next,
-        "/hint" | "\\hint" | "hint" => {
-            InteractiveCommand::Hint(parts.next().and_then(|v| v.parse().ok()))
+        "/hint" | "\\hint" | "hint" => match parts.next() {
+            None => InteractiveCommand::Hint(None),
+            Some(arg) => match arg.parse::<u8>() {
+                Ok(level) => InteractiveCommand::Hint(Some(level)),
+                Err(_) => InteractiveCommand::HintInvalid(arg.to_owned()),
+            },
+        },
+        "/evidence" | "\\evidence" | "evidence" => {
+            let value = parts
+                .next()
+                .and_then(|arg| match arg.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" | "full" => Some(true),
+                    "off" | "false" | "0" | "progressive" => Some(false),
+                    _ => None,
+                });
+            InteractiveCommand::Evidence(value)
         }
         "/recheck" | "\\recheck" | "recheck" => InteractiveCommand::Recheck,
         "/show" | "\\show" | "show" => InteractiveCommand::Show,
@@ -134,27 +187,34 @@ pub fn parse_command(input: &str) -> InteractiveCommand {
         }
         "/understood" | "understood" | "懂了" => InteractiveCommand::Feedback(true),
         "/notyet" | "notyet" | "还不会" => InteractiveCommand::Feedback(false),
-        "/config" | "/model" | "\\config" | "config" => InteractiveCommand::Config,
+        "/config" | "/model" | "\\config" | "\\model" | "config" | "model" => {
+            InteractiveCommand::Config
+        }
         "/effort" | "\\effort" | "effort" => {
             InteractiveCommand::Effort(parts.next().map(str::to_owned))
         }
         "/test" | "/tests" | "\\test" | "\\tests" | "test" | "tests" => {
-            InteractiveCommand::Tests(parts.next().map(str::to_owned))
+            InteractiveCommand::Tests(rest_arg(input, head))
         }
         "/case" | "\\case" | "case" => InteractiveCommand::Case,
-        "/save" | "\\save" | "save" => InteractiveCommand::Save(parts.next().map(str::to_owned)),
+        "/learn" | "\\learn" | "learn" => InteractiveCommand::Learn(rest_arg(input, head)),
+        "/notebook" | "\\notebook" | "notebook" => {
+            InteractiveCommand::Notebook(rest_arg(input, head))
+        }
+        "/practice" | "\\practice" | "practice" => {
+            InteractiveCommand::Practice(rest_arg(input, head))
+        }
+        "/save" | "\\save" | "save" => InteractiveCommand::Save(rest_arg(input, head)),
         // ask 可携带首个问题：ask 为什么不能借用？保留原始空格。
         "/ask" | "\\ask" | "ask" => InteractiveCommand::Ask(
             input
-                .strip_prefix("/ask")
-                .or_else(|| input.strip_prefix("\\ask"))
-                .or_else(|| input.strip_prefix("ask"))
+                .strip_prefix(head)
                 .map(str::trim)
                 .filter(|rest| !rest.is_empty())
                 .map(str::to_owned),
         ),
         "/" | "/help" | "\\help" | "help" | "?" => InteractiveCommand::Help,
-        "/exit" | "/quit" | "\\exit" | "exit" | "quit" => InteractiveCommand::Exit,
+        "/exit" | "/quit" | "\\exit" | "\\quit" | "exit" | "quit" => InteractiveCommand::Exit,
         "" => InteractiveCommand::Prompt(String::new()),
         _ if input.starts_with('/') || command_suggestion(input).is_some() => {
             InteractiveCommand::Prompt(input.to_owned())
@@ -177,6 +237,7 @@ pub fn command_suggestion(input: &str) -> Option<&'static str> {
     const COMMANDS: &[&str] = &[
         "next",
         "hint",
+        "evidence",
         "recheck",
         "show",
         "usage",
@@ -190,6 +251,9 @@ pub fn command_suggestion(input: &str) -> Option<&'static str> {
         "test",
         "tests",
         "case",
+        "learn",
+        "notebook",
+        "practice",
         "save",
         "ask",
         "help",
@@ -202,10 +266,8 @@ pub fn command_suggestion(input: &str) -> Option<&'static str> {
         .find(|command| is_single_edit(input, command) || is_adjacent_transposition(input, command))
         .map(|command| match command {
             "config" => "/model",
-            other => match other {
-                "tests" => "/test",
-                _ => command_with_slash(other),
-            },
+            "tests" => "/test",
+            other => command_with_slash(other),
         })
 }
 
@@ -213,6 +275,7 @@ fn command_with_slash(command: &'static str) -> &'static str {
     match command {
         "next" => "/next",
         "hint" => "/hint",
+        "evidence" => "/evidence",
         "recheck" => "/recheck",
         "show" => "/show",
         "usage" => "/usage",
@@ -224,6 +287,9 @@ fn command_with_slash(command: &'static str) -> &'static str {
         "effort" => "/effort",
         "test" => "/test",
         "case" => "/case",
+        "learn" => "/learn",
+        "notebook" => "/notebook",
+        "practice" => "/practice",
         "save" => "/save",
         "ask" => "/ask",
         "help" => "/help",
@@ -296,11 +362,15 @@ pub fn help_text() -> &'static str {
     "会话命令（输入 / 可查看此列表）\n\
   /next                 提升一级提示\n\
   /hint [1-5]           查看或切换提示等级\n\
+  /evidence [on|off]    切换逐级隐藏 / 完整证据模式\n\
   /recheck              重新诊断修改后的提交\n\
   /show                 再次显示当前报告\n\
   /ask [问题]           围绕当前证据追问（也可直接输入问题）\n\
   /test <文件.json>     更换外部测试\n\
   /case                 生成边界测试\n\
+  /learn [主题]         查看概念卡片与知识库资料\n\
+  /notebook [笔记]      查看错题或记录反思笔记\n\
+  /practice [主题]      针对薄弱知识点开启微练习\n\
   /status               查看会话、模型与用量状态\n\
   /usage                查看 Token 与成本\n\
   /effort [模式]        查看或切换诊断深度\n\

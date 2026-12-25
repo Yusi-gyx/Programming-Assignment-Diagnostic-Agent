@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system" data-code-size="15">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="pada-csrf" content="__PADA_CSRF_TOKEN__">
+  <meta name="pada-commands" content='__PADA_COMMANDS_JSON__'>
+  <title>PADA · 编程作业诊断与伴学工具</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <a href="#workspace-main" class="skip-link">跳到主内容</a>
+
+  <div class="app-shell">
+    <aside id="app-sidebar" class="sidebar" aria-label="站点导航">
+      <div class="sidebar-brand">
+        <span class="brand-lambda" aria-hidden="true">λ</span>
+        <span class="brand-wordmark">PADA</span>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="主导航">
+        <button type="button" class="nav-item active" data-tab="diagnose" title="作业诊断">
+          <span class="nav-icon" data-icon="terminal" aria-hidden="true"></span>
+          <span class="nav-label">作业诊断</span>
+          <span id="nav-bg-stage" class="nav-bg-stage hidden" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="nav-item" data-tab="learn" title="概念学习">
+          <span class="nav-icon" data-icon="book" aria-hidden="true"></span>
+          <span class="nav-label">概念学习</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="notebook" title="错题本">
+          <span class="nav-icon" data-icon="notebook" aria-hidden="true"></span>
+          <span class="nav-label">错题本</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="practice" title="针对练习">
+          <span class="nav-icon" data-icon="target" aria-hidden="true"></span>
+          <span class="nav-label">针对练习</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="kb" title="官方知识库">
+          <span class="nav-icon" data-icon="library" aria-hidden="true"></span>
+          <span class="nav-label">官方知识库</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="history" title="历史与环境">
+          <span class="nav-icon" data-icon="history" aria-hidden="true"></span>
+          <span class="nav-label">历史与环境</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer" aria-label="个人与设置">
+        <button type="button" class="nav-item quiet" data-tab="progress" title="学习画像">
+          <span class="nav-icon" data-icon="user" aria-hidden="true"></span>
+          <span class="nav-label">学习画像</span>
+        </button>
+        <button type="button" class="nav-item quiet" data-tab="settings" title="设置">
+          <span class="nav-icon" data-icon="settings" aria-hidden="true"></span>
+          <span class="nav-label">设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="menu-toggle-btn" class="icon-btn mobile-only" aria-label="打开导航菜单" aria-expanded="false">
+            <span class="nav-icon" data-icon="menu" aria-hidden="true"></span>
+          </button>
+          <div id="breadcrumb" class="breadcrumb" aria-label="当前位置">作业诊断 / 新建</div>
+        </div>
+        <div class="topbar-right">
+          <div id="service-status" class="service-status" data-state="online" title="本地 Web 服务连接状态">
+            <span class="service-dot" aria-hidden="true"></span>
+            <span id="service-status-text">本地服务</span>
+          </div>
+          <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="切换浅色或深色主题" title="切换浅色或深色主题"></button>
+        </div>
+      </header>
+
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
+        <section id="view-diagnose" class="view-panel active" aria-label="作业诊断"></section>
+        <section id="view-learn" class="view-panel" aria-label="概念学习"></section>
+        <section id="view-notebook" class="view-panel" aria-label="错题本"></section>
+        <section id="view-practice" class="view-panel" aria-label="针对练习"></section>
+        <section id="view-kb" class="view-panel" aria-label="官方知识库"></section>
+        <section id="view-history" class="view-panel" aria-label="历史与环境"></section>
+        <section id="view-progress" class="view-panel" aria-label="学习画像"></section>
+        <section id="view-settings" class="view-panel" aria-label="设置"></section>
+      </main>
+    </div>
+  </div>
+
+  <div id="sr-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="modal-root" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>

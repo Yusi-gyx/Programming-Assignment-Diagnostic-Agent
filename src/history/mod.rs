@@ -194,6 +194,9 @@ pub struct SessionContext {
     pub generate_tests: bool,
     #[serde(default)]
     pub effort: EffortMode,
+    /// 是否默认展示完整证据（对应 `--show-evidence` / `/evidence`）。
+    #[serde(default)]
+    pub show_evidence: bool,
 }
 
 impl Session {
@@ -232,11 +235,11 @@ impl Session {
         self.steps.len()
     }
 
-    /// 保存为 JSON 文件。
+    /// 保存为 JSON 文件（原子写入，防止半写入破坏历史会话）。
     pub fn save(&self, path: &Path) -> crate::error::Result<()> {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| crate::error::PadaError::Parse(format!("序列化会话失败: {}", e)))?;
-        std::fs::write(path, json)
+        crate::storage::atomic_write(path, json.as_bytes())
             .map_err(|e| crate::error::PadaError::Config(format!("写入会话文件失败: {}", e)))?;
         Ok(())
     }
