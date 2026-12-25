@@ -17,23 +17,23 @@
 支持四种语言的编程作业诊断，交互形式为 CLI 与本地 Web：
 
 - Rust：`.rs` 单文件与 Cargo 多文件项目（rustc JSON / artifact / cargo test）
-- C：`.c` 单文件与 CMake 项目（Clang 或 GCC，可配置编译器与语言标准）
-- C++：`.cc/.cpp/.cxx` 单文件与 CMake 项目（Clang++ 或 G++，与 C 是不同后端模式）
-- Python：`.py` 单文件与显式入口的项目（py_compile 语法检查、可选 pytest）
+- C：`.c` 单文件与 CMake 项目（Clang 或 GCC，可配置编译器、语言标准与 `--sanitize auto|ubsan|address|off`）
+- C++：`.cc/.cpp/.cxx` 单文件与 CMake 项目（Clang++ 或 G++，独立后端模式，支持次要 `note:` span、源码行片段补全与 Sanitizer）
+- Python：`.py` 单文件与显式入口的项目（py_compile 语法检查、源码行补全、统一 Traceback 运行时分级诊断、可选 pytest）
 
 跨语言通用能力：
 
 - 读取题目和学生提交，确定性识别语言；歧义时拒绝猜测并要求显式指定
-- 调用对应工具链做语法/编译检查、构建和目标发现
-- 解析编译错误并映射到**带语言归属**的知识点
-- 四种语言均可执行外部 stdin/stdout 用例，共用超时、取消、输出限制和沙箱层
+- 调用对应工具链做语法/编译检查、构建和目标发现；C/C++ 单文件默认开启轻量 UBSan（`--sanitize auto`）捕获越界/空指针/溢出并在工具链不支持时透明回退
+- 解析编译错误与运行期错误（Python Traceback + C/C++ UBSan/ASan），自动补全源码行片段并映射到**带语言归属**的知识点
+- 四种语言均可执行外部 stdin/stdout 用例，共用超时、取消、输出限制和沙箱层（仅显式 `--sanitize address` 时放宽学生进程 `RLIMIT_AS` 虚拟内存上限）
 - 诊断、分层提示（默认严格逐级隐藏 `DisclosureMode::Progressive`，可由 `--show-evidence`/`/evidence` 切换 `FullEvidence`）、诊断报告、自动生成边界测试、多轮提示交互、Markdown 报告导出
 - 进程内 `TutorSession` + 强类型 `SessionEvent` 架构：CLI 与本地 Web（HTTP SSE + `Last-Event-ID` + 带外 `/cancel` + CSRF 防护 + 模块化 `web/` ES2022 前端）共享单一事实来源
-- Rust 官方本地知识库（The Book、Rust Reference、rustc Error Index），诊断和概念学习时离线检索（BM25 + 同义词）并把权威资料推荐进 Level 3+ 提示
+- 四语言本地官方知识库（`rust-official`、`python-official`、`c-official`、`cpp-official`，支持 `pada kb sync <source|all>` 与 `pada kb search --language`），严格按语言隔离，诊断与概念学习时离线检索（错误码/Python 内置异常精确映射 → 同语言策划映射 → BM25 + 中英同义词）并把权威资料推荐进 Level 3+ 提示
 - 面向编程新手的学习闭环：
-  - `pada learn` / `pada path`：34 篇多语言离线概念课（`content/lessons/*.json`）、错误码/关键词检索、基于 `prerequisites` DAG 与掌握度的分语言学习路径、真实工具链沙箱 Predict-the-Output 实验
+  - `pada learn` / `pada path`：40 篇多语言离线概念课（`content/lessons/*.json`，Rust/C/C++/Python 各 10 篇）、错误码/关键词检索、基于 `prerequisites` DAG 与掌握度的分语言学习路径、真实工具链沙箱 Predict-the-Output 实验
   - `pada notebook`：自动错题本（`<data_dir>/notebook/entries.json`），记录修复前后行级 diff、个人笔记、历史回填、同类练习联动和 Markdown 导出
-  - `pada practice`：基于遗忘衰减与动态半衰期的间隔复习队列、28 道双验证离线微练习（`content/drills/*.json`）、隔离工作区判题（通过后联动提醒待巩固错题 `/recheck`）与可选双验证 LLM 变式题
+  - `pada practice`：基于遗忘衰减与动态半衰期的间隔复习队列、40 道双验证离线微练习（`content/drills/*.json`，Rust/C/C++/Python 各 10 题）、隔离工作区判题（通过后联动提醒待巩固错题 `/recheck`）与可选双验证 LLM 变式题
   - 逻辑错误手推追踪（`src/analysis/trace.rs`）：严格遵循 `DisclosureMode`，Level 3 展示语言边界自检，Level 4+ 展示确定性输出差异观察与 3 步手推追踪清单
 
 以下 Agent 基础设施也属于强制实现项：
@@ -45,8 +45,8 @@
 
 后续扩展方向：
 
-- C/C++/Python 官方资料知识库（数据模型已预留）
 - 更多进阶学习路径与项目脚手架模板
+- 更丰富的多文件项目（CMake / Python 包）评测样例
 
 不要扩展到 Java、JavaScript、Go 等其他语言。
 
@@ -86,10 +86,10 @@ LLM 主要负责：
 
 ```text
 发现问题
-→ 收集编译器 / 测试证据
+→ 收集编译器 / 测试 / 运行期 Sanitizer & Traceback 证据
 → 判断错误类型
-→ 映射知识点
-（Rust：检索本地官方知识库）
+→ 映射带语言归属的知识点
+→ 检索同语言本地官方知识库（已同步时）
 → 按用户选择的提示级别给出指导
 → 用户自行修改
 → 根据修改结果继续诊断
@@ -98,8 +98,8 @@ LLM 主要负责：
 提示级别：
 
 1. 错误类别
-2. 错误位置
-3. 相关知识点（Rust 诊断同时推荐官方资料）
+2. 错误位置（含源码行片段）
+3. 相关知识点（同步后附带同语言官方文档推荐）
 4. 修改方向
 5. 参考方案
 
@@ -139,7 +139,7 @@ src/
 ├── languages/         # 语言后端（rust/c/cpp/python）
 ├── analysis/          # 解析、分类、提示、diff（语言无关入口 + 各语言解析器）
 ├── tools/             # compiler(rustc/cargo)、native(clang/gcc/cmake)、python、process、runner
-├── kb/                # Rust 官方知识库（同步、索引、BM25 检索）
+├── kb/                # 四语言官方知识库（同步、索引、BM25 检索、严格语言隔离）
 ├── agent/
 ├── memory/
 ├── config/
@@ -162,9 +162,11 @@ tests/
 ├── kb_tests.rs                    # 知识库（固定小 fixture，不依赖公网）
 ├── progressive_disclosure_tests.rs# 默认严格逐级隐藏与 /evidence 切换
 ├── web_tests.rs                   # SSE、Last-Event-ID、带外取消、CSRF 与伴学 API
-├── learn_tests.rs                 # 概念课与四语言沙箱实验
+├── learn_tests.rs                 # 40 篇概念课与四语言沙箱实验
 ├── notebook_tests.rs              # 错题自动采集、前后 diff、回填与导出
-├── practice_tests.rs              # 间隔复习与全部 28 道微练习真实双验证
+├── practice_tests.rs              # 间隔复习与全部 40 道微练习真实双验证
+├── eval_regression_tests.rs       # Rust 40 例评测回归基线（evals/dataset/）
+├── multilang_eval_tests.rs        # C/C++/Python 24 例多语言评测基线（evals/multilang_dataset/）
 └── fixtures/
     ├── rust/   # 所有权、借用、Option、迭代器、Cargo 项目等
     ├── c/      # 语法、指针、可运行程序、失败用例、CMake 项目
@@ -293,15 +295,19 @@ Token 数应优先直接读取 API 响应，不做本地估算。
 
 ---
 
-## Rust 官方知识库约束
+## 多语言官方知识库约束
 
 - 知识库是本地、可版本化、可追溯、诊断时离线可用的；诊断不得临时联网，LLM 不得凭记忆生成资料链接
-- 数据模型允许未来加入 C/C++/Python 资料，但当前只同步 Rust 官方来源（The Book、Rust Reference、rustc Error Index，均为 MIT OR Apache-2.0）
-- 同步、状态查看和检索是显式命令（`pada kb sync/status/search`）；写入数据目录，不污染源码仓库
+- 支持四套官方来源，各自独立存储在 `<data_dir>/kb/<source_id>/`：
+  - `rust-official`：The Rust Programming Language、Rust Reference、rustc Error Index（MIT OR Apache-2.0）
+  - `python-official`：Python 3 Built-in Exceptions 与 Official Tutorial（PSF-2.0 / 0BSD）
+  - `c-official`：The GNU C Reference Manual（GFDL-1.3-or-later）
+  - `cpp-official`：ISO C++ Core Guidelines（MIT）
+- 同步、状态查看和检索是显式命令（`pada kb status`、`pada kb sync <source_id|all>`、`pada kb search --language <lang> <query>`）；写入数据目录，不污染源码仓库
 - 下载和索引用临时文件 + 原子替换；失败不得破坏已有索引
-- 检索是确定性方法：错误码精确映射 → 知识点策划映射 → 本地全文检索，稳定评分、去重和数量限制；不依赖向量数据库或外部 embedding 服务
-- 推荐必须来自本地索引中的真实记录；知识库不存在时基础诊断照常工作并提示初始化方法
-- 非 Rust 诊断不得推荐 Rust 资料
+- 检索是确定性方法：错误码/Python 内置异常精确映射 → 严格同语言知识点策划映射 → 本地 BM25 全文检索（含中英文术语同义扩展），稳定评分、去重和数量限制；不依赖向量数据库或外部 embedding 服务
+- 推荐必须来自本地索引中的真实记录；对应语言知识库未同步时基础诊断照常工作并提示初始化方法
+- 严格按语言隔离：任何语言的诊断与概念课都只查询本语言索引，绝不跨语言推荐资料
 - 历史轨迹记录检索查询、命中文档 ID 和评分，不复制整份文档进会话
 
 ---

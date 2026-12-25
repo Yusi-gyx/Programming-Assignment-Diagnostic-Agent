@@ -1,0 +1,27 @@
+{
+  "id": "cpp_06_ubsan_array_oob",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "UBSan 捕获 C++ 静态数组越界访问",
+  "bug_summary": "未校验下标 idx=3 访问长度为 3 的数组触发 index-out-of-bounds",
+  "kind": "runtime",
+  "expected_knowledge_point": "Cpp:Stl",
+  "expected_failing_tests": [
+    "oob"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "index-out-of-bounds",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "valid",
+      "input": "2\n",
+      "expected_output": "30"
+    },
+    {
+      "name": "oob",
+      "input": "3\n",
+      "expected_output": "OOB"
+    }
+  ]
+}

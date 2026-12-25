@@ -1,0 +1,22 @@
+{
+  "id": "py_07_runtime_unbound_local",
+  "language": "Python",
+  "category": "python",
+  "title": "函数内修改外层变量触发 UnboundLocalError",
+  "bug_summary": "add_one 函数体内直接写 total = total + x 触发局部变量未绑定异常",
+  "kind": "runtime",
+  "expected_knowledge_point": "Python:Declarations",
+  "expected_failing_tests": [
+    "sum"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "UnboundLocalError",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "sum",
+      "input": "4 6\n",
+      "expected_output": "10"
+    }
+  ]
+}

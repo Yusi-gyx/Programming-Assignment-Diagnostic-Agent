@@ -1,0 +1,11 @@
+{
+  "id": "c_01_missing_semicolon",
+  "language": "C",
+  "category": "c",
+  "title": "缺少分号导致编译失败",
+  "bug_summary": "语句末尾漏写分号导致下一行触发语法错误",
+  "kind": "compile",
+  "expected_knowledge_point": "C:Syntax",
+  "expected_root_line": 5,
+  "expected_snippet": true
+}

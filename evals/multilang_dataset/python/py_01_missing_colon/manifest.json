@@ -1,0 +1,11 @@
+{
+  "id": "py_01_missing_colon",
+  "language": "Python",
+  "category": "python",
+  "title": "函数定义漏写冒号（SyntaxError）",
+  "bug_summary": "def double(x) 末尾缺少冒号触发语法检查错误",
+  "kind": "compile",
+  "expected_knowledge_point": "Python:Syntax",
+  "expected_root_line": 1,
+  "expected_snippet": true
+}

@@ -1,0 +1,27 @@
+{
+  "id": "py_04_runtime_key_error",
+  "language": "Python",
+  "category": "python",
+  "title": "访问缺失字典键抛出 KeyError",
+  "bug_summary": "直接用 scores[name] 查询不存在的键触发 KeyError",
+  "kind": "runtime",
+  "expected_knowledge_point": "Python:DataStructures",
+  "expected_failing_tests": [
+    "missing"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "KeyError",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "found",
+      "input": "ada\n",
+      "expected_output": "95"
+    },
+    {
+      "name": "missing",
+      "input": "bob\n",
+      "expected_output": "0"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 PADA（Programming Assignment Diagnostic Agent）是一个面向编程新手的多语言诊断与学习伴侣，支持 **Rust、C、C++ 和 Python**，提供 CLI 和本地 Web 界面。它把作业诊断、**默认严格逐级隐藏的五级提示**、离线概念微课与预测实验（`learn`）、自动错题本（`notebook`）和间隔复习微练习（`practice`）连成完整学习闭环。
 
-对 Rust，PADA 还内置本地官方知识库（The Rust Programming Language、Rust Reference、rustc Error Index），诊断与学习时离线推荐与当前错误相关的官方资料。
+对 Rust、C、C++ 和 Python，PADA 均内置严格按语言隔离的本地官方知识库（Rust Book/Reference/Error Index、GNU C Manual、ISO C++ Core Guidelines、Python 3 Built-in Exceptions & Tutorial），诊断与概念学习时离线推荐对应语言的官方权威资料。
 
 PADA 默认引导用户自行修改代码；只有最高提示等级才提供参考方案，且绝不自动改写学生作业源码。
 
@@ -22,8 +22,8 @@ PADA 自身使用 Rust 构建；按需诊断的语言还需要对应工具链（
 | 语言 | 需要 | 可配置 |
 |---|---|---|
 | Rust | `rustc` + `cargo` | — |
-| C | `clang` 或 `gcc` | `--cc`、`--c-std` |
-| C++ | `clang++` 或 `g++` | `--cxx`、`--cpp-std` |
+| C | `clang` 或 `gcc` | `--cc`、`--c-std`、`--sanitize` |
+| C++ | `clang++` 或 `g++` | `--cxx`、`--cpp-std`、`--sanitize` |
 | C / C++ 多文件项目 | `cmake` | — |
 | Python | `python3` | `--python` |
 
@@ -110,15 +110,15 @@ pada diagnose \
 ## 核心功能
 
 - 诊断 Rust（单文件/Cargo）、C、C++（单文件/CMake）和 Python（单文件/项目入口）提交
-- 解析 rustc/Cargo JSON、GCC/Clang 文本和 Python SyntaxError/IndentationError 的位置、错误码及帮助信息
-- 对错误分类并映射到**带语言命名空间**的知识点（Rust 的 Ownership 不会出现在 C/C++/Python 诊断中）
+- 解析 rustc/Cargo JSON、GCC/Clang 文本（含 `note:` 次要 span 与自动源码行补全）和 Python SyntaxError/IndentationError/Traceback，以及 C/C++ 默认轻量 UBSan（`--sanitize auto`）与可选 ASan 运行期诊断
+- 对错误分类并映射到**带语言命名空间**的知识点（四语言严格隔离，Rust 的 Ownership 不会出现在 C/C++/Python 诊断中）
 - 运行原生测试（cargo test / ctest / pytest）和 stdin/stdout JSON 测试，四种语言共用超时、取消、输出限制和沙箱层
-- 提供**默认严格逐级隐藏**的五级教学提示（Level 1–3 按等级渐进披露证据，可随时通过 `--show-evidence` / `/evidence` 切换查看完整底层证据），支持修改后的多轮重新诊断
+- 提供**默认严格逐级隐藏**的五级教学提示（Level 1–3 按等级渐进披露位置、源码行、异常/错误码与知识点，可随时通过 `--show-evidence` / `/evidence` 切换查看完整底层证据），支持修改后的多轮重新诊断
 - `recheck` 展示已解决、新出现、仍存在的问题及测试状态变化，并在问题修复时自动为错题本记录前后源码 diff
-- **概念学习与沙箱实验（`pada learn`）**：内置 34 篇 Rust/C/C++/Python 离线概念课，支持错误码/关键词检索、Rust 官方资料融合与真实工具链 Predict-the-Output 实验
+- **概念学习与沙箱实验（`pada learn` / `pada path`）**：内置 40 篇 Rust/C/C++/Python 离线概念课（每语言各 10 篇），支持错误码/关键词检索、DAG 阶段学习路径、对应语言官方资料融合与真实工具链 Predict-the-Output 实验
 - **自动错题本（`pada notebook`）**：自动采集并去重作业错误，修复后生成前后行级 diff，支持个人笔记、历史回填与 Markdown 导出
-- **间隔复习与微练习（`pada practice`）**：结合遗忘衰减曲线生成到期复习队列，内置 28 道通过真实双验证的离线微练习，在隔离工作区判题并更新掌握度，可选生成双验证 LLM 变式题
-- Rust 官方知识库：本地、离线、可追溯（BM25 + 中英同义词），Level 3+ 提示与 Rust 概念课附带真实官方资料推荐
+- **间隔复习与微练习（`pada practice`）**：结合遗忘衰减曲线生成到期复习队列，内置 40 道通过真实双验证的离线微练习（每语言各 10 题），在隔离工作区判题并更新掌握度，可选生成双验证 LLM 变式题
+- 四语言官方知识库：本地、离线、可追溯（错误码/异常精确映射 + 同语言策划映射 + BM25 同义词），严格按语言隔离，Level 3+ 提示与概念课附带真实官方文档推荐
 - 可选接入 OpenAI Chat Completions 兼容模型，增强提示并生成边界测试
 - 导出 Markdown 报告，保存、恢复和回放诊断会话
 - 记录 Token 与成本，支持会话预算、历史周期预算以及 `[budget]` 按日/按周预算限制
@@ -141,11 +141,11 @@ pada web
 工作台包含六个主要视图：
 
 1. **作业诊断**：支持语言选择、单文件/项目提交、严格逐级隐藏 / 完整证据切换、实时 `/` 命令候选、自由追问、`/recheck` 差异与实时流式卡片；
-2. **概念学习（Learn）**：浏览 34 篇离线多语言概念课、按错误码检索，并在真实工具链沙箱中运行 Predict-the-Output 与自由实验；
+2. **概念学习（Learn）**：浏览 40 篇离线多语言概念课（每语言 10 篇）、查看分语言学习路径、按错误码检索，并在真实工具链沙箱中运行 Predict-the-Output 与自由实验；
 3. **错题本（Notebook）**：按语言/状态筛选自动收集的错题、查看修复前后 diff、保存个人笔记、从历史会话回填或导出 Markdown；
-4. **间隔练习（Practice）**：查看遗忘曲线推荐队列、直接挑选或开始微练习，在浏览器内编辑并在真实沙箱判题；
-5. **学习进度**：按语言查看知识点掌握度进度条与薄弱项；
-6. **历史与回放**：查看执行轨迹、回放报告或一键恢复历史会话。
+4. **间隔练习（Practice）**：查看遗忘曲线推荐队列、直接挑选或开始 40 道双验证微练习，在浏览器内编辑并在真实沙箱判题；
+5. **官方知识库（KB）**：按 Rust / C / C++ / Python 分语言查看同步状态、按需手动同步与离线检索；
+6. **历史与环境 / 学习画像 / 设置**：查看执行轨迹与工具链体检、按语言查看掌握度进度条，管理模型与工具链配置。
 
 “模型配置”面板支持 DeepSeek、Ollama 及自定义 OpenAI 兼容预设的新增、编辑、删除与启用，并可同时配置 `[toolchain]` 默认编译器与 `[budget]` 预算上限。安全边界：页面无内联脚本（严格 CSP），所有写接口强制校验随机生成的 `X-PADA-Token`（CSRF）与同源请求头；读取配置绝不返回明文 API Key，变更 Endpoint 主机时拒绝静默沿用旧 Key。
 
@@ -181,7 +181,7 @@ pada diagnose --problem problem.md --project ./cmake_proj --language cpp --targe
 pada diagnose --problem problem.md --project ./py_proj --language python --entry main.py
 ```
 
-工具链探测：C 依次探测 `clang`、`gcc`；C++ 依次探测 `clang++`、`g++`；Python 探测 `python3`。可用 `--cc`、`--cxx`、`--python` 指定路径，`--c-std`、`--cpp-std` 指定语言标准。工具不存在时诊断返回明确的环境错误（`pada doctor` 可按语言检查）。pytest 在项目声明测试（`pytest.ini`、`pyproject.toml [tool.pytest]` 或 `tests/` 目录）或用户通过 `--native-tests` 要求时运行；不可用时给出可操作的安装提示。
+工具链探测：C 依次探测 `clang`、`gcc`；C++ 依次探测 `clang++`、`g++`；Python 探测 `python3`。可用 `--cc`、`--cxx`、`--python` 指定路径，`--c-std`、`--cpp-std` 指定语言标准，`--sanitize auto|ubsan|address|off` 控制 C/C++ 单文件运行期 Sanitizer（默认 `auto` 启用轻量 UBSan `-fsanitize=undefined -fno-sanitize-recover=all` 以捕获数组越界/空指针/有符号溢出，工具链不支持时自动回退 `-g`；显式 `--sanitize address` 启用 ASan+UBSan 并为该次测试放宽虚拟内存上限 `RLIMIT_AS`）。工具不存在时诊断返回明确的环境错误（`pada doctor` 可按语言检查）。pytest 在项目声明测试（`pytest.ini`、`pyproject.toml [tool.pytest]` 或 `tests/` 目录）或用户通过 `--native-tests` 要求时运行；不可用时给出可操作的安装提示。
 
 可通过 `--tests`（或 `--test`）传入 JSON 测试。每项包含名称、标准输入和期望输出：
 
@@ -211,8 +211,8 @@ PADA 默认采用**严格逐级隐藏模式（`Progressive`）**，防止在低�
 | 等级 | 默认可见内容 | 默认隐藏内容 |
 |---|---|---|
 | 1 | 错误类别与失败用例数 | 文件/行号、错误码、失败用例名、原始报错、期望/实际输出 |
-| 2 | 文件位置、主位置源码行或失败用例名 | 错误码、知识点、官方资料、原始报错、期望/实际输出 |
-| 3 | 错误码、相关知识点、Rust 官方资料推荐 | 原始完整编译报错、期望/实际输出、运行时错误详情 |
+| 2 | 文件位置、主位置源码行（含 Python Traceback 与 C/C++ Sanitizer 触发行）或失败用例名 | 错误码、异常类型、知识点、官方资料、原始报错、期望/实际输出 |
+| 3 | 错误码/运行期异常类型、带语言归属的知识点、同语言官方知识库推荐 | 原始完整编译报错、期望/实际输出、完整运行时错误堆栈 |
 | 4 | 完整底层证据 + 修改方向 | 完整修正代码 |
 | 5 | 完整底层证据 + 最小参考方案 | 不直接修改学生源码 |
 
@@ -273,12 +273,13 @@ input_price = 0.0
 output_price = 0.0
 
 [toolchain]
-# 可选：持久化 C / C++ / Python 工具链与语言标准默认值
+# 可选：持久化 C / C++ / Python 工具链、语言标准与 Sanitizer 默认值
 # cc = "/usr/bin/clang"
 # cxx = "/usr/bin/clang++"
 # python = "/usr/bin/python3"
 # c_std = "c11"
 # cpp_std = "c++20"
+# sanitize = "auto"   # auto | ubsan | address | off
 
 [budget]
 # 可选：持久化 Token 预算上限
@@ -304,10 +305,10 @@ pada diagnose \
 除了作业诊断，PADA 提供面向编程新手的三项离线伴学命令：
 
 ```bash
-# 1. 概念学习、分语言学习路径与真实沙箱预测实验（34 篇离线多语言课程）
+# 1. 概念学习、分语言学习路径与真实沙箱预测实验（40 篇离线多语言课程，每语言各 10 篇）
 pada path --language rust                # 查看基于前置依赖与掌握度的分阶段学习路径
 pada learn --language rust               # 列出 Rust 概念课
-pada learn E0382                         # 按错误码或知识点直接学习并融合 Rust 官方资料
+pada learn E0382                         # 按错误码或知识点直接学习并融合官方资料
 pada learn lab rust-ownership            # 进入 Predict-the-Output 沙箱实验
 
 # 2. 自动错题本（诊断自动采集，/recheck 修复后记录前后 diff）
@@ -317,30 +318,40 @@ pada notebook note <id> "遍历容器改用引用" # 添加个人总结笔记
 pada notebook backfill                   # 从已有历史会话幂等回填错题
 pada notebook export --out review.md     # 导出 Markdown 错题集
 
-# 3. 间隔复习与隔离微练习（28 道双验证离线微练习）
+# 3. 间隔复习与隔离微练习（40 道双验证离线微练习，每语言各 10 题）
 pada practice queue                      # 查看基于遗忘衰减的到期复习队列
 pada practice list --language python     # 浏览各语言微练习
 pada practice start                      # 在隔离工作区启动推荐微练习（不修改作业文件）
 pada practice check <drill-id>           # 用真实工具链判题并更新掌握度
 ```
 
-### Rust 官方知识库
+### 多语言官方知识库
 
-知识库是本地、离线、可版本化的官方资料层，收录三个来源（均为 MIT OR Apache-2.0 许可）：The Rust Programming Language、Rust Reference 和 rustc Error Index：
+知识库是本地、离线、可版本化、严格按语言隔离的官方资料层，支持四套来源：
+- `rust-official`：The Rust Programming Language、Rust Reference、rustc Error Index（MIT OR Apache-2.0）
+- `python-official`：Python 3 Built-in Exceptions 与 Official Tutorial（PSF-2.0 / 0BSD）
+- `c-official`：The GNU C Reference Manual（GFDL-1.3-or-later）
+- `cpp-official`：ISO C++ Core Guidelines（MIT）
 
 ```bash
-# 查看状态（未同步时给出初始化指引）
+# 查看四语言各自同步状态（未同步时给出初始化指引）
 pada kb status
 
-# 显式同步（普通诊断绝不静默联网；支持进度显示和协作式取消）
+# 显式同步单语言或全部来源（普通诊断绝不静默联网；支持进度显示和协作式取消）
 pada kb sync rust-official
+pada kb sync python-official
+pada kb sync c-official
+pada kb sync cpp-official
+pada kb sync all
 
-# 本地检索（错误码或关键词）
+# 本地离线检索（支持 --language 指定 rust/c/cpp/python）
 pada kb search E0382
-pada kb search ownership
+pada kb search --language python ZeroDivisionError
+pada kb search --language c 指针
+pada kb search --language cpp RAII
 ```
 
-同步过程记录来源、官方 URL、版本（Last-Modified/ETag）、许可、同步时间和内容 SHA-256；下载与索引先写入临时目录，全部成功后原子替换，失败不会破坏已有索引。检索是确定性三级流水：rustc 错误码精确映射 → Rust 知识点策划映射 → 本地全文检索，结果去重并限制数量。诊断时，Level 3 及以上提示、CLI 报告、Web 卡片、Markdown 导出和会话历史都会附带真实可追溯的官方资料推荐；C/C++/Python 诊断不会收到 Rust 资料。
+同步过程记录来源、官方 URL、版本（Last-Modified/ETag）、许可、同步时间和内容 SHA-256；下载与索引先写入临时目录，全部成功后原子替换，失败不会破坏已有索引。检索是确定性三级流水：错误码/Python 内置异常精确映射 → 同语言知识点策划映射 → 本地 BM25 全文检索（含中英文同义词），结果去重并限制数量。诊断时，Level 3 及以上提示、CLI 报告、Web 卡片、Markdown 导出和会话历史都会附带对应语言真实可追溯的官方文档推荐，绝不跨语言混入。
 
 ### 报告与会话
 
@@ -393,7 +404,7 @@ pada --data-dir ./pada-data diagnose --problem problem.md --code main.rs
 PADA_HOME=./pada-data pada history
 ```
 
-配置、报告、用量、知识库（`kb/rust-official/`）和会话记录均保存在该目录下。设置 `NO_COLOR=1` 可关闭终端颜色。
+配置、报告、用量、知识库（`kb/{rust,python,c,cpp}-official/`）和会话记录均保存在该目录下。设置 `NO_COLOR=1` 可关闭终端颜色。
 
 可以用 `-C/--cd` 在启动前切换工作目录。`pada config` 可在诊断前管理模型 profile，`pada doctor` 会按语言检查工具链（rustc/cargo、clang/gcc、clang++/g++、cmake、python3）、bubblewrap 和本地配置——只有所有语言的工具链都不可用时才报错：
 
@@ -435,7 +446,7 @@ src/
 ├── analysis/    # rustc/GCC/Clang/Python 解析、分类、知识点映射、轮次差异和基础提示
 ├── config/      # 模型 profile、[toolchain]、[budget] 与配置向导
 ├── history/     # 会话、轨迹和序列化
-├── kb/          # Rust 官方知识库（同步、索引、BM25 确定性检索）
+├── kb/          # 四语言官方知识库（同步、索引、BM25 确定性检索、严格语言隔离）
 ├── language.rs  # Language 枚举与确定性语言识别
 ├── languages/   # 语言后端（rust / c / cpp / python）
 ├── memory/      # 遗忘衰减学习画像与间隔复习调度
@@ -475,4 +486,4 @@ node --test web/tests/*.test.mjs
 python3 scripts/validate_content.py
 ```
 
-测试样例按语言放在 `tests/fixtures/{rust,c,cpp,python}/`，知识库测试使用 `tests/fixtures/kb/` 中的固定小型 fixture，不依赖公网。真实工具链的集成测试先检测环境，不可用时显式跳过。架构与实现约束参见 [DESIGN.md](DESIGN.md)，开发约定参见 [AGENTS.md](AGENTS.md)。
+测试样例按语言放在 `tests/fixtures/{rust,c,cpp,python}/`，知识库测试使用 `tests/fixtures/kb/` 中的固定小型 fixture，不依赖公网；自动化回归评测集分为 Rust 40 例（`evals/dataset/` + `tests/eval_regression_tests.rs`）与 C/C++/Python 24 例（`evals/multilang_dataset/` + `tests/multilang_eval_tests.rs`）。真实工具链的集成测试先检测环境，不可用时显式跳过。架构与实现约束参见 [DESIGN.md](DESIGN.md)，开发约定参见 [AGENTS.md](AGENTS.md)。

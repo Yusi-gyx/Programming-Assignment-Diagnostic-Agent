@@ -1,0 +1,12 @@
+{
+  "id": "cpp_03_template_deduction",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "函数模板参数推导冲突",
+  "bug_summary": "实参 int 与 double 同时匹配单一模板参数 T 导致推导冲突",
+  "kind": "compile",
+  "expected_knowledge_point": "Cpp:Templates",
+  "expected_root_line": 11,
+  "expected_snippet": true,
+  "expected_secondary_span": true
+}

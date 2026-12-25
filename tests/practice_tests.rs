@@ -1,6 +1,6 @@
 //! M5 间隔复习微练习与双验证沙箱测试。
 //!
-//! 关键保证：对当前主机已安装工具链对应的**全部 28 道离线微练习**逐一执行
+//! 关键保证：对当前主机已安装工具链对应的**全部 40 道离线微练习**逐一执行
 //! 真实沙箱双验证（`starter_code` 必须失败，`reference_solution` 必须 100% 通过）。
 
 use pada::language::Language;
@@ -15,11 +15,11 @@ use pada::tools::process::SandboxMode;
 
 #[test]
 fn drill_catalog_has_all_four_languages_with_strict_namespacing() {
-    assert!(all_drills().len() >= 28);
+    assert!(all_drills().len() >= 40);
     assert!(drills_for_language(Some(Language::Rust)).len() >= 10);
-    assert!(drills_for_language(Some(Language::C)).len() >= 6);
-    assert!(drills_for_language(Some(Language::Cpp)).len() >= 6);
-    assert!(drills_for_language(Some(Language::Python)).len() >= 6);
+    assert!(drills_for_language(Some(Language::C)).len() >= 10);
+    assert!(drills_for_language(Some(Language::Cpp)).len() >= 10);
+    assert!(drills_for_language(Some(Language::Python)).len() >= 10);
     for d in all_drills() {
         assert_eq!(
             d.knowledge_point.language(),

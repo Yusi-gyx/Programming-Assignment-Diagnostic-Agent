@@ -278,5 +278,75 @@
         "explanation": "range(1, 4) 产出 1, 2, 3，第一次 sum(g) 得 6 并耗尽生成器，第二次 sum(g) 为 0。"
       }
     ]
+  },
+  {
+    "id": "python-classes",
+    "language": "Python",
+    "knowledge_point": "Python:Classes",
+    "title": "类属性与实例属性（self 与 __init__）",
+    "summary": "写在类体顶层的可变对象（如 `items = []`）属于所有实例共享的类属性；每个对象独有的数据必须在 `__init__(self)` 中通过 `self.items = []` 初始化，且实例方法第一个参数必须是 `self`。",
+    "intuition": "类属性像教室里的公共白板，大家改的都是同一块；`self.xxx` 才是每个同学自己的笔记本。",
+    "common_pitfalls": [
+      "把列表或字典直接定义在 class 下而非 `__init__` 中，导致多个实例互相污染数据。",
+      "定义类方法时漏写第一个参数 `self`，调用时触发 `TypeError: takes 0 positional arguments but 1 was given`。"
+    ],
+    "bad_example": "class Box:\n    items = []  # 所有实例共享同一个列表！",
+    "good_example": "class Box:\n    def __init__(self):\n        self.items = []  # 每个实例独立拥有列表",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-functions"],
+    "challenges": [
+      {
+        "id": "py-cls-c1",
+        "prompt": "注意 `items = []` 定义在类体顶层，预测下面 Python 代码的输出：",
+        "code": "class Bag:\n    items = []\n\na = Bag()\nb = Bag()\na.items.append(1)\nb.items.append(2)\nprint(len(a.items), len(b.items))\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "2 2",
+        "choices": [
+          "1 1",
+          "1 2",
+          "2 2",
+          "AttributeError"
+        ],
+        "correct_choice": 2,
+        "explanation": "items 是类属性而非实例属性，a.items 和 b.items 指向同一个列表对象，两次 append 后长度都变成 2。"
+      }
+    ]
+  },
+  {
+    "id": "python-modules",
+    "language": "Python",
+    "knowledge_point": "Python:Modules",
+    "title": "模块导入、命名遮蔽与 __main__ 入口",
+    "summary": "使用标准库（如 `math`、`collections`、`sys`）前必须显式 `import`；切勿将自己的作业文件命名为与标准库同名的文件（如 `math.py`、`random.py`），否则会遮蔽标准库导致 `ImportError`/`AttributeError`。",
+    "intuition": "把直接运行的入口代码放进 `if __name__ == \"__main__\":` 下，既方便复用模块函数，也避免被导入或被 pytest 导入时意外执行 `input()`。",
+    "common_pitfalls": [
+      "忘了写 `import math` 直接调用 `math.sqrt` 触发 `NameError`。",
+      "把脚本命名为 `random.py` 导致 `import random` 导入了自己而不是标准库。"
+    ],
+    "bad_example": "# 忘记 import math\nprint(math.gcd(12, 18))  # NameError",
+    "good_example": "import math\nif __name__ == \"__main__\":\n    print(math.gcd(12, 18))",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["python-declarations"],
+    "challenges": [
+      {
+        "id": "py-mod-c1",
+        "prompt": "预测下面使用 `from math import gcd` 的 Python 代码输出：",
+        "code": "from math import gcd\n\nif __name__ == \"__main__\":\n    print(gcd(12, 18), gcd(7, 5))\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "6 1",
+        "choices": [
+          "6 1",
+          "36 35",
+          "NameError",
+          "什么也不输出"
+        ],
+        "correct_choice": 0,
+        "explanation": "直接运行脚本时 `__name__ == \"__main__\"` 为真，math.gcd(12, 18) 为 6，math.gcd(7, 5) 为 1。"
+      }
+    ]
   }
 ]

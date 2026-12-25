@@ -1,0 +1,23 @@
+{
+  "id": "c_07_logic_int_division",
+  "language": "C",
+  "category": "c",
+  "title": "整数除法截断导致平均值错误",
+  "bug_summary": "(a + b) / 2 先做整数除法丢掉了 0.5 小数部分",
+  "kind": "logic",
+  "expected_failing_tests": [
+    "odd_sum"
+  ],
+  "test_cases": [
+    {
+      "name": "even_sum",
+      "input": "4 6\n",
+      "expected_output": "5.0"
+    },
+    {
+      "name": "odd_sum",
+      "input": "3 4\n",
+      "expected_output": "3.5"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+#include <iostream>
+#include <string>
+
+void print_len(std::string& s) {
+    std::cout << s.size() << '\n';
+}
+
+int main() {
+    std::string w = "cpp";
+    print_len(w + "!");
+    return 0;
+}

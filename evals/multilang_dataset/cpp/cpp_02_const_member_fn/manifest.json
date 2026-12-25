@@ -1,0 +1,12 @@
+{
+  "id": "cpp_02_const_member_fn",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "const 对象调用非 const 成员函数",
+  "bug_summary": "Rect::area() 漏写 const 修饰导致无法通过 const Rect& 调用",
+  "kind": "compile",
+  "expected_knowledge_point": "Cpp:ConstCorrectness",
+  "expected_root_line": 10,
+  "expected_snippet": true,
+  "expected_secondary_span": true
+}

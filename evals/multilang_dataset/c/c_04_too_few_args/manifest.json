@@ -1,0 +1,12 @@
+{
+  "id": "c_04_too_few_args",
+  "language": "C",
+  "category": "c",
+  "title": "函数调用实参数量不足（含 note 次要 span）",
+  "bug_summary": "调用 add(a, b) 时漏传第二个参数，同时触发次要 declared here span",
+  "kind": "compile",
+  "expected_knowledge_point": "C:Functions",
+  "expected_root_line": 6,
+  "expected_snippet": true,
+  "expected_secondary_span": true
+}

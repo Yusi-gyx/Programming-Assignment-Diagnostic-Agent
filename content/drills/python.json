@@ -112,5 +112,81 @@
       "检查 `print(a // b)` 前是否做了零值判断或异常捕获。",
       "判断 `if b == 0: print(\"DIV_ZERO\")`（或 `try ... except ZeroDivisionError:`）。"
     ]
+  },
+  {
+    "id": "drill-py-declarations-01",
+    "language": "Python",
+    "knowledge_point": "Python:Declarations",
+    "title": "消除函数内修改外层变量引起的 UnboundLocalError",
+    "difficulty": "easy",
+    "prompt": "读取一行空格分隔的整数，通过辅助函数累加并输出总和。",
+    "starter_code": "total = 0\n\ndef add_value(x):\n    total = total + x\n    return total\n\nfor token in input().split():\n    total = add_value(int(token))\nprint(total)\n",
+    "reference_solution": "total = 0\n\ndef add_value(current, x):\n    return current + x\n\nfor token in input().split():\n    total = add_value(total, int(token))\nprint(total)\n",
+    "test_cases": [
+      { "name": "sum3", "input": "1 2 3\n", "expected_output": "6" },
+      { "name": "neg", "input": "-5 10\n", "expected_output": "5" }
+    ],
+    "hints": [
+      "函数内出现 `total = ...` 赋值时，Python 会把 `total` 当作局部变量，导致右侧读取时触发 `UnboundLocalError`。",
+      "查看 `add_value` 中的 `total = total + x`。",
+      "将当前累加值作为参数传入函数并返回新值（或避免在函数内重新绑定同名全局变量）。"
+    ]
+  },
+  {
+    "id": "drill-py-classes-01",
+    "language": "Python",
+    "knowledge_point": "Python:Classes",
+    "title": "把共享类属性列表改为 __init__ 实例属性",
+    "difficulty": "medium",
+    "prompt": "读取两行单词 a 和 b，分别放进两个独立的 `Bag()` 实例中，输出两个实例各自的元素个数（应恒为 `1 1`）。",
+    "starter_code": "class Bag:\n    items = []\n\n    def add(self, item):\n        self.items.append(item)\n\na = input().strip()\nb = input().strip()\nbag1 = Bag()\nbag2 = Bag()\nbag1.add(a)\nbag2.add(b)\nprint(len(bag1.items), len(bag2.items))\n",
+    "reference_solution": "class Bag:\n    def __init__(self):\n        self.items = []\n\n    def add(self, item):\n        self.items.append(item)\n\na = input().strip()\nb = input().strip()\nbag1 = Bag()\nbag2 = Bag()\nbag1.add(a)\nbag2.add(b)\nprint(len(bag1.items), len(bag2.items))\n",
+    "test_cases": [
+      { "name": "distinct", "input": "apple\nbanana\n", "expected_output": "1 1" },
+      { "name": "same", "input": "x\nx\n", "expected_output": "1 1" }
+    ],
+    "hints": [
+      "`items = []` 写在类体顶层会被所有 `Bag` 实例共享。",
+      "查看 `class Bag:` 内的 `items = []` 定义。",
+      "改为在 `def __init__(self):` 中初始化 `self.items = []`。"
+    ]
+  },
+  {
+    "id": "drill-py-iterators-01",
+    "language": "Python",
+    "knowledge_point": "Python:Iterators",
+    "title": "避免重复消费一次性生成器表达式",
+    "difficulty": "medium",
+    "prompt": "读取一行空格分隔的整数，在同一行输出它们的总和与个数（空格分隔）。",
+    "starter_code": "nums = (int(x) for x in input().split())\ntotal = sum(nums)\ncount = len(list(nums))\nprint(total, count)\n",
+    "reference_solution": "nums = [int(x) for x in input().split()]\ntotal = sum(nums)\ncount = len(nums)\nprint(total, count)\n",
+    "test_cases": [
+      { "name": "three", "input": "10 20 30\n", "expected_output": "60 3" },
+      { "name": "one", "input": "7\n", "expected_output": "7 1" }
+    ],
+    "hints": [
+      "圆括号 `( ... for ... )` 创建的是生成器，被 `sum(nums)` 遍历一次后就耗尽了。",
+      "查看第 1 行的 `nums = (int(x) for x in input().split())`。",
+      "把生成器表达式改成方括号列表推导式 `[int(x) for x in input().split()]` 即可多次复用。"
+    ]
+  },
+  {
+    "id": "drill-py-modules-01",
+    "language": "Python",
+    "knowledge_point": "Python:Modules",
+    "title": "补全标准库 math 导入计算最大公约数",
+    "difficulty": "easy",
+    "prompt": "读取两个正整数 a 和 b，使用标准库 `math.gcd` 输出它们的最大公约数。",
+    "starter_code": "a, b = map(int, input().split())\nprint(math.gcd(a, b))\n",
+    "reference_solution": "import math\n\na, b = map(int, input().split())\nprint(math.gcd(a, b))\n",
+    "test_cases": [
+      { "name": "pair1", "input": "12 18\n", "expected_output": "6" },
+      { "name": "coprime", "input": "7 5\n", "expected_output": "1" }
+    ],
+    "hints": [
+      "调用标准库模块的方法前必须先导入该模块，否则运行时抛出 `NameError`。",
+      "检查文件顶部是否导入了 `math` 模块。",
+      "在文件顶部添加 `import math`。"
+    ]
   }
 ]

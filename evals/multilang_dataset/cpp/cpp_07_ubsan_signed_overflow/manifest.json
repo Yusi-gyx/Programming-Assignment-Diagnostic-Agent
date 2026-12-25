@@ -1,0 +1,27 @@
+{
+  "id": "cpp_07_ubsan_signed_overflow",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "UBSan 捕获 32 位有符号整数溢出",
+  "bug_summary": "大数加法使用 32 位 int 触发 signed-integer-overflow",
+  "kind": "runtime",
+  "expected_knowledge_point": "Cpp:Types",
+  "expected_failing_tests": [
+    "large"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "signed-integer-overflow",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "small",
+      "input": "10 20\n",
+      "expected_output": "30"
+    },
+    {
+      "name": "large",
+      "input": "2000000000 2000000000\n",
+      "expected_output": "4000000000"
+    }
+  ]
+}

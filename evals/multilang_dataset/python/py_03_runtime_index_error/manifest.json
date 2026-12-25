@@ -1,0 +1,27 @@
+{
+  "id": "py_03_runtime_index_error",
+  "language": "Python",
+  "category": "python",
+  "title": "列表下标越界抛出 IndexError",
+  "bug_summary": "访问超出范围的下标 idx 触发 IndexError Traceback",
+  "kind": "runtime",
+  "expected_knowledge_point": "Python:DataStructures",
+  "expected_failing_tests": [
+    "oob"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "IndexError",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "valid",
+      "input": "1\n",
+      "expected_output": "20"
+    },
+    {
+      "name": "oob",
+      "input": "5\n",
+      "expected_output": "OOB"
+    }
+  ]
+}

@@ -11,11 +11,11 @@ use pada::tools::process::SandboxMode;
 #[test]
 fn lesson_catalog_covers_all_four_languages_with_strict_namespacing() {
     let all = all_lessons();
-    assert!(all.len() >= 34, "expected >= 34 lessons, got {}", all.len());
+    assert!(all.len() >= 40, "expected >= 40 lessons, got {}", all.len());
     assert!(lessons_for_language(Some(Language::Rust)).len() >= 10);
-    assert!(lessons_for_language(Some(Language::C)).len() >= 8);
-    assert!(lessons_for_language(Some(Language::Cpp)).len() >= 8);
-    assert!(lessons_for_language(Some(Language::Python)).len() >= 8);
+    assert!(lessons_for_language(Some(Language::C)).len() >= 10);
+    assert!(lessons_for_language(Some(Language::Cpp)).len() >= 10);
+    assert!(lessons_for_language(Some(Language::Python)).len() >= 10);
 
     for lesson in all {
         assert_eq!(
@@ -98,27 +98,49 @@ fn rust_predict_experiment_runs_real_compiler_and_updates_mastery() {
 #[test]
 fn multi_language_sandbox_experiments_execute_c_cpp_and_python() {
     if pada::tools::native::detect_native_compiler(Language::C).is_some() {
-        let lesson = find_lesson("c-pointers", Some(Language::C)).unwrap();
-        let ch = &lesson.challenges[0];
-        let out = run_free_experiment(Language::C, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
-        assert!(out.compiled, "{}", out.compile_output);
-        assert_eq!(out.stdout.trim(), "15");
+        for (id, expected) in [
+            ("c-pointers", Some("15")),
+            ("c-declarations", Some("20 10")),
+            ("c-linkage", Some("1 2 3")),
+        ] {
+            let lesson = find_lesson(id, Some(Language::C)).unwrap();
+            let ch = &lesson.challenges[0];
+            let out =
+                run_free_experiment(Language::C, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
+            assert!(out.compiled, "{id}: {}", out.compile_output);
+            assert_eq!(out.stdout.trim(), expected.unwrap());
+        }
     }
     if pada::tools::native::detect_native_compiler(Language::Cpp).is_some() {
-        let lesson = find_lesson("cpp-stl", Some(Language::Cpp)).unwrap();
-        let ch = &lesson.challenges[0];
-        let out =
-            run_free_experiment(Language::Cpp, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
-        assert!(out.compiled, "{}", out.compile_output);
-        assert_eq!(out.stdout.trim(), "1 4");
+        for (id, expected_behavior, expected_out) in [
+            ("cpp-stl", ExpectedBehavior::Output, Some("1 4")),
+            ("cpp-declarations", ExpectedBehavior::CompileError, None),
+            ("cpp-types", ExpectedBehavior::Output, Some("N Y")),
+        ] {
+            let lesson = find_lesson(id, Some(Language::Cpp)).unwrap();
+            let ch = &lesson.challenges[0];
+            let out = run_predict_experiment(lesson, ch, ch.correct_choice, SandboxMode::Off, None)
+                .unwrap();
+            assert_eq!(out.actual_behavior, expected_behavior, "{id}: {out:?}");
+            if let Some(exp) = expected_out {
+                assert_eq!(out.stdout.trim(), exp, "{id}");
+            }
+            assert_eq!(out.user_passed, Some(true), "{id}");
+        }
     }
     if pada::tools::python::detect_python_interpreter().is_some() {
-        let lesson = find_lesson("python-data-structures", Some(Language::Python)).unwrap();
-        let ch = &lesson.challenges[0];
-        let out =
-            run_free_experiment(Language::Python, &ch.code, &ch.stdin, SandboxMode::Off).unwrap();
-        assert!(out.compiled, "{}", out.compile_output);
-        assert_eq!(out.stdout.trim(), "9 9");
+        for (id, expected) in [
+            ("python-data-structures", "9 9"),
+            ("python-classes", "2 2"),
+            ("python-modules", "6 1"),
+        ] {
+            let lesson = find_lesson(id, Some(Language::Python)).unwrap();
+            let ch = &lesson.challenges[0];
+            let out = run_free_experiment(Language::Python, &ch.code, &ch.stdin, SandboxMode::Off)
+                .unwrap();
+            assert!(out.compiled, "{id}: {}", out.compile_output);
+            assert_eq!(out.stdout.trim(), expected, "{id}");
+        }
     }
 }
 

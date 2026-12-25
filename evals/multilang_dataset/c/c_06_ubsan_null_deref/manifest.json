@@ -1,0 +1,27 @@
+{
+  "id": "c_06_ubsan_null_deref",
+  "language": "C",
+  "category": "c",
+  "title": "UBSan 捕获空指针解引用",
+  "bug_summary": "查找失败返回 NULL 后未判空直接解引用 *found",
+  "kind": "runtime",
+  "expected_knowledge_point": "C:Pointers",
+  "expected_failing_tests": [
+    "missing"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "null-pointer-dereference",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "found",
+      "input": "20\n",
+      "expected_output": "20"
+    },
+    {
+      "name": "missing",
+      "input": "99\n",
+      "expected_output": "NONE"
+    }
+  ]
+}

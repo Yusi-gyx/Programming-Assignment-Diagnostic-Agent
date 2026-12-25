@@ -1,0 +1,11 @@
+{
+  "id": "c_02_undeclared_var",
+  "language": "C",
+  "category": "c",
+  "title": "使用未声明的变量名",
+  "bug_summary": "变量命名为 sum 却在输出时误写成 total",
+  "kind": "compile",
+  "expected_knowledge_point": "C:Declarations",
+  "expected_root_line": 5,
+  "expected_snippet": true
+}

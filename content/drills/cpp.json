@@ -112,5 +112,81 @@
       "查看 `consume(ptr);` 这一行。",
       "将调用改为 `consume(std::move(ptr));`（包含 `<utility>`）。"
     ]
+  },
+  {
+    "id": "drill-cpp-pointers-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Pointers",
+    "title": "安全判空 nullptr 后再解引用指针",
+    "difficulty": "easy",
+    "prompt": "读取整数 target，在固定数组 `{2, 4, 6}` 中查找它；找到时输出该值，未找到时输出 `NOT_FOUND`。",
+    "starter_code": "#include <iostream>\n#include <vector>\n\nconst int* find_value(const std::vector<int>& v, int target) {\n    for (const int& x : v) {\n        if (x == target) return &x;\n    }\n    return nullptr;\n}\n\nint main() {\n    std::vector<int> v{2, 4, 6};\n    int target = 0;\n    if (std::cin >> target) {\n        const int* ptr = find_value(v, target);\n        std::cout << *ptr << '\\n';\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n#include <vector>\n\nconst int* find_value(const std::vector<int>& v, int target) {\n    for (const int& x : v) {\n        if (x == target) return &x;\n    }\n    return nullptr;\n}\n\nint main() {\n    std::vector<int> v{2, 4, 6};\n    int target = 0;\n    if (std::cin >> target) {\n        const int* ptr = find_value(v, target);\n        if (ptr != nullptr) {\n            std::cout << *ptr << '\\n';\n        } else {\n            std::cout << \"NOT_FOUND\\n\";\n        }\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "found", "input": "4\n", "expected_output": "4" },
+      { "name": "missing", "input": "5\n", "expected_output": "NOT_FOUND" }
+    ],
+    "hints": [
+      "`find_value` 未找到时会返回 `nullptr`，直接解引用 `*ptr` 会触发运行期崩溃。",
+      "查看 `std::cout << *ptr << '\\n';` 这一行。",
+      "先判断 `if (ptr != nullptr)` 再解引用输出，否则输出 `NOT_FOUND`。"
+    ]
+  },
+  {
+    "id": "drill-cpp-exceptions-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Exceptions",
+    "title": "捕获 vector::at 越界抛出的 std::out_of_range",
+    "difficulty": "easy",
+    "prompt": "给定数组 `{10, 20, 30}`，读取查询下标 idx，若合法输出对应元素，越界则捕获异常并输出 `OUT_OF_RANGE`。",
+    "starter_code": "#include <iostream>\n#include <stdexcept>\n#include <vector>\n\nint main() {\n    std::vector<int> v{10, 20, 30};\n    std::size_t idx = 0;\n    if (std::cin >> idx) {\n        std::cout << v.at(idx) << '\\n';\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n#include <stdexcept>\n#include <vector>\n\nint main() {\n    std::vector<int> v{10, 20, 30};\n    std::size_t idx = 0;\n    if (std::cin >> idx) {\n        try {\n            std::cout << v.at(idx) << '\\n';\n        } catch (const std::out_of_range&) {\n            std::cout << \"OUT_OF_RANGE\\n\";\n        }\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "valid", "input": "1\n", "expected_output": "20" },
+      { "name": "oob", "input": "9\n", "expected_output": "OUT_OF_RANGE" }
+    ],
+    "hints": [
+      "`v.at(idx)` 越界时会抛出 `std::out_of_range`，未捕获会导致程序异常终止。",
+      "检查 `v.at(idx)` 周围是否缺少 `try / catch` 块。",
+      "使用 `try { ... } catch (const std::out_of_range&) { std::cout << \"OUT_OF_RANGE\\n\"; }`。"
+    ]
+  },
+  {
+    "id": "drill-cpp-declarations-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Declarations",
+    "title": "补全函数前置声明解决未声明错误",
+    "difficulty": "easy",
+    "prompt": "读取整数 n，调用定义在 `main` 下方的 `double_val(n)` 输出 `n * 2`。",
+    "starter_code": "#include <iostream>\n\nint main() {\n    int n = 0;\n    if (std::cin >> n) {\n        std::cout << double_val(n) << '\\n';\n    }\n    return 0;\n}\n\nint double_val(int x) {\n    return x * 2;\n}\n",
+    "reference_solution": "#include <iostream>\n\nint double_val(int x);\n\nint main() {\n    int n = 0;\n    if (std::cin >> n) {\n        std::cout << double_val(n) << '\\n';\n    }\n    return 0;\n}\n\nint double_val(int x) {\n    return x * 2;\n}\n",
+    "test_cases": [
+      { "name": "pos", "input": "7\n", "expected_output": "14" },
+      { "name": "neg", "input": "-3\n", "expected_output": "-6" }
+    ],
+    "hints": [
+      "C++ 按从上到下顺序编译，在调用函数之前必须先看到它的声明或定义。",
+      "查看 `main()` 中对 `double_val(n)` 的调用。",
+      "在 `main()` 之前添加前置声明 `int double_val(int x);`（或把函数定义移到 `main` 上方）。"
+    ]
+  },
+  {
+    "id": "drill-cpp-types-01",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Types",
+    "title": "修复 int 与 vector::size() 无符号比较陷阱",
+    "difficulty": "medium",
+    "prompt": "输入非负整数 n 和整数 k（可能为负数）；建立长度为 n 的 vector，若数学上 `k < n` 输出 `YES`，否则输出 `NO`。",
+    "starter_code": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0, k = 0;\n    if (std::cin >> n >> k) {\n        std::vector<int> v(static_cast<std::size_t>(n), 0);\n        if (k < v.size()) {\n            std::cout << \"YES\\n\";\n        } else {\n            std::cout << \"NO\\n\";\n        }\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0, k = 0;\n    if (std::cin >> n >> k) {\n        std::vector<int> v(static_cast<std::size_t>(n), 0);\n        if (k < static_cast<int>(v.size())) {\n            std::cout << \"YES\\n\";\n        } else {\n            std::cout << \"NO\\n\";\n        }\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "neg_k", "input": "3 -1\n", "expected_output": "YES" },
+      { "name": "equal", "input": "3 3\n", "expected_output": "NO" }
+    ],
+    "hints": [
+      "`v.size()` 返回无符号 `std::size_t`，负数 `k` 与它比较时会被转换为极大正数。",
+      "查看 `if (k < v.size())` 这一行。",
+      "将无符号长度显式转换为有符号类型：`if (k < static_cast<int>(v.size()))`。"
+    ]
   }
 ]

@@ -1,0 +1,27 @@
+{
+  "id": "c_05_ubsan_array_oob",
+  "language": "C",
+  "category": "c",
+  "title": "UBSan 捕获定长数组下标越界",
+  "bug_summary": "读取下标 idx=3 访问长度为 3 的数组触发 index-out-of-bounds",
+  "kind": "runtime",
+  "expected_knowledge_point": "C:Arrays",
+  "expected_failing_tests": [
+    "oob"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "index-out-of-bounds",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "valid",
+      "input": "1\n",
+      "expected_output": "20"
+    },
+    {
+      "name": "oob",
+      "input": "3\n",
+      "expected_output": "OOB"
+    }
+  ]
+}

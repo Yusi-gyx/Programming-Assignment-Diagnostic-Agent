@@ -1,0 +1,12 @@
+{
+  "id": "cpp_01_rvalue_non_const_ref",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "临时值绑定到非 const 引用（含 note 次要 span）",
+  "bug_summary": "把 w + \"!\" 临时对象传给 std::string& 参数触发引用绑定编译错误",
+  "kind": "compile",
+  "expected_knowledge_point": "Cpp:References",
+  "expected_root_line": 10,
+  "expected_snippet": true,
+  "expected_secondary_span": true
+}

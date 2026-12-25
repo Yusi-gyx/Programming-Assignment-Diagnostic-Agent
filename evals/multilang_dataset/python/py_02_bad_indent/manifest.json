@@ -1,0 +1,11 @@
+{
+  "id": "py_02_bad_indent",
+  "language": "Python",
+  "category": "python",
+  "title": "函数体缺少缩进（IndentationError）",
+  "bug_summary": "def 语句后函数体未缩进触发 IndentationError",
+  "kind": "compile",
+  "expected_knowledge_point": "Python:Indentation",
+  "expected_root_line": 2,
+  "expected_snippet": true
+}

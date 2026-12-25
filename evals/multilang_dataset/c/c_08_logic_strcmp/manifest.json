@@ -1,0 +1,23 @@
+{
+  "id": "c_08_logic_strcmp",
+  "language": "C",
+  "category": "c",
+  "title": "用 == 比较两个 C 字符串地址而非内容",
+  "bug_summary": "a == b 比较数组首地址导致相同单词错误输出 NO",
+  "kind": "logic",
+  "expected_failing_tests": [
+    "same"
+  ],
+  "test_cases": [
+    {
+      "name": "same",
+      "input": "pada pada\n",
+      "expected_output": "YES"
+    },
+    {
+      "name": "diff",
+      "input": "pada rust\n",
+      "expected_output": "NO"
+    }
+  ]
+}

@@ -278,5 +278,75 @@
         "explanation": "v.at(5) 越界抛出 std::out_of_range，被 catch 块捕获并打印 out_of_range。"
       }
     ]
+  },
+  {
+    "id": "cpp-declarations",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Declarations",
+    "title": "命名空间、std:: 限定与声明顺序",
+    "summary": "C++ 按自顶向下顺序解析标识符：函数与类型在使用前必须先声明；标准库符号位于 `std` 命名空间中，推荐使用 `std::` 显式限定而非在头文件写 `using namespace std;`。",
+    "intuition": "报 `was not declared in this scope` 往往不是语法写错，而是漏了 `#include`、漏写 `std::` 或函数定义写在了调用点下面却没写前置声明。",
+    "common_pitfalls": [
+      "把辅助函数写在 `main()` 后面却忘记在上方写前置声明。",
+      "在头文件中使用 `using namespace std;` 污染所有包含该头文件的代码。"
+    ],
+    "bad_example": "int main() {\n    return helper(3); // helper 尚未声明\n}\nint helper(int x) { return x + 1; }",
+    "good_example": "int helper(int x);\nint main() {\n    return helper(3);\n}\nint helper(int x) { return x + 1; }",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-references"],
+    "challenges": [
+      {
+        "id": "cpp-decl-c1",
+        "prompt": "预测下面 `main` 调用写在后面且无前置声明的 `helper` 时的编译结果：",
+        "code": "#include <iostream>\nint main() {\n    std::cout << helper(5) << '\\n';\n    return 0;\n}\nint helper(int x) { return x * 2; }\n",
+        "stdin": "",
+        "expected_behavior": "compile_error",
+        "expected_output": null,
+        "choices": [
+          "输出 10",
+          "编译失败（helper 在调用点尚未声明）",
+          "输出 5",
+          "运行时崩溃"
+        ],
+        "correct_choice": 1,
+        "explanation": "C++ 编译器按顺序解析源码，在 main 中遇到 helper 时它还未声明，因此直接报编译错误（was not declared in this scope）。"
+      }
+    ]
+  },
+  {
+    "id": "cpp-types",
+    "language": "Cpp",
+    "knowledge_point": "Cpp:Types",
+    "title": "类型推导、有符号与无符号整数混算",
+    "summary": "STL 容器的 `.size()` 返回无符号类型 `size_t`；当有符号负数（如 `-1`）与无符号数直接比较或相减时，负数会被转换为极大正数，引发极难察觉的逻辑错误。",
+    "intuition": "在循环或下标比较中若需要和负数比较，先用 `static_cast<int>(v.size())`（或 C++20 `std::ssize(v)`）转成有符号数，避免 `-1 < v.size()` 变成 false！",
+    "common_pitfalls": [
+      "写 `for (size_t i = v.size() - 1; i >= 0; --i)`：空容器或递减到 0 后再减 1 会回绕成极大正数，造成死循环或越界。",
+      "直接比较 `int idx = -1; if (idx < v.size())`，结果意外为 false。"
+    ],
+    "bad_example": "std::vector<int> v{1, 2, 3};\nint k = -1;\nif (k < v.size()) { /* 不会进入！-1 转成无符号极大值 */ }",
+    "good_example": "std::vector<int> v{1, 2, 3};\nint k = -1;\nif (k < static_cast<int>(v.size())) { /* 正确进入 */ }",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["cpp-references"],
+    "challenges": [
+      {
+        "id": "cpp-types-c1",
+        "prompt": "注意 `v.size()` 是无符号 `size_t`，预测下面 C++ 程序的输出：",
+        "code": "#include <iostream>\n#include <vector>\nint main() {\n    std::vector<int> v{10, 20, 30};\n    int k = -1;\n    std::cout << (k < v.size() ? \"Y\" : \"N\") << ' '\n              << (k < static_cast<int>(v.size()) ? \"Y\" : \"N\") << '\\n';\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "N Y",
+        "choices": [
+          "Y Y",
+          "N Y",
+          "Y N",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "`k < v.size()` 中 -1 被隐式转为无符号 size_t 极大值，比较为假输出 N；显式转换为有符号 int 后 -1 < 3 为真输出 Y。"
+      }
+    ]
   }
 ]

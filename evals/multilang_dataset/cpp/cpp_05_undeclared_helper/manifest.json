@@ -1,0 +1,11 @@
+{
+  "id": "cpp_05_undeclared_helper",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "调用写在后方的未声明辅助函数",
+  "bug_summary": "main 中调用写在后面的 helper 缺少前置声明",
+  "kind": "compile",
+  "expected_knowledge_point": "Cpp:Declarations",
+  "expected_root_line": 4,
+  "expected_snippet": true
+}

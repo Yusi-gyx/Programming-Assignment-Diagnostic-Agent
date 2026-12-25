@@ -89,6 +89,8 @@ FILE_TO_LANG = {
 
 def validate_lessons(errors: list[str]) -> int:
     seen_ids: set[str] = set()
+    ids_by_lang: dict[str, set[str]] = {lang: set() for lang in VALID_POINTS}
+    prereqs_to_check: list[tuple[str, str, str]] = []
     total = 0
     lessons_dir = ROOT / "content" / "lessons"
     for filename, expected_lang in FILE_TO_LANG.items():
@@ -110,6 +112,7 @@ def validate_lessons(errors: list[str]) -> int:
                 errors.append(f"{loc}: duplicate lesson id '{lid}'")
             else:
                 seen_ids.add(lid)
+                ids_by_lang[expected_lang].add(lid)
 
             lang = item.get("language")
             if lang != expected_lang:
@@ -118,6 +121,16 @@ def validate_lessons(errors: list[str]) -> int:
             kp = item.get("knowledge_point")
             if kp not in VALID_POINTS[expected_lang]:
                 errors.append(f"{loc} ({lid}): invalid knowledge_point '{kp}' for {expected_lang}")
+
+            prereqs = item.get("prerequisites", [])
+            if not isinstance(prereqs, list):
+                errors.append(f"{loc} ({lid}): prerequisites must be a list")
+            else:
+                for p in prereqs:
+                    if not isinstance(p, str) or not p.strip():
+                        errors.append(f"{loc} ({lid}): invalid prerequisite entry '{p}'")
+                    else:
+                        prereqs_to_check.append((expected_lang, str(lid), p))
 
             for field in ("title", "summary", "intuition", "bad_example", "good_example"):
                 if not isinstance(item.get(field), str) or not item[field].strip():
@@ -144,6 +157,13 @@ def validate_lessons(errors: list[str]) -> int:
                     errors.append(f"{cloc}: correct_choice '{correct}' out of range")
                 if not isinstance(ch.get("code"), str) or not ch["code"].strip():
                     errors.append(f"{cloc}: missing/empty code")
+    for expected_lang, lid, prereq in prereqs_to_check:
+        if prereq == lid:
+            errors.append(f"lesson '{lid}': self-referencing prerequisite")
+        elif prereq not in ids_by_lang[expected_lang]:
+            errors.append(
+                f"lesson '{lid}': prerequisite '{prereq}' not found in {expected_lang} lessons"
+            )
     return total
 
 

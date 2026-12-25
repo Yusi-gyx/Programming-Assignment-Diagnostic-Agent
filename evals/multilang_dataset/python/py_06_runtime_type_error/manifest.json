@@ -1,0 +1,22 @@
+{
+  "id": "py_06_runtime_type_error",
+  "language": "Python",
+  "category": "python",
+  "title": "字符串与整数直接相加抛出 TypeError",
+  "bug_summary": "未将 input() 结果转为 int 直接与 5 相加触发 TypeError",
+  "kind": "runtime",
+  "expected_knowledge_point": "Python:Types",
+  "expected_failing_tests": [
+    "basic"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "TypeError",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "basic",
+      "input": "7\n",
+      "expected_output": "12"
+    }
+  ]
+}

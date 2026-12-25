@@ -1,0 +1,23 @@
+{
+  "id": "py_08_logic_shared_2d_list",
+  "language": "Python",
+  "category": "python",
+  "title": "二维列表共享行引用导致单位矩阵输出错误",
+  "bug_summary": "[[0] * n] * n 让各行指向同一子列表对象，赋值对角线污染所有行",
+  "kind": "logic",
+  "expected_failing_tests": [
+    "n2"
+  ],
+  "test_cases": [
+    {
+      "name": "n2",
+      "input": "2\n",
+      "expected_output": "1 0\n0 1"
+    },
+    {
+      "name": "n1",
+      "input": "1\n",
+      "expected_output": "1"
+    }
+  ]
+}

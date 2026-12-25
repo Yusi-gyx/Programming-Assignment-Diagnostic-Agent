@@ -1,0 +1,23 @@
+{
+  "id": "cpp_08_logic_unsigned_cmp",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "有符号负数与 vector::size() 无符号比较陷阱",
+  "bug_summary": "k=-1 与 size_t 比较被转为极大无符号值导致错误输出 NO",
+  "kind": "logic",
+  "expected_failing_tests": [
+    "neg_k"
+  ],
+  "test_cases": [
+    {
+      "name": "neg_k",
+      "input": "3 -1\n",
+      "expected_output": "YES"
+    },
+    {
+      "name": "equal",
+      "input": "3 3\n",
+      "expected_output": "NO"
+    }
+  ]
+}

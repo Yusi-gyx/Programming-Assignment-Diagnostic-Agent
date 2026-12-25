@@ -1,0 +1,11 @@
+{
+  "id": "cpp_04_unique_ptr_copy",
+  "language": "Cpp",
+  "category": "cpp",
+  "title": "尝试拷贝独占智能指针 std::unique_ptr",
+  "bug_summary": "未用 std::move 直接按值传递 unique_ptr 触发已删除拷贝构造错误",
+  "kind": "compile",
+  "expected_knowledge_point": "Cpp:MemoryManagement",
+  "expected_root_line": 10,
+  "expected_snippet": true
+}

@@ -1,0 +1,27 @@
+{
+  "id": "py_05_runtime_zero_div",
+  "language": "Python",
+  "category": "python",
+  "title": "未校验除零抛出 ZeroDivisionError",
+  "bug_summary": "当除数 b 为 0 时直接执行 a // b 触发 ZeroDivisionError",
+  "kind": "runtime",
+  "expected_knowledge_point": "Python:Exceptions",
+  "expected_failing_tests": [
+    "zero"
+  ],
+  "expected_runtime_error": true,
+  "expected_exception_kind": "ZeroDivisionError",
+  "expected_snippet": true,
+  "test_cases": [
+    {
+      "name": "normal",
+      "input": "10 2\n",
+      "expected_output": "5"
+    },
+    {
+      "name": "zero",
+      "input": "10 0\n",
+      "expected_output": "DIV_ZERO"
+    }
+  ]
+}

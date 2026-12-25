@@ -112,5 +112,81 @@
       "查看 `long long cube(long long x);` 声明。",
       "补上函数体 `long long cube(long long x) { return x * x * x; }`。"
     ]
+  },
+  {
+    "id": "drill-c-memory-01",
+    "language": "C",
+    "knowledge_point": "C:MemoryManagement",
+    "title": "使用 malloc 动态分配数组并释放内存",
+    "difficulty": "medium",
+    "prompt": "第一行输入 n（1<=n<=1000），第二行输入 n 个整数，使用动态分配数组读取并输出它们的和（最后记得 `free`）。",
+    "starter_code": "#include <stdio.h>\n#include <stdlib.h>\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) != 1 || n <= 0) return 0;\n    int *arr = NULL;\n    long long sum = 0;\n    for (int i = 0; i < n; i++) {\n        scanf(\"%d\", &arr[i]);\n        sum += arr[i];\n    }\n    printf(\"%lld\\n\", sum);\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n#include <stdlib.h>\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) != 1 || n <= 0) return 0;\n    int *arr = (int *)malloc((size_t)n * sizeof(int));\n    if (arr == NULL) return 1;\n    long long sum = 0;\n    for (int i = 0; i < n; i++) {\n        if (scanf(\"%d\", &arr[i]) == 1) {\n            sum += arr[i];\n        }\n    }\n    printf(\"%lld\\n\", sum);\n    free(arr);\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "four", "input": "4\n10 20 30 40\n", "expected_output": "100" },
+      { "name": "single", "input": "1\n-7\n", "expected_output": "-7" }
+    ],
+    "hints": [
+      "指针 `arr` 初始化为 `NULL`，直接对 `arr[i]` 取址并写入会触发空指针解引用崩溃。",
+      "查看 `int *arr = NULL;` 这一行，并在循环结束后释放堆内存。",
+      "改为 `int *arr = malloc((size_t)n * sizeof(int));`，判空后读写，最后调用 `free(arr);`。"
+    ]
+  },
+  {
+    "id": "drill-c-functions-01",
+    "language": "C",
+    "knowledge_point": "C:Functions",
+    "title": "修复函数返回类型与 return 语句不匹配",
+    "difficulty": "easy",
+    "prompt": "读取整数 n，通过函数 `square(n)` 计算并输出 `n * n`。",
+    "starter_code": "#include <stdio.h>\n\nvoid square(int x) {\n    return x * x;\n}\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) == 1) {\n        printf(\"%d\\n\", square(n));\n    }\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nint square(int x) {\n    return x * x;\n}\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) == 1) {\n        printf(\"%d\\n\", square(n));\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "five", "input": "5\n", "expected_output": "25" },
+      { "name": "neg", "input": "-4\n", "expected_output": "16" }
+    ],
+    "hints": [
+      "被声明为 `void` 的函数不能返回值，也无法作为 `printf(\"%d\", ...)` 的整数参数。",
+      "查看 `void square(int x)` 的返回类型声明。",
+      "把 `void square(int x)` 改为 `int square(int x)`。"
+    ]
+  },
+  {
+    "id": "drill-c-io-01",
+    "language": "C",
+    "knowledge_point": "C:InputOutput",
+    "title": "修复 scanf 读取 double 的格式说明符（%lf）",
+    "difficulty": "easy",
+    "prompt": "读取两个 `double` 类型的浮点数 a 和 b，输出它们的和并保留 2 位小数。",
+    "starter_code": "#include <stdio.h>\n\nint main(void) {\n    double a = 0.0, b = 0.0;\n    scanf(\"%f %f\", &a, &b);\n    printf(\"%.2f\\n\", a + b);\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nint main(void) {\n    double a = 0.0, b = 0.0;\n    if (scanf(\"%lf %lf\", &a, &b) == 2) {\n        printf(\"%.2f\\n\", a + b);\n    }\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "decimals", "input": "1.25 2.50\n", "expected_output": "3.75" },
+      { "name": "zero", "input": "0.0 4.2\n", "expected_output": "4.20" }
+    ],
+    "hints": [
+      "在 `scanf` 中，`%f` 对应 `float*`，而 `double*` 必须使用 `%lf`。",
+      "检查 `scanf(\"%f %f\", &a, &b);` 这一行。",
+      "将格式说明符改为 `scanf(\"%lf %lf\", &a, &b)`。"
+    ]
+  },
+  {
+    "id": "drill-c-declarations-01",
+    "language": "C",
+    "knowledge_point": "C:Declarations",
+    "title": "消除循环内的局部变量遮蔽（Shadowing）",
+    "difficulty": "easy",
+    "prompt": "第一行输入 n，第二行输入 n 个整数，计算并输出它们的累加和。",
+    "starter_code": "#include <stdio.h>\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) != 1) return 0;\n    int total = 0;\n    for (int i = 0; i < n; i++) {\n        int x = 0;\n        scanf(\"%d\", &x);\n        int total = x;\n        (void)total;\n    }\n    printf(\"%d\\n\", total);\n    return 0;\n}\n",
+    "reference_solution": "#include <stdio.h>\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) != 1) return 0;\n    int total = 0;\n    for (int i = 0; i < n; i++) {\n        int x = 0;\n        if (scanf(\"%d\", &x) == 1) {\n            total += x;\n        }\n    }\n    printf(\"%d\\n\", total);\n    return 0;\n}\n",
+    "test_cases": [
+      { "name": "sum3", "input": "3\n2 5 8\n", "expected_output": "15" },
+      { "name": "neg", "input": "2\n-3 10\n", "expected_output": "7" }
+    ],
+    "hints": [
+      "外层 `total` 从头到尾都没有被更新，检查循环体内是不是重新声明了同名变量。",
+      "查看循环体内的 `int total = x;`。",
+      "删除内层 `int` 声明，改为直接累加外层变量 `total += x;`。"
+    ]
   }
 ]

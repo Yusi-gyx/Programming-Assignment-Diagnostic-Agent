@@ -278,5 +278,75 @@
         "explanation": "scanf 返回成功匹配的输入项个数（2），a + b 为 42。"
       }
     ]
+  },
+  {
+    "id": "c-declarations",
+    "language": "C",
+    "knowledge_point": "C:Declarations",
+    "title": "变量声明、块作用域与遮蔽（Shadowing）",
+    "summary": "在 C 语言中，内层花括号 {} 中重新声明同名变量会遮蔽外层变量，内层修改不会影响外层；局部变量不会自动清零，使用前必须显式初始化。",
+    "intuition": "在循环里写 `int sum = 0; sum += x;` 会每次都新建一个只活一轮的局部 sum，外面的 sum 从头到尾纹丝不动。",
+    "common_pitfalls": [
+      "在循环或 if 块内多写了一个类型关键字（如 `int total = ...`），意外遮蔽了外层累加变量。",
+      "声明 `int sum;` 却不赋初值 `= 0`，直接做 `sum += x` 触发未定义行为。"
+    ],
+    "bad_example": "int sum = 0;\nfor (int i = 1; i <= 3; i++) {\n    int sum = sum + i; // 遮蔽外层 sum 且读取未初始化的内层变量\n}",
+    "good_example": "int sum = 0;\nfor (int i = 1; i <= 3; i++) {\n    sum += i;\n}",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-syntax"],
+    "challenges": [
+      {
+        "id": "c-decl-c1",
+        "prompt": "注意内层花括号中的 `int x = 20;`，预测下面 C 程序的输出：",
+        "code": "#include <stdio.h>\nint main(void) {\n    int x = 10;\n    {\n        int x = 20;\n        printf(\"%d \", x);\n    }\n    printf(\"%d\\n\", x);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "20 10",
+        "choices": [
+          "20 20",
+          "20 10",
+          "10 10",
+          "编译失败（重复定义 x）"
+        ],
+        "correct_choice": 1,
+        "explanation": "内层块中的 `int x = 20;` 新建了一个局部变量遮蔽外层 x，离开花括号后内层 x 销毁，外层 x 仍为 10，因此输出 20 10。"
+      }
+    ]
+  },
+  {
+    "id": "c-linkage",
+    "language": "C",
+    "knowledge_point": "C:Linkage",
+    "title": "头文件声明、外部链接与 static 存储期",
+    "summary": "多文件 C 项目通常在 `.h` 中放函数声明与 `extern` 声明，在 `.c` 中放唯一定义；`static` 修饰局部变量时保留跨调用状态，修饰函数/全局变量时限制为当前文件内部链接。",
+    "intuition": "把函数定义直接写进被多个 `.c` 包含的头文件会触发 multiple definition 链接错误；只声明未实现则会触发 undefined reference。",
+    "common_pitfalls": [
+      "把非 inline 函数体或全局变量定义直接放进头文件，被多个 .c 包含导致重复定义。",
+      "混淆局部 static 变量（初始化一次、生命周期贯穿整个程序）与普通栈变量。"
+    ],
+    "bad_example": "// utils.h\nint global_count = 0; // 被两个 .c 包含时触发 multiple definition",
+    "good_example": "// utils.h\nextern int global_count;\n// utils.c\nint global_count = 0;",
+    "error_codes": [],
+    "kb_anchors": [],
+    "prerequisites": ["c-functions"],
+    "challenges": [
+      {
+        "id": "c-link-c1",
+        "prompt": "预测下面含 `static` 局部变量的 C 程序输出：",
+        "code": "#include <stdio.h>\nint next_id(void) {\n    static int count = 0;\n    count += 1;\n    return count;\n}\nint main(void) {\n    int a = next_id();\n    int b = next_id();\n    int c = next_id();\n    printf(\"%d %d %d\\n\", a, b, c);\n    return 0;\n}\n",
+        "stdin": "",
+        "expected_behavior": "output",
+        "expected_output": "1 2 3",
+        "choices": [
+          "1 1 1",
+          "1 2 3",
+          "0 1 2",
+          "编译失败"
+        ],
+        "correct_choice": 1,
+        "explanation": "局部 `static int count = 0;` 只在程序首次进入时初始化一次，函数返回后不会销毁，因此连续三次调用返回 1、2、3。"
+      }
+    ]
   }
 ]

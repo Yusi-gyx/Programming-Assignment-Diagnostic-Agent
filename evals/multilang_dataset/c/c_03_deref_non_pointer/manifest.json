@@ -1,0 +1,11 @@
+{
+  "id": "c_03_deref_non_pointer",
+  "language": "C",
+  "category": "c",
+  "title": "对普通整数误用指针解引用",
+  "bug_summary": "对 int 变量直接写 *x 触发非法解引用编译错误",
+  "kind": "compile",
+  "expected_knowledge_point": "C:Pointers",
+  "expected_root_line": 5,
+  "expected_snippet": true
+}
