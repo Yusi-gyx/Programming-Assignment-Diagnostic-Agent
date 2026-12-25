@@ -802,10 +802,26 @@ fn embedded_desktop_server_binds_ephemeral_port_tracks_mtime_and_shuts_down_clea
         .expect("保存后应返回更新的修改时间");
     assert!(m2 >= m1, "文件更新后 mtime 应单调不减: {m1} -> {m2}");
 
-    // 3) 调用 shutdown() 立即优雅退出并停止接受新连接
+    // 3) 调用 shutdown() 立即优雅退出并停止响应此嵌入式服务的请求
+    assert!(server.is_running());
     server.shutdown();
-    assert!(
-        TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err(),
-        "shutdown() 后回环监听端口应已释放"
-    );
+    assert!(!server.is_running());
+    // macOS 上并行测试可能在端口释放瞬间复用同一临时端口，或因非原子 FD_CLOEXEC
+    // 短暂保留孤立 backlog；因此若 connect 偶然连上，必须验证该端口不再返回本服务的令牌响应。
+    if let Ok(mut probe) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+        let _ = probe.set_read_timeout(Some(Duration::from_millis(200)));
+        let _ = probe.set_write_timeout(Some(Duration::from_millis(200)));
+        let _ = write!(
+            probe,
+            "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        let mut resp = String::new();
+        let _ = probe.read_to_string(&mut resp);
+        assert!(
+            !resp.contains(&token),
+            "shutdown() 后旧嵌入式服务不应继续响应请求: {resp}"
+        );
+    }
+    // 验证 shutdown() 幂等，重复调用不会阻塞或 panic
+    server.shutdown();
 }

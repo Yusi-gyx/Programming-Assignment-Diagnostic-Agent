@@ -63,6 +63,10 @@ impl EmbeddedServer {
         &self.csrf_token
     }
 
+    pub fn is_running(&self) -> bool {
+        self.accept_handle.is_some() && !self.shutdown.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&mut self) {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
