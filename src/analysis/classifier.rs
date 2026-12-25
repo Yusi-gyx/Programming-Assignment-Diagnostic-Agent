@@ -11,7 +11,11 @@
 //! 未在表中映射的错误码返回 `None`；默认保持待分析，上层可按提示等级选择模型增强。
 
 use crate::analysis::error_parser::CompilerDiagnostic;
-use crate::models::{Diagnostic, ErrorCategory, KnowledgePoint, RustKnowledgePoint, TestResult};
+use crate::language::Language;
+use crate::models::{
+    CKnowledgePoint, CppKnowledgePoint, Diagnostic, ErrorCategory, KnowledgePoint,
+    PythonKnowledgePoint, RustKnowledgePoint, TestResult,
+};
 
 // ============================================================
 // 错误码 → 知识点
@@ -93,9 +97,16 @@ pub fn classify_compile_diagnostic(diag: &CompilerDiagnostic) -> Diagnostic {
     }
 }
 
-/// C 诊断的消息关键词映射。
-fn c_message_knowledge_points(message: &str) -> Vec<crate::models::CKnowledgePoint> {
-    use crate::models::CKnowledgePoint as P;
+/// 检查消息中是否包含完整英文单词（避免 `"new"` 命中 `"newline"`、`"map"` 命中 `"bitmap"`）。
+fn has_word(message: &str, word: &str) -> bool {
+    message
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|token| token == word)
+}
+
+/// C 诊断的消息关键词映射；未知消息保持空列表，避免伪造高置信度标签。
+fn c_message_knowledge_points(message: &str) -> Vec<CKnowledgePoint> {
+    use CKnowledgePoint as P;
     let mut points = Vec::new();
     let has = |pat: &str| message.contains(pat);
     if has("dereferenc") || has("pointer") || has("incompatible pointer") {
@@ -104,7 +115,7 @@ fn c_message_knowledge_points(message: &str) -> Vec<crate::models::CKnowledgePoi
     if has("expected") || has("expected declaration") || has("before") || has("token") {
         points.push(P::Syntax);
     }
-    if has("undeclared") || has("not declared") || has("declared") || has("scope") {
+    if has("undeclared") || has("not declared") || has("redeclared") || has("scope") {
         points.push(P::Declarations);
     }
     if has("incompatible type")
@@ -121,54 +132,80 @@ fn c_message_knowledge_points(message: &str) -> Vec<crate::models::CKnowledgePoi
     if has("character constant") || has("string") {
         points.push(P::Strings);
     }
-    if has("malloc") || has("free") || has("memory") || has("segmentation") {
+    if has_word(message, "malloc")
+        || has_word(message, "free")
+        || has("memory")
+        || has("segmentation")
+    {
         points.push(P::MemoryManagement);
     }
-    if has("implicit declaration") || has("function") {
+    if has("implicit declaration") || has("too few arguments") || has("too many arguments") {
         points.push(P::Functions);
     }
-    if has("undefined reference") || has("undefined symbol") {
+    if has("undefined reference")
+        || has("undefined symbol")
+        || has("multiple definition")
+        || has("cannot find -l")
+    {
         points.push(P::Linkage);
     }
-    if has("#include") || has("preprocess") || has("macro") {
+    if has("#include") || has("preprocess") || has("macro") || has("no such file or directory") {
         points.push(P::Preprocessor);
     }
     if has("printf") || has("scanf") || has("format") {
         points.push(P::InputOutput);
     }
-    if points.is_empty() {
-        points.push(P::Syntax);
-    }
     points
 }
 
-/// C++ 诊断的消息关键词映射。
-fn cpp_message_knowledge_points(message: &str) -> Vec<crate::models::CppKnowledgePoint> {
-    use crate::models::CppKnowledgePoint as P;
+/// C++ 诊断的消息关键词映射；未知消息保持空列表，避免伪造高置信度标签。
+fn cpp_message_knowledge_points(message: &str) -> Vec<CppKnowledgePoint> {
+    use CppKnowledgePoint as P;
     let mut points = Vec::new();
     let has = |pat: &str| message.contains(pat);
+    let is_linker = has("undefined reference")
+        || has("undefined symbol")
+        || has("multiple definition")
+        || has("cannot find -l");
+    if is_linker {
+        points.push(P::Linkage);
+    }
     if has("template") || has("substitution") || has("no match") {
         points.push(P::Templates);
     }
-    if has("std::") || has("vector") || has("map") || has("string") && !has("character") {
+    if has("std::")
+        || has_word(message, "vector")
+        || has("std::map")
+        || has("unordered_map")
+        || (has("std::string") && !has("character"))
+    {
         points.push(P::Stl);
     }
-    if has("class") || has("virtual") || has("override") || has("constructor") {
+    if has_word(message, "class")
+        || has_word(message, "virtual")
+        || has_word(message, "override")
+        || has("constructor")
+    {
         points.push(P::Oop);
     }
-    if has("dereferenc") || has("pointer") || has("null") {
+    if has("dereferenc") || has("pointer") || has_word(message, "nullptr") {
         points.push(P::Pointers);
     }
-    if has("reference") || has("cannot bind") || has("lvalue") {
+    if !is_linker && (has_word(message, "reference") || has("cannot bind") || has("lvalue")) {
         points.push(P::References);
     }
-    if has("new") || has("delete") || has("malloc") || has("free") || has("memory") {
+    if has_word(message, "new")
+        || has_word(message, "delete")
+        || has_word(message, "malloc")
+        || has_word(message, "free")
+        || has("memory")
+    {
         points.push(P::MemoryManagement);
     }
-    if has("exception") || has("catch") || has("throw") || has("terminate") {
+    if has("exception") || has_word(message, "catch") || has_word(message, "throw") {
         points.push(P::Exceptions);
     }
-    if has("const") || has("discards qualifiers") {
+    if has_word(message, "const") || has("discards qualifiers") {
         points.push(P::ConstCorrectness);
     }
     if has("expected") || has("before") || has("token") {
@@ -180,51 +217,50 @@ fn cpp_message_knowledge_points(message: &str) -> Vec<crate::models::CppKnowledg
     if has("incompatible") || has("no known conversion") || has("invalid conversion") {
         points.push(P::Types);
     }
-    if has("undefined reference") || has("undefined symbol") {
-        points.push(P::Linkage);
-    }
-    if points.is_empty() {
-        points.push(P::Syntax);
-    }
     points
 }
 
-/// Python 诊断的消息关键词映射。
-fn python_message_knowledge_points(message: &str) -> Vec<crate::models::PythonKnowledgePoint> {
-    use crate::models::PythonKnowledgePoint as P;
+/// Python 诊断的消息关键词映射（输入已统一转为小写）。
+fn python_message_knowledge_points(message: &str) -> Vec<PythonKnowledgePoint> {
+    use PythonKnowledgePoint as P;
     let mut points = Vec::new();
     if message.starts_with("indentationerror") || message.starts_with("taberror") {
         points.push(P::Indentation);
     } else if message.starts_with("syntaxerror") {
         points.push(P::Syntax);
     }
-    if message.contains("NameError") || message.contains("not defined") {
+    if message.contains("nameerror")
+        || message.contains("unboundlocalerror")
+        || message.contains("not defined")
+    {
         points.push(P::Declarations);
     }
-    if message.contains("TypeError") {
+    if message.contains("typeerror") || message.contains("attributeerror") {
         points.push(P::Types);
     }
-    if message.contains("IndexError")
-        || message.contains("KeyError")
-        || message.contains("list")
-        || message.contains("dict")
+    if message.contains("indexerror")
+        || message.contains("keyerror")
+        || has_word(message, "list")
+        || has_word(message, "dict")
     {
         points.push(P::DataStructures);
     }
-    if message.contains("ZeroDivisionError")
-        || message.contains("ValueError")
-        || message.contains("Exception")
+    if message.contains("zerodivisionerror")
+        || message.contains("valueerror")
+        || message.contains("recursionerror")
+        || message.contains("runtimeerror")
+        || message.contains("exception")
     {
         points.push(P::Exceptions);
     }
-    if message.contains("ImportError") || message.contains("ModuleNotFound") {
+    if message.contains("importerror") || message.contains("modulenotfound") {
         points.push(P::Modules);
     }
-    if message.contains("generator") || message.contains("iterator") {
+    if message.contains("generator")
+        || message.contains("iterator")
+        || message.contains("stopiteration")
+    {
         points.push(P::Iterators);
-    }
-    if points.is_empty() {
-        points.push(P::Syntax);
     }
     points
 }
@@ -234,17 +270,10 @@ where
     P: Copy + Into<KnowledgePoint>,
     F: Fn(&str) -> Vec<P>,
 {
-    let knowledge_points: Vec<KnowledgePoint> = if diag.severity
-        == crate::analysis::error_parser::Severity::Warning
-        && diag.message.contains("warning")
-    {
-        Vec::new()
-    } else {
-        map(&diag.message.to_lowercase())
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    };
+    let knowledge_points: Vec<KnowledgePoint> = map(&diag.message.to_lowercase())
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let confidence = if knowledge_points.is_empty() {
         0.4
     } else {
@@ -409,16 +438,70 @@ pub fn classify_test_failure(name: &str, actual: &str, expected: &str) -> Diagno
     }
 }
 
-/// 编译通过后发现的问题统一归为逻辑错误。运行异常通过
-/// `runtime_error` 证据和 `ErrorHandling` 知识点继续保留细分信息。
-pub fn classify_test_result(result: &TestResult) -> Diagnostic {
-    if result.runtime_error.is_some() {
-        Diagnostic {
-            category: ErrorCategory::LogicError,
-            knowledge_points: vec![KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling)],
-            confidence: 0.9,
+/// 编译通过后发现的问题统一归为逻辑错误；按语言归属映射运行异常知识点，
+/// 杜绝 Rust 知识点泄露到 C/C++/Python 诊断。
+pub fn classify_test_result_for_language(result: &TestResult, language: Language) -> Diagnostic {
+    let Some(error) = result.runtime_error.as_deref() else {
+        return classify_test_failure(&result.name, &result.actual_output, &result.expected_output);
+    };
+    let points: Vec<KnowledgePoint> = match language {
+        Language::Rust => vec![KnowledgePoint::Rust(RustKnowledgePoint::ErrorHandling)],
+        Language::C => {
+            let lower = error.to_ascii_lowercase();
+            let mut list = Vec::new();
+            if lower.contains("segmentation") || lower.contains("sigsegv") || lower.contains("null")
+            {
+                list.push(KnowledgePoint::C(CKnowledgePoint::Pointers));
+                list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+            } else if lower.contains("buffer") || lower.contains("bounds") {
+                list.push(KnowledgePoint::C(CKnowledgePoint::Arrays));
+            } else {
+                list.push(KnowledgePoint::C(CKnowledgePoint::MemoryManagement));
+            }
+            list
         }
-    } else {
-        classify_test_failure(&result.name, &result.actual_output, &result.expected_output)
+        Language::Cpp => {
+            let lower = error.to_ascii_lowercase();
+            if lower.contains("segmentation") || lower.contains("sigsegv") || lower.contains("heap")
+            {
+                vec![
+                    KnowledgePoint::Cpp(CppKnowledgePoint::MemoryManagement),
+                    KnowledgePoint::Cpp(CppKnowledgePoint::Pointers),
+                ]
+            } else {
+                vec![KnowledgePoint::Cpp(CppKnowledgePoint::Exceptions)]
+            }
+        }
+        Language::Python => {
+            let mut list: Vec<KnowledgePoint> = if let Some(runtime) =
+                crate::analysis::python_parser::parse_python_runtime_traceback(error)
+            {
+                let combined =
+                    format!("{}: {}", runtime.exception_type, runtime.message).to_ascii_lowercase();
+                python_message_knowledge_points(&combined)
+                    .into_iter()
+                    .map(Into::into)
+                    .collect()
+            } else {
+                python_message_knowledge_points(&error.to_ascii_lowercase())
+                    .into_iter()
+                    .map(Into::into)
+                    .collect()
+            };
+            if list.is_empty() {
+                list.push(KnowledgePoint::Python(PythonKnowledgePoint::Exceptions));
+            }
+            list
+        }
+    };
+    Diagnostic {
+        category: ErrorCategory::LogicError,
+        knowledge_points: points,
+        confidence: 0.9,
     }
+}
+
+/// 兼容旧调用：按 Rust 语义对测试结果分类。
+pub fn classify_test_result(result: &TestResult) -> Diagnostic {
+    classify_test_result_for_language(result, Language::Rust)
 }

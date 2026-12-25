@@ -15,51 +15,142 @@
 //!
 //! 位置来自 `File "..."` 行，列号来自脱字符 `^` 的列偏移。
 
-use crate::analysis::error_parser::{CompilerDiagnostic, Severity, SourceLocation};
+use crate::analysis::error_parser::{
+    CompilerDiagnostic, DiagnosticSpan, DiagnosticSpanLine, Severity, SourceLocation,
+};
 use crate::language::Language;
+
+/// Python 运行时 Traceback 解析结果（供分类器与诊断展示使用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonRuntimeError {
+    pub exception_type: String,
+    pub message: String,
+    pub location: Option<SourceLocation>,
+}
+
+/// 从 Python 运行时 stderr Traceback 中确定性提取异常类型、消息与最后代码帧位置。
+pub fn parse_python_runtime_traceback(stderr: &str) -> Option<PythonRuntimeError> {
+    let mut last_location = None;
+    let mut exception: Option<(String, String)> = None;
+    for line in stderr.lines() {
+        if let Some((file, line_no)) = parse_file_line(line) {
+            last_location = Some(SourceLocation {
+                file,
+                line: line_no,
+                column: 1,
+            });
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        if let Some((kind, detail)) = trimmed.split_once(": ") {
+            if is_python_exception_name(kind) {
+                exception = Some((kind.to_owned(), detail.trim().to_owned()));
+            }
+        } else if is_python_exception_name(trimmed) {
+            exception = Some((trimmed.to_owned(), String::new()));
+        }
+    }
+    let (exception_type, message) = exception?;
+    Some(PythonRuntimeError {
+        exception_type,
+        message,
+        location: last_location,
+    })
+}
+
+fn is_python_exception_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && (name.ends_with("Error")
+            || name.ends_with("Exception")
+            || name.ends_with("Warning")
+            || matches!(name, "StopIteration" | "KeyboardInterrupt" | "SystemExit"))
+}
 
 /// 解析解释器 stderr 中的语法/缩进错误。
 ///
 /// 支持两种格式：
-/// - 标准回溯：`File "x.py", line N` + 源码行 + `^` + `SyntaxError: ...`
+/// - 标准回溯：`File "x.py", line N` + 源码行 + `^`/`~`（含 Python 3.11+ 多字符范围）+ `SyntaxError: ...`
 /// - py_compile 简式：`Sorry: IndentationError: unexpected indent (x.py, line 3)`
 pub fn parse_python_diagnostics(output: &str, tool: &str) -> Vec<CompilerDiagnostic> {
     let mut diagnostics = Vec::new();
     let mut file: Option<(String, usize)> = None;
-    let mut caret_column: Option<usize> = None;
-    let mut source_line: Option<String> = None;
+    let mut caret_span: Option<(usize, usize)> = None;
+    let mut source_raw: Option<String> = None;
     for line in output.lines() {
         if let Some(diagnostic) = parse_sorry_line(line, tool) {
             return vec![diagnostic];
         }
         if let Some((name, line_no)) = parse_file_line(line) {
             file = Some((name, line_no));
-            caret_column = None;
-            source_line = None;
+            caret_span = None;
+            source_raw = None;
             continue;
         }
-        if let Some(column) = parse_caret_column(line) {
-            caret_column = Some(column);
+        if let Some((raw_start, raw_end)) = parse_caret_span(line) {
+            // Python 回溯会为源码行加 4 空格前缀（有时外加原缩进）；按上一行前导
+            // 公共缩进（最多 4 空格的 traceback 前缀）校准为真实 1-based 列号。
+            let prefix_strip = source_raw
+                .as_deref()
+                .map(|src| src.bytes().take(4).take_while(|b| *b == b' ').count())
+                .unwrap_or(0);
+            let col_start = raw_start.saturating_sub(prefix_strip) + 1;
+            let col_end = raw_end.saturating_sub(prefix_strip).max(col_start) + 1;
+            caret_span = Some((col_start, col_end));
             continue;
         }
         if let Some(message) = parse_error_line(line) {
             let (file_name, line_no) = file.clone().unwrap_or_else(|| (String::new(), 0));
             let mut diagnostic =
                 CompilerDiagnostic::new(Language::Python, tool, Severity::Error, None, message);
+            let (col_start, col_end) = caret_span.unwrap_or((1, 2));
+            let source_text = source_raw.take().map(|raw| {
+                let strip = raw.bytes().take(4).take_while(|b| *b == b' ').count();
+                raw[strip..].to_owned()
+            });
             if !file_name.is_empty() {
                 diagnostic.location = Some(SourceLocation {
-                    file: file_name,
+                    file: file_name.clone(),
                     line: line_no,
-                    column: caret_column.unwrap_or(1),
+                    column: col_start,
                 });
+                let span_lines = source_text
+                    .as_deref()
+                    .map(|text| {
+                        vec![DiagnosticSpanLine {
+                            text: text.to_owned(),
+                            highlight_start: col_start,
+                            highlight_end: col_end,
+                        }]
+                    })
+                    .unwrap_or_default();
+                diagnostic.spans = vec![DiagnosticSpan {
+                    file: file_name,
+                    line_start: line_no,
+                    line_end: line_no,
+                    column_start: col_start,
+                    column_end: col_end,
+                    is_primary: true,
+                    label: None,
+                    text: span_lines,
+                    suggested_replacement: None,
+                    suggestion_applicability: None,
+                }];
             }
-            if let Some(source) = source_line.take() {
-                diagnostic.notes.push(source);
+            if let Some(source) = source_text {
+                let trimmed = source.trim();
+                if !trimmed.is_empty() {
+                    diagnostic.notes.push(trimmed.to_owned());
+                }
             }
             diagnostics.push(diagnostic);
+            continue;
         }
         if file.is_some() && line.starts_with(' ') && !line.trim().is_empty() {
-            source_line = Some(line.trim().to_owned());
+            source_raw = Some(line.to_owned());
         }
     }
     diagnostics
@@ -136,17 +227,18 @@ fn parse_error_line(line: &str) -> Option<String> {
     Some(line.to_owned())
 }
 
-/// 匹配脱字符行 `        ^`；返回列号（从 1 开始）。
-fn parse_caret_column(line: &str) -> Option<usize> {
+/// 匹配脱字符行（如 `        ^`、`        ^^^^^`、`    ~~~^^~~~`），返回 0-based 起止字节列。
+fn parse_caret_span(line: &str) -> Option<(usize, usize)> {
     let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.len() > 4 {
+    if trimmed.is_empty() {
         return None;
     }
-    if !trimmed.chars().all(|c| c == '^') {
+    if !trimmed.chars().all(|c| c == '^' || c == '~') || !trimmed.contains('^') {
         return None;
     }
-    let column = line.find('^')? + 1;
-    Some(column)
+    let start = line.find('^')?;
+    let end = line.rfind('^').map(|pos| pos + 1).unwrap_or(start + 1);
+    Some((start, end))
 }
 
 #[cfg(test)]
@@ -167,7 +259,41 @@ SyntaxError: '(' was never closed
         let location = diags[0].location.as_ref().unwrap();
         assert_eq!(location.file, "main.py");
         assert_eq!(location.line, 3);
-        assert_eq!(location.column, 14);
+        assert_eq!(location.column, 10);
+        assert_eq!(diags[0].spans.len(), 1);
+        assert_eq!(diags[0].notes, vec!["print(\"hi\"".to_owned()]);
+    }
+
+    #[test]
+    fn parses_python312_multi_caret_span_without_overwriting_source_note() {
+        let output = "\
+  File \"multi.py\", line 3
+    x[0] = y + (1 + 2 = 3)
+                ^^^^^
+SyntaxError: cannot assign to expression here. Maybe you meant '==' instead of '='?
+";
+        let diags = parse_python_diagnostics(output, "python3");
+        assert_eq!(diags.len(), 1);
+        let location = diags[0].location.as_ref().unwrap();
+        assert_eq!(location.line, 3);
+        assert_eq!(location.column, 13);
+        assert_eq!(diags[0].spans[0].column_end, 18);
+        assert_eq!(diags[0].notes, vec!["x[0] = y + (1 + 2 = 3)".to_owned()]);
+    }
+
+    #[test]
+    fn parses_runtime_traceback_exception_and_location() {
+        let output = "\
+Traceback (most recent call last):
+  File \"div_zero.py\", line 2, in <module>
+    print(10 // values[1])
+          ~~~^^~~~~~~~~~~
+ZeroDivisionError: integer division or modulo by zero
+";
+        let runtime = parse_python_runtime_traceback(output).expect("should parse traceback");
+        assert_eq!(runtime.exception_type, "ZeroDivisionError");
+        assert_eq!(runtime.location.as_ref().unwrap().file, "div_zero.py");
+        assert_eq!(runtime.location.as_ref().unwrap().line, 2);
     }
 
     #[test]

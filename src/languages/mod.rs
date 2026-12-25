@@ -10,6 +10,7 @@ pub mod cpp_backend;
 pub mod python_backend;
 pub mod rust_backend;
 
+use crate::agent::progress::CancelToken;
 use crate::agent::workflow::{CompiledSubmission, DiagnosisRequest};
 use crate::analysis::error_parser::CompilerDiagnostic;
 use crate::error::Result;
@@ -34,6 +35,11 @@ pub trait LanguageBackend {
 
     /// 原生测试（cargo test / ctest / pytest）；不支持或未启用返回 None。
     fn native_tests(&self) -> Result<Option<Vec<TestResult>>>;
+
+    /// 使用已构建的编译产物运行原生测试，避免 CMake 项目重复构建。
+    fn native_tests_for(&self, _compiled: &CompiledSubmission) -> Result<Option<Vec<TestResult>>> {
+        self.native_tests()
+    }
 
     /// 解析检查/构建输出为结构化诊断。
     fn parse_diagnostics(&self, output: &CompileOutput) -> Vec<CompilerDiagnostic>;
@@ -68,6 +74,15 @@ pub fn backend_for(
     request: &DiagnosisRequest,
     interactive: bool,
 ) -> Result<Box<dyn LanguageBackend>> {
+    backend_for_with_cancel(request, interactive, None)
+}
+
+/// 为诊断请求选择语言后端，并绑定协作式取消令牌。
+pub fn backend_for_with_cancel(
+    request: &DiagnosisRequest,
+    interactive: bool,
+    cancel: Option<CancelToken>,
+) -> Result<Box<dyn LanguageBackend>> {
     let target = request.target.clone();
     match &target {
         crate::agent::workflow::SubmissionTarget::SingleFile { language, .. }
@@ -77,28 +92,32 @@ pub fn backend_for(
                 target,
                 request.limits.clone(),
                 interactive,
+                cancel,
             ))),
             Language::C => Ok(Box::new(c_backend::CBackend::new(
                 target,
                 request.limits.clone(),
                 &request.toolchain,
                 interactive,
+                cancel,
             ))),
             Language::Cpp => Ok(Box::new(cpp_backend::CppBackend::new(
                 target,
                 request.limits.clone(),
                 &request.toolchain,
                 interactive,
+                cancel,
             ))),
             Language::Python => Ok(Box::new(python_backend::PythonBackend::new(
                 target,
                 request.limits.clone(),
                 &request.toolchain,
                 interactive,
+                cancel,
             ))),
         },
         crate::agent::workflow::SubmissionTarget::CargoProject { .. } => Ok(Box::new(
-            rust_backend::RustBackend::new(target, request.limits.clone(), interactive),
+            rust_backend::RustBackend::new(target, request.limits.clone(), interactive, cancel),
         )),
         crate::agent::workflow::SubmissionTarget::PythonProject { .. } => {
             Ok(Box::new(python_backend::PythonBackend::new(
@@ -106,6 +125,7 @@ pub fn backend_for(
                 request.limits.clone(),
                 &request.toolchain,
                 interactive,
+                cancel,
             )))
         }
     }
@@ -118,6 +138,7 @@ pub(crate) fn native_compiler_tool(
     standard: Option<&str>,
     limits: &crate::agent::workflow::ExecutionLimits,
     interactive: bool,
+    cancel: Option<&CancelToken>,
 ) -> Result<NativeCompilerTool> {
     let mut tool = match compiler {
         Some(path) => NativeCompilerTool::new(language, path),
@@ -133,6 +154,9 @@ pub(crate) fn native_compiler_tool(
             limits.compile_memory_bytes,
             None,
         );
+    if let Some(cancel) = cancel {
+        tool = tool.with_cancel(cancel.clone());
+    }
     Ok(tool)
 }
 
@@ -141,6 +165,7 @@ pub(crate) fn python_tool(
     interpreter: Option<&Path>,
     limits: &crate::agent::workflow::ExecutionLimits,
     interactive: bool,
+    cancel: Option<&CancelToken>,
 ) -> Result<PythonTool> {
     let mut tool = match interpreter {
         Some(path) => PythonTool::new(path),
@@ -155,5 +180,8 @@ pub(crate) fn python_tool(
             limits.compile_memory_bytes,
             None,
         );
+    if let Some(cancel) = cancel {
+        tool = tool.with_cancel(cancel.clone());
+    }
     Ok(tool)
 }

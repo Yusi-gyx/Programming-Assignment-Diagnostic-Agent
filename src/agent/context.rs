@@ -2,7 +2,7 @@
 use crate::analysis::error_parser::SourceLocation;
 use crate::config::effort::{EffortMode, EffortPolicy, SourceScope};
 use crate::error::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Preserve every nonempty requirement line; remove Markdown decoration and duplicates.
 /// No semantic constraints or examples are guessed or truncated.
@@ -53,8 +53,26 @@ pub fn project_sources(root: &Path) -> Result<String> {
     project_sources_with_extensions(root, &["rs"])
 }
 
-pub fn project_sources_with_extensions(root: &Path, extensions: &[&str]) -> Result<String> {
-    fn visit(root: &Path, dir: &Path, output: &mut String, extensions: &[&str]) -> Result<()> {
+/// 收集项目中匹配扩展名的源文件路径，忽略构建产物与虚拟环境目录。
+pub fn collect_project_files(root: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
+    fn is_ignored_dir(name: &str) -> bool {
+        matches!(
+            name,
+            "target"
+                | ".git"
+                | ".pada"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".tox"
+                | "node_modules"
+                | "build"
+                | "CMakeFiles"
+        ) || name.starts_with("cmake-build-")
+    }
+    fn visit(dir: &Path, out: &mut Vec<PathBuf>, extensions: &[&str]) -> Result<()> {
         if !dir.exists() {
             return Ok(());
         }
@@ -67,28 +85,35 @@ pub fn project_sources_with_extensions(root: &Path, extensions: &[&str]) -> Resu
                 continue;
             }
             if kind.is_dir() {
-                if !matches!(
-                    entry.file_name().to_str(),
-                    Some("target" | ".git" | ".pada")
-                ) {
-                    visit(root, &path, output, extensions)?;
+                if !entry.file_name().to_str().is_some_and(is_ignored_dir) {
+                    visit(&path, out, extensions)?;
                 }
             } else if path
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| extensions.contains(&ext))
             {
-                output.push_str(&format!(
-                    "// file: {}\n{}\n",
-                    path.strip_prefix(root).unwrap_or(&path).display(),
-                    std::fs::read_to_string(&path)?
-                ));
+                out.push(path);
             }
         }
         Ok(())
     }
+    let mut files = Vec::new();
+    visit(root, &mut files, extensions)?;
+    Ok(files)
+}
+
+pub fn project_sources_with_extensions(root: &Path, extensions: &[&str]) -> Result<String> {
     let mut output = String::new();
-    visit(root, root, &mut output, extensions)?;
+    for path in collect_project_files(root, extensions)? {
+        let raw = std::fs::read(&path)?;
+        let content = String::from_utf8_lossy(&raw);
+        output.push_str(&format!(
+            "// file: {}\n{}\n",
+            path.strip_prefix(root).unwrap_or(&path).display(),
+            content
+        ));
+    }
     Ok(output)
 }
 

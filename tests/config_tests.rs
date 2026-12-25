@@ -298,6 +298,8 @@ fn test_config_from_hashmap() {
     let config = Config {
         active_profile: "a".into(),
         profiles,
+        toolchain: Default::default(),
+        budget: Default::default(),
     };
     let toml_str = toml::to_string_pretty(&config).unwrap();
     let loaded: Config = toml::from_str(&toml_str).unwrap();

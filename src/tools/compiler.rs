@@ -11,6 +11,7 @@
 //!
 //! 设计原则：确定性逻辑由 Rust 完成，不依赖 LLM。
 
+use crate::agent::progress::CancelToken;
 use crate::error::{PadaError, Result};
 use crate::models::TestResult;
 use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
@@ -103,6 +104,7 @@ pub struct CompilerTool {
     memory_limit_bytes: Option<u64>,
     process_limit: Option<u64>,
     target_dir: Option<PathBuf>,
+    cancel: Option<CancelToken>,
 }
 
 impl Default for CompilerTool {
@@ -125,7 +127,14 @@ impl CompilerTool {
             memory_limit_bytes: None,
             process_limit: None,
             target_dir: None,
+            cancel: None,
         }
+    }
+
+    /// 绑定协作式取消令牌；设置后优先由令牌驱动取消，不再从 stdin 抢读输入。
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     /// 自定义 rustc 路径（便于测试或使用特定工具链）
@@ -224,7 +233,7 @@ impl CompilerTool {
                 source.parent(),
                 output_path.as_deref().and_then(Path::parent),
             ),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
 
         let success = output.status.success();
@@ -274,7 +283,7 @@ impl CompilerTool {
             &mut cmd,
             &[],
             self.command_policy(Some(project_dir), Some(target_dir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -317,7 +326,7 @@ impl CompilerTool {
             &mut cmd,
             &[],
             self.command_policy(Some(project_dir), Some(target_dir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let command_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -352,7 +361,7 @@ impl CompilerTool {
             &mut cmd,
             &[],
             self.command_policy(Some(project_dir), Some(target_dir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -404,6 +413,7 @@ impl CompilerTool {
             read_only_paths: read_only.into_iter().map(Path::to_path_buf).collect(),
             writable_paths: writable.into_iter().map(Path::to_path_buf).collect(),
             clear_environment: self.sandbox != SandboxMode::Off,
+            cancel_token: self.cancel.clone(),
         }
     }
 }

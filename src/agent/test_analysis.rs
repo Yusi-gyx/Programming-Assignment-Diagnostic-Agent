@@ -1,8 +1,9 @@
 //! 使用配置模型为黑盒测试失败映射 Rust 知识点。
 
 use crate::agent::llm::{ChatMessage, ChatModel, LlmClient, LlmResponse, ModelTaskKind};
-use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
-use crate::analysis::classifier::classify_test_result;
+use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task_with_cancel};
+use crate::agent::progress::CancelToken;
+use crate::analysis::classifier::classify_test_result_for_language;
 use crate::config::effort::{EffortMode, EffortPolicy};
 use crate::config::model::ModelConfig;
 use crate::error::{PadaError, Result};
@@ -18,6 +19,8 @@ pub struct TestKnowledgeMapper {
     model: Option<Arc<dyn ChatModel>>,
     policy: EffortPolicy,
     language: crate::language::Language,
+    interactive: bool,
+    cancel: Option<CancelToken>,
     cache: std::cell::RefCell<std::collections::HashMap<String, Vec<Diagnostic>>>,
 }
 
@@ -35,6 +38,8 @@ impl TestKnowledgeMapper {
             model,
             policy,
             language: crate::language::Language::Rust,
+            interactive: std::io::stdin().is_terminal(),
+            cancel: None,
             cache: Default::default(),
         }
     }
@@ -45,6 +50,8 @@ impl TestKnowledgeMapper {
             model: Some(Arc::from(model)),
             policy: EffortPolicy::for_mode(EffortMode::Medium),
             language: crate::language::Language::Rust,
+            interactive: false,
+            cancel: None,
             cache: Default::default(),
         }
     }
@@ -52,6 +59,16 @@ impl TestKnowledgeMapper {
     /// 指定诊断语言；非 Rust 语言的模型映射只能选择该语言的知识点。
     pub fn with_language(mut self, language: crate::language::Language) -> Self {
         self.language = language;
+        self
+    }
+
+    pub fn with_interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
         self
     }
 
@@ -63,10 +80,11 @@ impl TestKnowledgeMapper {
         tracker: &mut UsageTracker,
         session: &mut Session,
     ) -> Result<Vec<Diagnostic>> {
+        let language = self.language;
         let fallback = || {
             failures
                 .iter()
-                .map(classify_test_result)
+                .map(|result| classify_test_result_for_language(result, language))
                 .collect::<Vec<_>>()
         };
         if failures.is_empty() {
@@ -95,10 +113,11 @@ impl TestKnowledgeMapper {
             return Ok(fallback());
         }
         eprintln!("正在调用模型映射测试知识点（输入 q / cancel 并回车可停止）");
-        let response = match run_recorded_model_task(
+        let response = match run_recorded_model_task_with_cancel(
             Arc::clone(model),
             &messages,
-            std::io::stdin().is_terminal(),
+            self.interactive,
+            self.cancel.clone(),
             ModelTaskKind::KnowledgeMapping,
             session,
             |_| {},
@@ -189,7 +208,7 @@ pub fn parse_mapping_response(
     };
     let mut diagnostics = failures
         .iter()
-        .map(classify_test_result)
+        .map(|result| classify_test_result_for_language(result, language))
         .collect::<Vec<_>>();
 
     for item in mappings {
@@ -236,7 +255,7 @@ fn parse_knowledge_point(
 }
 
 fn parse_variant_label(label: &str, language: crate::language::Language) -> Option<KnowledgePoint> {
-    let prefixed = format!("{language}:{label}");
+    let prefixed = format!("{language}:{}", label.trim());
     KnowledgePoint::from_label(&prefixed)
 }
 

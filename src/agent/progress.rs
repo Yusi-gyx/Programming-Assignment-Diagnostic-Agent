@@ -68,6 +68,16 @@ impl CancelToken {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
+
+    /// 重置取消状态（用于在取消单次耗时操作后继续同一会话的下一轮交互）。
+    pub fn reset(&self) {
+        self.cancelled.store(false, Ordering::SeqCst);
+    }
+
+    /// 暴露内部原子标志，便于传递给接收 `&AtomicBool` 的底层工具。
+    pub fn as_atomic(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
 }
 
 impl Default for CancelToken {

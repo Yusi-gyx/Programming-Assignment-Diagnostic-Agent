@@ -3,9 +3,10 @@
 //! 参见 [`super`](crate::config) 模块文档了解配置文件格式。
 
 use crate::error::{PadaError, Result};
+use crate::storage::atomic_write_restricted;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Chat Completions 服务使用的思考控制协议。代理端点可显式选择。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -331,6 +332,31 @@ pub fn normalize_chat_endpoint(endpoint: &str) -> String {
 }
 
 // ============================================================
+// 工具链与预算持久化配置（DESIGN.md）
+// ============================================================
+
+/// C / C++ / Python 工具链默认配置（可被 CLI 参数覆盖）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ToolchainConfig {
+    pub cc: Option<PathBuf>,
+    pub cxx: Option<PathBuf>,
+    pub python: Option<PathBuf>,
+    pub c_std: Option<String>,
+    pub cpp_std: Option<String>,
+}
+
+/// Token 预算默认配置（可被 CLI `--budget` / `--period-budget` 覆盖）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BudgetConfig {
+    pub session_token_budget: Option<usize>,
+    pub period_token_budget: Option<usize>,
+    pub daily_token_budget: Option<usize>,
+    pub weekly_token_budget: Option<usize>,
+}
+
+// ============================================================
 // 多 profile 配置
 // ============================================================
 
@@ -344,6 +370,14 @@ pub struct Config {
 
     /// 命名 profile 表
     pub profiles: HashMap<String, ModelConfig>,
+
+    /// 多语言工具链默认配置
+    #[serde(default)]
+    pub toolchain: ToolchainConfig,
+
+    /// Token 预算配置
+    #[serde(default)]
+    pub budget: BudgetConfig,
 }
 
 impl Default for Config {
@@ -358,6 +392,8 @@ impl Config {
         Self {
             active_profile: String::new(),
             profiles: HashMap::new(),
+            toolchain: ToolchainConfig::default(),
+            budget: BudgetConfig::default(),
         }
     }
 
@@ -376,6 +412,8 @@ impl Config {
         Self {
             active_profile: "local".into(),
             profiles,
+            toolchain: ToolchainConfig::default(),
+            budget: BudgetConfig::default(),
         }
     }
 
@@ -388,18 +426,11 @@ impl Config {
         Ok(config)
     }
 
-    /// 保存配置为 TOML 文件。
+    /// 保存配置为 TOML 文件（原子写入 + Unix 0600 权限，保护 API Key）。
     pub fn save(&self, path: &Path) -> Result<()> {
         let content = toml::to_string_pretty(self)
             .map_err(|e| PadaError::Config(format!("序列化配置失败: {}", e)))?;
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| PadaError::Config(format!("创建配置目录失败: {e}")))?;
-        }
-        std::fs::write(path, content)
+        atomic_write_restricted(path, content.as_bytes())
             .map_err(|e| PadaError::Config(format!("写入配置文件失败: {}", e)))?;
         Ok(())
     }

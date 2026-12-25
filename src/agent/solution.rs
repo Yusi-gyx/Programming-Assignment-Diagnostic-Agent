@@ -4,26 +4,52 @@ mod batches;
 
 use crate::agent::llm::{
     ChatModel, LlmClient, ModelTaskKind, compile_diagnostic_evidence,
-    compile_hint_messages_with_policy, concept_hint_messages, test_hint_messages,
+    compile_hint_messages_with_policy, concept_hint_messages_with_references,
+    test_hint_messages_for_language,
 };
-use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task};
+use crate::agent::model_task::{ModelTaskOutcome, run_recorded_model_task_with_cancel};
+use crate::agent::progress::CancelToken;
 use crate::analysis::hint::Hint;
 use crate::config::effort::{EffortMode, EffortPolicy};
 use crate::config::model::ModelConfig;
 use crate::history::{AgentDecision, LlmExchange, Session, StepBuilder};
+use crate::language::Language;
 use crate::memory::{KnowledgeProfile, now_timestamp};
 use crate::models::{Assignment, HintLevel};
-use crate::report::DiagnosticReport;
+use crate::report::{DiagnosticReport, KbRecommendation};
 use crate::telemetry::{UsageRecord, UsageTracker};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
+
+/// 流式提示事件，用于进程内 SSE 或自定义渲染器订阅模型输出。
+#[derive(Debug, Clone)]
+pub enum HintStreamEvent {
+    Start {
+        entry_kind: &'static str,
+        index: usize,
+        prefix: String,
+    },
+    Delta {
+        entry_kind: &'static str,
+        index: usize,
+        chunk: String,
+    },
+    End {
+        entry_kind: &'static str,
+        index: usize,
+        references: Vec<KbRecommendation>,
+    },
+    Status(String),
+}
 
 pub struct SolutionHintService {
     config: Option<ModelConfig>,
     model: Option<Arc<dyn ChatModel>>,
     cache: HashMap<String, String>,
     policy: EffortPolicy,
+    language: Language,
+    cancel: Option<CancelToken>,
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +73,8 @@ impl SolutionHintService {
             model,
             cache: HashMap::new(),
             policy,
+            language: Language::Rust,
+            cancel: None,
         }
     }
 
@@ -65,7 +93,19 @@ impl SolutionHintService {
             model: Some(Arc::from(model)),
             cache: HashMap::new(),
             policy,
+            language: Language::Rust,
+            cancel: None,
         }
+    }
+
+    pub fn with_language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -87,6 +127,32 @@ impl SolutionHintService {
             tracker,
             session,
             interactive,
+            None,
+        )
+    }
+
+    /// 带结构化流式回调的提示增强，不直接写 stdout，供 Web SSE 与统一事件渲染使用。
+    #[allow(clippy::too_many_arguments)]
+    pub fn enrich_with_events(
+        &mut self,
+        report: &mut DiagnosticReport,
+        assignment: &Assignment,
+        source_context: &str,
+        knowledge: &KnowledgeProfile,
+        tracker: &mut UsageTracker,
+        session: &mut Session,
+        interactive: bool,
+        on_event: &mut (dyn FnMut(HintStreamEvent) + Send),
+    ) -> StreamedReportEntries {
+        self.enrich_impl(
+            report,
+            assignment,
+            source_context,
+            knowledge,
+            tracker,
+            session,
+            interactive,
+            Some(on_event),
         )
     }
 
@@ -100,6 +166,7 @@ impl SolutionHintService {
         tracker: &mut UsageTracker,
         session: &mut Session,
         interactive: bool,
+        mut on_event: Option<&mut (dyn FnMut(HintStreamEvent) + Send)>,
     ) -> StreamedReportEntries {
         let mut streamed = StreamedReportEntries::default();
         if self.cache.len() >= 128 {
@@ -122,7 +189,7 @@ impl SolutionHintService {
             set_unconfigured_solution_hints(report);
             return streamed;
         };
-        let profile_summary = knowledge.prompt_summary_at(now_timestamp());
+        let profile_summary = knowledge.prompt_summary_for(self.language, now_timestamp());
         let total = report
             .compile_entries
             .iter()
@@ -134,8 +201,10 @@ impl SolutionHintService {
                 .filter(|entry| model_enriches(entry.hint.level))
                 .count();
         let mut current = 0;
-        streamed.paginated = interactive && total > 1;
-        let colored = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        streamed.paginated = on_event.is_none() && interactive && total > 1;
+        let colored = on_event.is_none()
+            && io::stdout().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none();
         let compile_prefixes = (0..report.compile_entries.len())
             .map(|index| report.compile_stream_prefix(index, colored))
             .collect::<Vec<_>>();
@@ -149,9 +218,19 @@ impl SolutionHintService {
                 continue;
             }
             current += 1;
+            let reference_urls: Vec<String> = entry
+                .references
+                .iter()
+                .map(|reference| reference.url.clone())
+                .collect();
             let messages =
                 if level == HintLevel::Concept && !entry.classified.knowledge_points.is_empty() {
-                    concept_hint_messages(&entry.classified, &profile_summary)
+                    concept_hint_messages_with_references(
+                        &entry.classified,
+                        &profile_summary,
+                        &reference_urls,
+                        entry.diag.language,
+                    )
                 } else {
                     compile_hint_messages_with_policy(
                         assignment,
@@ -162,11 +241,7 @@ impl SolutionHintService {
                         &entry.hint.content,
                         &profile_summary,
                         self.policy,
-                        &entry
-                            .references
-                            .iter()
-                            .map(|reference| reference.url.clone())
-                            .collect::<Vec<_>>(),
+                        &reference_urls,
                     )
                 };
             let key = serde_json::json!(messages).to_string();
@@ -181,36 +256,68 @@ impl SolutionHintService {
                 }
                 continue;
             }
-            model_call_started(level, current, total, interactive);
+            if on_event.is_none() {
+                model_call_started(level, current, total, interactive);
+            }
             let validate_anchor = level == HintLevel::Direction
                 && compile_diagnostic_evidence(&entry.diag, level)
                     .primary_id
                     .is_some();
-            if !validate_anchor && !streamed.paginated {
-                print!("\n{}", compile_prefixes[index]);
-                let _ = io::stdout().flush();
+            // 含官方资料引用校验或锚点校验时先缓冲校验再展示，防止未经授权的 URL 先打印到屏幕。
+            let buffer_before_display =
+                validate_anchor || !reference_urls.is_empty() || streamed.paginated;
+            if !buffer_before_display {
+                if let Some(sink) = on_event.as_deref_mut() {
+                    sink(HintStreamEvent::Start {
+                        entry_kind: "compile",
+                        index,
+                        prefix: compile_prefixes[index].clone(),
+                    });
+                } else {
+                    print!("\n{}", compile_prefixes[index]);
+                    let _ = io::stdout().flush();
+                }
                 streamed.compile.push(index);
             }
-            match run_recorded_model_task(
+            match run_recorded_model_task_with_cancel(
                 Arc::clone(model),
                 &messages,
                 interactive,
+                self.cancel.clone(),
                 ModelTaskKind::Hint(level),
                 session,
                 |chunk| {
-                    if validate_anchor || streamed.paginated {
+                    if buffer_before_display {
                         return;
                     }
-                    if colored {
-                        print!("\x1b[34m{chunk}\x1b[0m");
+                    if let Some(sink) = on_event.as_deref_mut() {
+                        sink(HintStreamEvent::Delta {
+                            entry_kind: "compile",
+                            index,
+                            chunk: chunk.to_owned(),
+                        });
                     } else {
-                        print!("{chunk}");
+                        if colored {
+                            print!("\x1b[34m{chunk}\x1b[0m");
+                        } else {
+                            print!("{chunk}");
+                        }
+                        let _ = io::stdout().flush();
                     }
-                    let _ = io::stdout().flush();
                 },
             ) {
                 ModelTaskOutcome::Completed(Ok(response)) => {
-                    println!();
+                    if !buffer_before_display {
+                        if let Some(sink) = on_event.as_deref_mut() {
+                            sink(HintStreamEvent::End {
+                                entry_kind: "compile",
+                                index,
+                                references: entry.references.clone(),
+                            });
+                        } else {
+                            println!();
+                        }
+                    }
                     record_exchange(
                         session,
                         tracker,
@@ -229,7 +336,11 @@ impl SolutionHintService {
                         continue;
                     }
                     let content = if validate_anchor {
-                        match parse_anchored_compile_hint(&response.content, &entry.diag) {
+                        match parse_anchored_compile_hint(
+                            &response.content,
+                            &entry.diag,
+                            source_context,
+                        ) {
                             Ok(content) => content,
                             Err(error) => {
                                 println!("模型提示未通过位置校验：{error}");
@@ -241,42 +352,73 @@ impl SolutionHintService {
                         format_model_output(&response.content)
                     };
                     // 知识库引用校验：模型输出中的 URL 只能来自本次检索返回的来源。
-                    if !entry.references.is_empty() {
-                        let allowed = entry
-                            .references
-                            .iter()
-                            .map(|reference| reference.url.clone())
-                            .collect::<Vec<_>>();
-                        if crate::agent::llm::validate_model_citations(&content, &allowed) > 0 {
-                            record_citation_validation_rejection(session, &content);
-                            println!("模型提示包含未经检索确认的资料链接，已拒绝该回复。");
-                            streamed.compile.retain(|i| *i != index);
-                            continue;
-                        }
+                    if !reference_urls.is_empty()
+                        && crate::agent::llm::validate_model_citations(&content, &reference_urls)
+                            > 0
+                    {
+                        record_citation_validation_rejection(session, &content);
+                        println!("模型提示包含未经检索确认的资料链接，已拒绝该回复。");
+                        streamed.compile.retain(|i| *i != index);
+                        continue;
                     }
-                    if validate_anchor && !streamed.paginated {
-                        print!("\n{}", compile_prefixes[index]);
-                        if colored {
-                            print!("\x1b[34m{content}\x1b[0m");
+                    if buffer_before_display && !streamed.paginated {
+                        if let Some(sink) = on_event.as_deref_mut() {
+                            sink(HintStreamEvent::Start {
+                                entry_kind: "compile",
+                                index,
+                                prefix: compile_prefixes[index].clone(),
+                            });
+                            sink(HintStreamEvent::Delta {
+                                entry_kind: "compile",
+                                index,
+                                chunk: content.clone(),
+                            });
+                            sink(HintStreamEvent::End {
+                                entry_kind: "compile",
+                                index,
+                                references: entry.references.clone(),
+                            });
                         } else {
-                            print!("{content}");
+                            print!("\n{}", compile_prefixes[index]);
+                            if colored {
+                                print!("\x1b[34m{content}\x1b[0m");
+                            } else {
+                                print!("{content}");
+                            }
+                            println!();
+                            for reference in &entry.references {
+                                print!("  {}", reference.to_text());
+                            }
+                            let _ = io::stdout().flush();
                         }
-                        println!();
-                        let _ = io::stdout().flush();
                         streamed.compile.push(index);
                     }
                     self.cache.insert(key, content.clone());
                     entry.hint = Hint::new(level, content);
-                    model_call_finished(current, total);
+                    if on_event.is_none() {
+                        model_call_finished(current, total);
+                    }
                 }
                 ModelTaskOutcome::Completed(Err(error)) => {
-                    model_call_failed(current, total, &error);
+                    if let Some(sink) = on_event.as_deref_mut() {
+                        sink(HintStreamEvent::Status(format!(
+                            "模型提示生成失败（{current}/{total}）：{error}"
+                        )));
+                    } else {
+                        model_call_failed(current, total, &error);
+                    }
                     if level == HintLevel::Solution {
                         entry.hint = failed_hint(error);
                     }
                 }
                 ModelTaskOutcome::Cancelled => {
-                    model_call_cancelled(current, total);
+                    if let Some(sink) = on_event.as_deref_mut() {
+                        sink(HintStreamEvent::Status(format!(
+                            "■ 模型提示已取消（{current}/{total}）。"
+                        )));
+                    } else {
+                        model_call_cancelled(current, total);
+                    }
                     if level == HintLevel::Solution {
                         entry.hint = cancelled_hint();
                     }
@@ -308,11 +450,21 @@ impl SolutionHintService {
             current += 1;
             let scoped_source =
                 crate::agent::context::limit_source(source_context, self.policy.source);
+            let test_refs: Vec<String> = entry
+                .references
+                .iter()
+                .map(|reference| reference.url.clone())
+                .collect();
             let messages =
                 if level == HintLevel::Concept && !entry.classified.knowledge_points.is_empty() {
-                    concept_hint_messages(&entry.classified, &profile_summary)
+                    concept_hint_messages_with_references(
+                        &entry.classified,
+                        &profile_summary,
+                        &test_refs,
+                        self.language,
+                    )
                 } else {
-                    test_hint_messages(
+                    test_hint_messages_for_language(
                         assignment,
                         &scoped_source,
                         &entry.result,
@@ -320,6 +472,7 @@ impl SolutionHintService {
                         level,
                         &entry.hint.content,
                         &profile_summary,
+                        self.language,
                     )
                 };
             let key = serde_json::json!(messages).to_string();
@@ -334,31 +487,64 @@ impl SolutionHintService {
                 }
                 continue;
             }
-            model_call_started(level, current, total, interactive);
+            if on_event.is_none() {
+                model_call_started(level, current, total, interactive);
+            }
             if !streamed.paginated {
-                print!("\n{}", test_prefixes[index]);
-                let _ = io::stdout().flush();
+                if let Some(sink) = on_event.as_deref_mut() {
+                    sink(HintStreamEvent::Start {
+                        entry_kind: "test",
+                        index,
+                        prefix: test_prefixes[index].clone(),
+                    });
+                } else {
+                    print!("\n{}", test_prefixes[index]);
+                    let _ = io::stdout().flush();
+                }
                 streamed.tests.push(index);
             }
-            match run_recorded_model_task(
+            match run_recorded_model_task_with_cancel(
                 Arc::clone(model),
                 &messages,
                 interactive,
+                self.cancel.clone(),
                 ModelTaskKind::Hint(level),
                 session,
                 |chunk| {
                     if streamed.paginated {
                         return;
+                    }
+                    if let Some(sink) = on_event.as_deref_mut() {
+                        sink(HintStreamEvent::Delta {
+                            entry_kind: "test",
+                            index,
+                            chunk: chunk.to_owned(),
+                        });
                     } else if colored {
                         print!("\x1b[34m{chunk}\x1b[0m");
+                        let _ = io::stdout().flush();
                     } else {
                         print!("{chunk}");
+                        let _ = io::stdout().flush();
                     }
-                    let _ = io::stdout().flush();
                 },
             ) {
                 ModelTaskOutcome::Completed(Ok(response)) => {
-                    println!();
+                    if !streamed.paginated {
+                        if let Some(sink) = on_event.as_deref_mut() {
+                            sink(HintStreamEvent::End {
+                                entry_kind: "test",
+                                index,
+                                references: entry.references.clone(),
+                            });
+                        } else {
+                            println!();
+                            for reference in &entry.references {
+                                print!("  {}", reference.to_text());
+                            }
+                            let _ = io::stdout().flush();
+                        }
+                    }
                     record_exchange(
                         session,
                         tracker,
@@ -369,7 +555,9 @@ impl SolutionHintService {
                         "使用已配置模型生成测试失败分层提示",
                     );
                     if let Err(error) = response.ensure_complete() {
-                        println!("模型提示不可用：{error}");
+                        if on_event.is_none() {
+                            println!("模型提示不可用：{error}");
+                        }
                         streamed.tests.retain(|i| *i != index);
                         if level == HintLevel::Solution {
                             entry.hint = failed_hint(error);
@@ -379,16 +567,30 @@ impl SolutionHintService {
                     let content = format_model_output(&response.content);
                     self.cache.insert(key, content.clone());
                     entry.hint = Hint::new(level, content);
-                    model_call_finished(current, total);
+                    if on_event.is_none() {
+                        model_call_finished(current, total);
+                    }
                 }
                 ModelTaskOutcome::Completed(Err(error)) => {
-                    model_call_failed(current, total, &error);
+                    if let Some(sink) = on_event.as_deref_mut() {
+                        sink(HintStreamEvent::Status(format!(
+                            "模型提示生成失败（{current}/{total}）：{error}"
+                        )));
+                    } else {
+                        model_call_failed(current, total, &error);
+                    }
                     if level == HintLevel::Solution {
                         entry.hint = failed_hint(error);
                     }
                 }
                 ModelTaskOutcome::Cancelled => {
-                    model_call_cancelled(current, total);
+                    if let Some(sink) = on_event.as_deref_mut() {
+                        sink(HintStreamEvent::Status(format!(
+                            "■ 模型提示已取消（{current}/{total}）。"
+                        )));
+                    } else {
+                        model_call_cancelled(current, total);
+                    }
                     if level == HintLevel::Solution {
                         entry.hint = cancelled_hint();
                     }
@@ -566,6 +768,7 @@ pub fn format_model_output(content: &str) -> String {
 fn parse_anchored_compile_hint(
     response: &str,
     diag: &crate::analysis::error_parser::CompilerDiagnostic,
+    source_context: &str,
 ) -> crate::error::Result<String> {
     #[derive(serde::Deserialize)]
     struct AnchoredHint {
@@ -644,7 +847,7 @@ fn parse_anchored_compile_hint(
             )));
         }
     }
-    if let Some(symbol) = ungrounded_function_reference(&content, &evidence.text) {
+    if let Some(symbol) = ungrounded_function_reference(&content, &evidence.text, source_context) {
         return Err(crate::error::PadaError::Parse(format!(
             "content 引用了诊断证据中不存在的函数 `{symbol}`"
         )));
@@ -686,7 +889,14 @@ fn referenced_span_markers(content: &str) -> Vec<String> {
         .collect()
 }
 
-fn ungrounded_function_reference(content: &str, evidence: &str) -> Option<String> {
+/// 仅拦截指向学生提交中定义但未出现在诊断证据中的干扰函数名，
+/// 避免误杀 `iter()`、`clone()`、`len()` 等常见标准库方法。
+fn ungrounded_function_reference(
+    content: &str,
+    evidence: &str,
+    source_context: &str,
+) -> Option<String> {
+    let defined_in_source = extract_defined_functions(source_context);
     let mut rest = content;
     while let Some(open) = rest.find('`') {
         let after_open = &rest[open + 1..];
@@ -695,7 +905,10 @@ fn ungrounded_function_reference(content: &str, evidence: &str) -> Option<String
         };
         let symbol = &after_open[..close];
         let suffix = after_open[close + 1..].trim_start();
-        if suffix.starts_with("函数") && is_rust_identifier(symbol) && !evidence.contains(symbol)
+        if suffix.starts_with("函数")
+            && is_rust_identifier(symbol)
+            && !evidence.contains(symbol)
+            && (defined_in_source.is_empty() || defined_in_source.contains(symbol))
         {
             return Some(symbol.to_owned());
         }
@@ -707,12 +920,33 @@ fn ungrounded_function_reference(content: &str, evidence: &str) -> Option<String
     {
         if is_rust_identifier(word)
             && content.contains(&format!("{word}()"))
+            && defined_in_source.contains(word)
             && !evidence.contains(word)
         {
             return Some(word.to_owned());
         }
     }
     None
+}
+
+fn extract_defined_functions(source: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        for keyword in ["fn ", "def "] {
+            if let Some(pos) = trimmed.find(keyword) {
+                let rest = trimmed[pos + keyword.len()..].trim_start();
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if is_rust_identifier(&name) && name != "main" {
+                    names.insert(name);
+                }
+            }
+        }
+    }
+    names
 }
 
 fn is_rust_identifier(value: &str) -> bool {

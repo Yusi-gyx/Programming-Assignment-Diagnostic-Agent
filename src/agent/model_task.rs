@@ -1,6 +1,7 @@
 //! 可取消的交互式模型任务。
 
 use crate::agent::llm::{ChatMessage, ChatModel, LlmResponse, ModelTaskKind};
+use crate::agent::progress::CancelToken;
 use crate::error::Result;
 use crate::history::{Session, StepBuilder, ToolCall};
 use std::io;
@@ -29,8 +30,22 @@ pub fn run_recorded_model_task(
     session: &mut Session,
     on_chunk: impl FnMut(&str) + Send,
 ) -> ModelTaskOutcome {
+    run_recorded_model_task_with_cancel(model, messages, interactive, None, task, session, on_chunk)
+}
+
+/// 支持外部 [`CancelToken`] 的可记录模型任务（CLI 与 Web 共用）。
+pub fn run_recorded_model_task_with_cancel(
+    model: Arc<dyn ChatModel>,
+    messages: &[ChatMessage],
+    interactive: bool,
+    cancel: Option<CancelToken>,
+    task: ModelTaskKind,
+    session: &mut Session,
+    on_chunk: impl FnMut(&str) + Send,
+) -> ModelTaskOutcome {
     let started = std::time::Instant::now();
-    let outcome = run_model_task_streaming_for_kind(model, messages, interactive, task, on_chunk);
+    let outcome =
+        run_model_task_streaming_with_cancel(model, messages, interactive, cancel, task, on_chunk);
     let error = match &outcome {
         ModelTaskOutcome::Completed(Ok(_)) => return outcome,
         ModelTaskOutcome::Completed(Err(error)) => error.to_string(),
@@ -87,9 +102,23 @@ pub fn run_model_task_streaming_for_kind(
     messages: &[ChatMessage],
     interactive: bool,
     task: ModelTaskKind,
+    on_chunk: impl FnMut(&str) + Send,
+) -> ModelTaskOutcome {
+    run_model_task_streaming_with_cancel(model, messages, interactive, None, task, on_chunk)
+}
+
+pub fn run_model_task_streaming_with_cancel(
+    model: Arc<dyn ChatModel>,
+    messages: &[ChatMessage],
+    interactive: bool,
+    cancel: Option<CancelToken>,
+    task: ModelTaskKind,
     mut on_chunk: impl FnMut(&str) + Send,
 ) -> ModelTaskOutcome {
-    if !interactive {
+    if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+        return ModelTaskOutcome::Cancelled;
+    }
+    if !interactive && cancel.is_none() {
         let cancelled = AtomicBool::new(false);
         return ModelTaskOutcome::Completed(model.chat_for_task(
             messages,
@@ -115,8 +144,14 @@ pub fn run_model_task_streaming_for_kind(
         let _ = sender.send(Event::Finished(result));
     });
 
-    let mut input_available = true;
+    // Web 端传入 interactive=false + cancel=Some(token)，只检查 CancelToken 不碰 stdin；
+    // CLI 交互端传入 interactive=true + cancel=Some(token)，同时支持 stdin q/cancel 与 CancelToken。
+    let mut input_available = interactive;
     loop {
+        if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            cancelled.store(true, Ordering::Release);
+            return ModelTaskOutcome::Cancelled;
+        }
         match receiver.try_recv() {
             Ok(Event::Chunk(chunk)) => {
                 on_chunk(&chunk);

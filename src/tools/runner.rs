@@ -9,6 +9,7 @@
 //!
 //! 设计原则：运行结果判断是确定性逻辑，由 Rust 完成，不依赖 LLM。
 
+use crate::agent::progress::CancelToken;
 use crate::error::{PadaError, Result};
 use crate::models::TestResult;
 use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
@@ -83,6 +84,7 @@ pub struct Runner {
     max_output_bytes: usize,
     memory_limit_bytes: Option<u64>,
     process_limit: Option<u64>,
+    cancel: Option<CancelToken>,
 }
 
 impl Default for Runner {
@@ -102,7 +104,13 @@ impl Runner {
             max_output_bytes: DEFAULT_OUTPUT_LIMIT_BYTES,
             memory_limit_bytes: None,
             process_limit: None,
+            cancel: None,
         }
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     /// 允许终端输入取消命令；库调用默认关闭。
@@ -189,8 +197,9 @@ impl Runner {
                     .collect(),
                 writable_paths: Vec::new(),
                 clear_environment: self.sandbox != SandboxMode::Off,
+                cancel_token: self.cancel.clone(),
             },
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
 
         Ok(RunOutput {

@@ -502,3 +502,156 @@ pub fn code_to_direction(code: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// 为 Level 3（知识点）生成确定性的「想一想」自检问题，不依赖模型。
+pub fn self_check_question_for(
+    language: crate::language::Language,
+    code: Option<&str>,
+    points: &[KnowledgePoint],
+) -> Option<&'static str> {
+    use crate::models::{
+        CKnowledgePoint as C, CppKnowledgePoint as Cpp, PythonKnowledgePoint as Py,
+        RustKnowledgePoint as R,
+    };
+
+    if let Some(code) = code {
+        match code {
+            "E0382" | "E0507" | "E0508" | "E0509" => {
+                return Some("哪一步把这个值的所有权交给了新的所有者？后续是否只需要借用它？");
+            }
+            "E0499" | "E0502" | "E0506" | "E0503" | "E0505" => {
+                return Some("这一行之前是否还有尚未结束的可变或不可变借用？能否缩短它的作用域？");
+            }
+            "E0384" | "E0594" | "E0596" => {
+                return Some("这个变量或引用需要修改值吗？它声明时是否带有 mut？");
+            }
+            "E0106" | "E0597" | "E0515" => {
+                return Some("这个引用指向的数据在引用结束之前还活着吗？");
+            }
+            "E0308" => {
+                return Some("表达式实际产出的是什么类型？期望类型又是从哪里推出来的？");
+            }
+            "E0277" | "E0599" => {
+                return Some("当前类型是否实现了这个操作或方法要求的 Trait？");
+            }
+            "E0004" => {
+                return Some("有哪些枚举变体或边界取值还没有被 match 分支覆盖到？");
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(first) = points.first() {
+        return Some(match first {
+            KnowledgePoint::Rust(R::Ownership) => {
+                "哪一步把这个值交给了新的所有者？如果只想读取，能不能传引用？"
+            }
+            KnowledgePoint::Rust(R::Borrowing) => {
+                "此刻是否存在同时读写同一份数据的借用？哪一个借用可以更早结束？"
+            }
+            KnowledgePoint::Rust(R::Lifetime) => {
+                "返回或保存的引用指向谁？它的所有者会不会提前离开作用域？"
+            }
+            KnowledgePoint::Rust(R::TypeSystem) => {
+                "等号两侧或函数实参与形参的类型分别是什么？哪里发生了隐式期待？"
+            }
+            KnowledgePoint::Rust(R::Mutability) => {
+                "这个绑定为什么被禁止修改？需要加 mut，还是应该创建新绑定？"
+            }
+            KnowledgePoint::Rust(R::PatternMatching | R::Option | R::Result) => {
+                "当值为 None、Err 或其他变体时，程序应该怎么处理？"
+            }
+            KnowledgePoint::Rust(R::Iterator | R::Collection) => {
+                "这次遍历需要消费集合元素，还是只需要借用元素引用？"
+            }
+            KnowledgePoint::Rust(R::Trait | R::Generic) => {
+                "泛型或变量上调用的操作，需要哪些 Trait 约束才能成立？"
+            }
+            KnowledgePoint::Rust(R::NameResolution) => {
+                "这个名称是在当前作用域定义的，还是需要正确的 use 路径或模块可见性？"
+            }
+            KnowledgePoint::Rust(R::Syntax) => {
+                "这一行和前一行之间，括号、分号或语句结构是否完整闭合？"
+            }
+            KnowledgePoint::Rust(R::ErrorHandling) => {
+                "遇到错误结果时，应该向上传播、安全回退，还是避免直接 unwrap？"
+            }
+            KnowledgePoint::Rust(R::AlgorithmLogic) => {
+                "如果给程序输入空数据、最小值或边界值，哪一步的判断会偏离题意？"
+            }
+            KnowledgePoint::C(C::Pointers) => {
+                "解引用或传递这个指针前，它指向的类型和有效内存区域确定吗？"
+            }
+            KnowledgePoint::C(C::MemoryManagement) => {
+                "这块内存是什么时候分配的？有没有越界、悬空或重复释放的风险？"
+            }
+            KnowledgePoint::C(C::Strings | C::Arrays) => {
+                "数组下标有没有越界？字符串末尾是否保留了 '\\0' 终止符空间？"
+            }
+            KnowledgePoint::C(C::Declarations | C::Functions | C::Linkage) => {
+                "调用前是否声明了正确的函数原型，且定义和声明签名完全一致？"
+            }
+            KnowledgePoint::C(C::Types | C::InputOutput) => {
+                "变量类型与 printf/scanf 的格式说明符（以及取地址 &）一一对应吗？"
+            }
+            KnowledgePoint::C(C::Syntax | C::Preprocessor) => {
+                "上一行末尾的分号、大括号以及头文件包含是否完整？"
+            }
+            KnowledgePoint::C(C::AlgorithmLogic) => {
+                "手工带入一个最小边界输入，循环条件和累加初值是否都正确？"
+            }
+            KnowledgePoint::Cpp(Cpp::Templates) => {
+                "实例化这个模板时传入的具体类型，是否满足模板内部调用的所有操作？"
+            }
+            KnowledgePoint::Cpp(Cpp::References | Cpp::ConstCorrectness) => {
+                "这里绑定的是临时值还是常量对象？参数或成员函数是否缺少 const？"
+            }
+            KnowledgePoint::Cpp(Cpp::Pointers | Cpp::MemoryManagement) => {
+                "这个指针或动态对象的所有权归谁？是否存在空指针或悬垂引用？"
+            }
+            KnowledgePoint::Cpp(Cpp::Stl) => {
+                "是否包含了对应标准库头文件、加上 std::，并核对容器迭代器和元素类型？"
+            }
+            KnowledgePoint::Cpp(Cpp::Oop | Cpp::Exceptions) => {
+                "类成员的访问权限、构造方式或异常捕获路径是否符合设计？"
+            }
+            KnowledgePoint::Cpp(Cpp::Syntax | Cpp::Types | Cpp::Declarations | Cpp::Linkage) => {
+                "命名空间、符号声明顺序与函数重载参数类型是否完全匹配？"
+            }
+            KnowledgePoint::Cpp(Cpp::AlgorithmLogic) => {
+                "拿一个极小用例手推一遍，边界条件或容器下标在哪里偏离了预期？"
+            }
+            KnowledgePoint::Python(Py::Indentation) => {
+                "这一行逻辑上属于哪一个代码块？缩进空格数是否与同级语句完全一致？"
+            }
+            KnowledgePoint::Python(Py::Syntax) => {
+                "语句末尾是否漏掉冒号，或者括号、引号在上一行没有正确闭合？"
+            }
+            KnowledgePoint::Python(Py::Types) => {
+                "参与运算的变量此时真的是你以为的类型（如 int 而不是 str）吗？"
+            }
+            KnowledgePoint::Python(Py::Declarations) => {
+                "这个变量在读取之前是否保证在每条分支里都已赋值？"
+            }
+            KnowledgePoint::Python(Py::DataStructures | Py::Iterators) => {
+                "访问列表下标、字典键或遍历集合时，元素是否存在且未被中途修改？"
+            }
+            KnowledgePoint::Python(Py::Functions | Py::Classes | Py::Modules) => {
+                "函数参数、默认值（尤其是可变默认参数）或模块导入名是否写对？"
+            }
+            KnowledgePoint::Python(Py::Exceptions) => {
+                "抛出异常的那一行收到了什么输入？应该如何提前检查或处理该边界？"
+            }
+            KnowledgePoint::Python(Py::AlgorithmLogic) => {
+                "试着用最简单的边界输入（空列表、0、单元素）在纸上推一遍变量变化。"
+            }
+        });
+    }
+
+    match language {
+        crate::language::Language::Rust => Some("先确认这一行涉及哪些变量的类型和所有权状态。"),
+        crate::language::Language::C => Some("先核对报错行附近的声明、类型和指针边界。"),
+        crate::language::Language::Cpp => Some("先核对报错行附近的类型、引用与头文件/命名空间。"),
+        crate::language::Language::Python => Some("先核对报错行的缩进、变量类型与边界输入。"),
+    }
+}

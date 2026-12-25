@@ -1,6 +1,7 @@
 //! Python 语言后端：单文件语法检查 / 运行，项目入口与可选 pytest。
 
 use super::{LanguageBackend, ToolchainOverrides};
+use crate::agent::progress::CancelToken;
 use crate::agent::workflow::{
     CompiledSubmission, ExecutionLimits, ProgramInvocation, SubmissionTarget,
 };
@@ -20,6 +21,7 @@ pub struct PythonBackend {
     limits: ExecutionLimits,
     toolchain: ToolchainOverrides,
     interactive: bool,
+    cancel: Option<CancelToken>,
 }
 
 impl PythonBackend {
@@ -28,12 +30,14 @@ impl PythonBackend {
         limits: ExecutionLimits,
         toolchain: &ToolchainOverrides,
         interactive: bool,
+        cancel: Option<CancelToken>,
     ) -> Self {
         Self {
             target,
             limits,
             toolchain: toolchain.clone(),
             interactive,
+            cancel,
         }
     }
 
@@ -42,6 +46,7 @@ impl PythonBackend {
             self.toolchain.python.as_deref(),
             &self.limits,
             self.interactive,
+            self.cancel.as_ref(),
         )
     }
 
@@ -62,14 +67,36 @@ impl LanguageBackend for PythonBackend {
     }
 
     fn check(&self) -> Result<CompileOutput> {
-        self.interpreter_tool()?.syntax_check(self.entry()?)
+        let tool = self.interpreter_tool()?;
+        match &self.target {
+            SubmissionTarget::SingleFile { path, .. } => tool.syntax_check(path),
+            SubmissionTarget::PythonProject { root, entry } => {
+                let mut files = crate::agent::context::collect_project_files(root, &["py"])?;
+                if !files.iter().any(|path| path == entry) {
+                    files.insert(0, entry.clone());
+                }
+                tool.syntax_check_many(&files)
+            }
+            other => Err(PadaError::Config(format!(
+                "Python 后端不支持该提交目标：{other:?}"
+            ))),
+        }
     }
 
     fn build(&self) -> Result<CompiledSubmission> {
-        // 解释型语言：语法检查通过后直接由解释器运行入口文件。
+        // 解释型语言：语法检查通过后直接由解释器以 -B 模式运行入口文件，避免污染 __pycache__。
         let output = self.check()?;
+        if !output.success {
+            return Ok(CompiledSubmission {
+                output,
+                program: None,
+                build_dir: None,
+                keepalive: Vec::new(),
+            });
+        }
         let interpreter = self.interpreter_tool()?;
         let mut invocation = ProgramInvocation::binary(interpreter.interpreter().to_path_buf());
+        invocation.args.push("-B".into());
         // runner 以项目根为工作目录；入口在项目内时传相对路径。
         let entry = self.entry()?;
         let entry_arg = match self.target.project_root() {
@@ -85,6 +112,7 @@ impl LanguageBackend for PythonBackend {
         Ok(CompiledSubmission {
             output,
             program: Some(invocation),
+            build_dir: None,
             keepalive: Vec::new(),
         })
     }

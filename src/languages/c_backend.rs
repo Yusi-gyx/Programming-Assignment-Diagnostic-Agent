@@ -1,6 +1,7 @@
 //! C 语言后端：单文件（Clang/GCC）与 CMake 项目。
 
 use super::{LanguageBackend, ToolchainOverrides};
+use crate::agent::progress::CancelToken;
 use crate::agent::workflow::{
     CompiledSubmission, ExecutionLimits, ProgramInvocation, SubmissionTarget,
 };
@@ -22,6 +23,7 @@ pub struct CBackend {
     limits: ExecutionLimits,
     toolchain: ToolchainOverrides,
     interactive: bool,
+    cancel: Option<CancelToken>,
 }
 
 impl CBackend {
@@ -30,12 +32,14 @@ impl CBackend {
         limits: ExecutionLimits,
         toolchain: &ToolchainOverrides,
         interactive: bool,
+        cancel: Option<CancelToken>,
     ) -> Self {
         Self {
             target,
             limits,
             toolchain: toolchain.clone(),
             interactive,
+            cancel,
         }
     }
 
@@ -46,20 +50,41 @@ impl CBackend {
             self.toolchain.c_std.as_deref(),
             &self.limits,
             self.interactive,
+            self.cancel.as_ref(),
         )
     }
 
     fn cmake(&self) -> CMakeTool {
-        CMakeTool::new()
+        let mut tool = CMakeTool::new()
             .with_interactive(self.interactive)
             .with_timeout(self.limits.compile_timeout_secs)
+            .with_toolchain(
+                Language::C,
+                self.toolchain.cc.as_deref(),
+                self.toolchain.c_std.as_deref(),
+            )
             .with_security(
                 self.limits.sandbox,
                 self.limits.max_output_bytes.saturating_mul(8),
                 self.limits.compile_memory_bytes,
                 None,
-            )
+            );
+        if let Some(cancel) = &self.cancel {
+            tool = tool.with_cancel(cancel.clone());
+        }
+        tool
     }
+}
+
+pub(crate) fn is_header_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "h" | "hh" | "hpp" | "hxx"
+            )
+        })
 }
 
 impl LanguageBackend for CBackend {
@@ -69,10 +94,28 @@ impl LanguageBackend for CBackend {
 
     fn check(&self) -> Result<CompileOutput> {
         match &self.target {
-            SubmissionTarget::SingleFile { path, .. } => self.compiler()?.syntax_check(path),
-            SubmissionTarget::CMakeProject { root, .. } => {
+            SubmissionTarget::SingleFile { path, .. } => {
+                if is_header_file(path) {
+                    self.compiler()?.syntax_check(path)
+                } else {
+                    let artifact_dir = tempfile::tempdir()?;
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let program = artifact_dir.path().join(format!("pada-check-{stem}"));
+                    self.compiler()?.compile_file(path, &program)
+                }
+            }
+            SubmissionTarget::CMakeProject {
+                root,
+                selected_target,
+                ..
+            } => {
                 let build_dir = tempfile::tempdir()?;
-                self.cmake().configure(root, build_dir.path())
+                let cmake = self.cmake();
+                let configure = cmake.configure(root, build_dir.path())?;
+                if !configure.success {
+                    return Ok(configure);
+                }
+                cmake.build(root, build_dir.path(), selected_target.as_deref())
             }
             other => Err(PadaError::Config(format!(
                 "C 后端不支持该提交目标：{other:?}"
@@ -87,9 +130,11 @@ impl LanguageBackend for CBackend {
                 let stem = path.file_stem().unwrap_or_default().to_string_lossy();
                 let program = artifact_dir.path().join(format!("pada-{stem}"));
                 let output = self.compiler()?.compile_file(path, &program)?;
+                let runnable = output.success.then(|| ProgramInvocation::binary(program));
                 Ok(CompiledSubmission {
                     output,
-                    program: Some(ProgramInvocation::binary(program)),
+                    program: runnable,
+                    build_dir: None,
                     keepalive: vec![std::sync::Arc::new(artifact_dir)],
                 })
             }
@@ -99,25 +144,28 @@ impl LanguageBackend for CBackend {
                 ..
             } => {
                 let build_dir = tempfile::tempdir()?;
+                let build_path = build_dir.path().to_path_buf();
                 let cmake = self.cmake();
-                let configure = cmake.configure(root, build_dir.path())?;
+                let configure = cmake.configure(root, &build_path)?;
                 if !configure.success {
                     return Ok(CompiledSubmission {
                         output: configure,
                         program: None,
+                        build_dir: Some(build_path),
                         keepalive: vec![std::sync::Arc::new(build_dir)],
                     });
                 }
-                let build = cmake.build(build_dir.path(), selected_target.as_deref())?;
+                let build = cmake.build(root, &build_path, selected_target.as_deref())?;
                 if !build.success {
                     return Ok(CompiledSubmission {
                         output: build,
                         program: None,
+                        build_dir: Some(build_path),
                         keepalive: vec![std::sync::Arc::new(build_dir)],
                     });
                 }
                 let program = cmake_program(
-                    build_dir.path(),
+                    &build_path,
                     selected_target.as_deref(),
                     root,
                     &build,
@@ -126,6 +174,7 @@ impl LanguageBackend for CBackend {
                 Ok(CompiledSubmission {
                     output: build,
                     program: Some(ProgramInvocation::binary(program)),
+                    build_dir: Some(build_path),
                     keepalive: vec![std::sync::Arc::new(build_dir)],
                 })
             }
@@ -144,14 +193,24 @@ impl LanguageBackend for CBackend {
                 if !configure.success {
                     return Ok(None);
                 }
-                let build = cmake.build(build_dir.path(), None)?;
+                let build = cmake.build(root, build_dir.path(), None)?;
                 if !build.success {
                     return Ok(None);
                 }
-                cmake.ctest(build_dir.path())
+                cmake.ctest(root, build_dir.path())
             }
             _ => Ok(None),
         }
+    }
+
+    fn native_tests_for(&self, compiled: &CompiledSubmission) -> Result<Option<Vec<TestResult>>> {
+        if let SubmissionTarget::CMakeProject { root, .. } = &self.target
+            && let Some(build_dir) = compiled.build_dir.as_deref()
+            && build_dir.is_dir()
+        {
+            return self.cmake().ctest(root, build_dir);
+        }
+        self.native_tests()
     }
 
     fn parse_diagnostics(&self, output: &CompileOutput) -> Vec<CompilerDiagnostic> {

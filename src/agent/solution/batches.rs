@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::llm::{ChatMessage, hint_level_instruction};
+use crate::agent::llm::{ChatMessage, hint_level_instruction_for_language};
 use crate::error::{PadaError, Result};
 use crate::report::TestReportEntry;
 
@@ -40,14 +40,15 @@ impl SolutionHintService {
                     &entry.classified,
                     level,
                 );
-                let key = serde_json::json!(test_hint_messages(
+                let key = serde_json::json!(test_hint_messages_for_language(
                     assignment,
                     &source,
                     &entry.result,
                     &entry.classified,
                     level,
                     &base.content,
-                    profile
+                    profile,
+                    self.language,
                 ))
                 .to_string();
                 if let Some(content) = self.cache.get(&key) {
@@ -67,16 +68,18 @@ impl SolutionHintService {
                     .iter()
                     .map(|(i, _)| (*i, &report.test_entries[*i]))
                     .collect::<Vec<_>>();
-                let messages = batch_messages(assignment, &source, profile, level, &items);
+                let messages =
+                    batch_messages(assignment, &source, profile, level, self.language, &items);
                 eprintln!(
                     "正在生成 Level {} 提示（{} 个失败用例）",
                     hint_level_number(level),
                     chunk.len()
                 );
-                match run_recorded_model_task(
+                match run_recorded_model_task_with_cancel(
                     Arc::clone(model),
                     &messages,
                     interactive,
+                    self.cancel.clone(),
                     ModelTaskKind::HintBatch {
                         level,
                         count: chunk.len(),
@@ -153,6 +156,7 @@ fn batch_messages(
     source: &str,
     profile: &str,
     level: HintLevel,
+    language: Language,
     entries: &[(usize, &TestReportEntry)],
 ) -> Vec<ChatMessage> {
     let items = entries.iter().map(|(index, entry)| serde_json::json!({
@@ -161,8 +165,8 @@ fn batch_messages(
     })).collect::<Vec<_>>();
     vec![
         ChatMessage::system(format!(
-            "你是 Rust 编程导师。不要输出思维链。对每个用例分别生成当前等级的提示，不混淆不同用例的证据。{}\n{}\n只输出 JSON：{{\"hints\":[{{\"index\":原始编号,\"content\":\"Markdown 提示\"}}]}}。必须覆盖全部输入编号且各一次。每项保持简洁。",
-            hint_level_instruction(level),
+            "你是 {language} 编程导师。不要输出思维链。对每个用例分别生成当前等级的提示，不混淆不同用例的证据。{}\n{}\n只输出 JSON：{{\"hints\":[{{\"index\":原始编号,\"content\":\"Markdown 提示\"}}]}}。必须覆盖全部输入编号且各一次。每项保持简洁。",
+            hint_level_instruction_for_language(level, language),
             profile
         )),
         ChatMessage::user(

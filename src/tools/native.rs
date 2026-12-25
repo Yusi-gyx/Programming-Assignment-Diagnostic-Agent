@@ -9,6 +9,7 @@
 //! 分类在 `analysis::classifier`。所有子进程都经过 `tools::process` 的
 //! 超时、取消、输出限制和沙箱层。
 
+use crate::agent::progress::CancelToken;
 use crate::error::{PadaError, Result};
 use crate::language::Language;
 use crate::models::TestResult;
@@ -33,11 +34,18 @@ pub fn detect_native_compiler(language: Language) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// 探测系统是否安装了 CMake。
+pub fn detect_cmake() -> bool {
+    std::process::Command::new("cmake")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
 /// Clang / GCC 编译工具。
 pub struct NativeCompilerTool {
     interactive: bool,
     timeout_secs: Option<u64>,
-    #[allow(dead_code)]
     language: Language,
     compiler: PathBuf,
     standard: Option<String>,
@@ -45,6 +53,7 @@ pub struct NativeCompilerTool {
     max_output_bytes: usize,
     memory_limit_bytes: Option<u64>,
     process_limit: Option<u64>,
+    cancel: Option<CancelToken>,
 }
 
 impl NativeCompilerTool {
@@ -59,7 +68,13 @@ impl NativeCompilerTool {
             max_output_bytes: 8 * DEFAULT_OUTPUT_LIMIT_BYTES,
             memory_limit_bytes: None,
             process_limit: None,
+            cancel: None,
         }
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     /// 按语言探测默认编译器；不可用时返回环境错误。
@@ -119,13 +134,25 @@ impl NativeCompilerTool {
             .unwrap_or_else(|| self.compiler.display().to_string())
     }
 
+    fn language_flag(&self) -> &'static str {
+        match self.language {
+            Language::Cpp => "c++",
+            _ => "c",
+        }
+    }
+
     /// 只做语法检查（`-fsyntax-only`），不产出文件。
+    ///
+    /// 显式传递 `-x c` / `-x c++`，使无扩展名或 `.h` 头文件也能按指定语言检查。
     pub fn syntax_check(&self, source: &Path) -> Result<CompileOutput> {
         if !source.is_file() {
             return Err(PadaError::FileNotFound(source.display().to_string()));
         }
         let mut cmd = std::process::Command::new(&self.compiler);
-        cmd.arg("-fsyntax-only").arg(source);
+        cmd.arg("-fsyntax-only")
+            .arg("-x")
+            .arg(self.language_flag())
+            .arg(source);
         if self.is_clang() {
             cmd.arg("-fno-color-diagnostics");
         }
@@ -136,7 +163,7 @@ impl NativeCompilerTool {
             &mut cmd,
             &[],
             self.command_policy(source.parent()),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         Ok(CompileOutput {
             success: output.status.success(),
@@ -152,7 +179,11 @@ impl NativeCompilerTool {
             return Err(PadaError::FileNotFound(source.display().to_string()));
         }
         let mut cmd = std::process::Command::new(&self.compiler);
-        cmd.arg(source).arg("-o").arg(output);
+        cmd.arg("-x")
+            .arg(self.language_flag())
+            .arg(source)
+            .arg("-o")
+            .arg(output);
         if self.is_clang() {
             cmd.arg("-fno-color-diagnostics");
         }
@@ -163,7 +194,7 @@ impl NativeCompilerTool {
             &mut cmd,
             &[],
             self.command_policy_with_writable(source.parent(), output.parent()),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         Ok(CompileOutput {
             success: run.status.success(),
@@ -192,6 +223,7 @@ impl NativeCompilerTool {
             read_only_paths: read_only.into_iter().map(Path::to_path_buf).collect(),
             writable_paths: writable.into_iter().map(Path::to_path_buf).collect(),
             clear_environment: self.sandbox != SandboxMode::Off,
+            cancel_token: self.cancel.clone(),
         }
     }
 }
@@ -201,10 +233,14 @@ pub struct CMakeTool {
     interactive: bool,
     timeout_secs: Option<u64>,
     cmake: PathBuf,
+    language: Option<Language>,
+    compiler: Option<PathBuf>,
+    standard: Option<String>,
     sandbox: SandboxMode,
     max_output_bytes: usize,
     memory_limit_bytes: Option<u64>,
     process_limit: Option<u64>,
+    cancel: Option<CancelToken>,
 }
 
 impl Default for CMakeTool {
@@ -219,10 +255,14 @@ impl CMakeTool {
             interactive: false,
             timeout_secs: None,
             cmake: PathBuf::from("cmake"),
+            language: None,
+            compiler: None,
+            standard: None,
             sandbox: SandboxMode::Off,
             max_output_bytes: 8 * DEFAULT_OUTPUT_LIMIT_BYTES,
             memory_limit_bytes: None,
             process_limit: None,
+            cancel: None,
         }
     }
 
@@ -233,6 +273,23 @@ impl CMakeTool {
 
     pub fn with_timeout(mut self, secs: u64) -> Self {
         self.timeout_secs = Some(secs);
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    pub fn with_toolchain(
+        mut self,
+        language: Language,
+        compiler: Option<&Path>,
+        standard: Option<&str>,
+    ) -> Self {
+        self.language = Some(language);
+        self.compiler = compiler.map(Path::to_path_buf);
+        self.standard = standard.map(str::to_owned);
         self
     }
 
@@ -250,15 +307,41 @@ impl CMakeTool {
         self
     }
 
+    fn ensure_available(&self) -> Result<()> {
+        if self.cmake == Path::new("cmake") && !detect_cmake() {
+            return Err(PadaError::Config(
+                "未找到 cmake；诊断 C/C++ CMake 项目需要先安装 CMake".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// `cmake -S <root> -B <build_dir>`；返回配置阶段原始输出。
     pub fn configure(&self, root: &Path, build_dir: &Path) -> Result<CompileOutput> {
+        self.ensure_available()?;
         let mut cmd = std::process::Command::new(&self.cmake);
         cmd.args(["-S"]).arg(root).arg("-B").arg(build_dir);
+        if let (Some(language), Some(compiler)) = (self.language, self.compiler.as_deref()) {
+            let var = match language {
+                Language::Cpp => "CMAKE_CXX_COMPILER",
+                _ => "CMAKE_C_COMPILER",
+            };
+            cmd.arg(format!("-D{var}={}", compiler.display()));
+        }
+        if let (Some(language), Some(standard)) = (self.language, self.standard.as_deref())
+            && let Some(numeric) = cmake_standard_value(standard)
+        {
+            let var = match language {
+                Language::Cpp => "CMAKE_CXX_STANDARD",
+                _ => "CMAKE_C_STANDARD",
+            };
+            cmd.arg(format!("-D{var}={numeric}"));
+        }
         let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
             self.command_policy(Some(root), Some(build_dir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         Ok(CompileOutput {
             success: output.status.success(),
@@ -268,8 +351,14 @@ impl CMakeTool {
         })
     }
 
-    /// `cmake --build <build_dir> [--target <target>]`。
-    pub fn build(&self, build_dir: &Path, target: Option<&str>) -> Result<CompileOutput> {
+    /// `cmake --build <build_dir> [--target <target>]`；沙箱内同时挂载源码根目录 `root`。
+    pub fn build(
+        &self,
+        root: &Path,
+        build_dir: &Path,
+        target: Option<&str>,
+    ) -> Result<CompileOutput> {
+        self.ensure_available()?;
         let mut cmd = std::process::Command::new(&self.cmake);
         cmd.args(["--build"]).arg(build_dir);
         if let Some(target) = target {
@@ -278,8 +367,8 @@ impl CMakeTool {
         let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.command_policy(Some(build_dir), Some(build_dir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            self.command_policy(Some(root), Some(build_dir)),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         Ok(CompileOutput {
             success: output.status.success(),
@@ -290,7 +379,8 @@ impl CMakeTool {
     }
 
     /// 运行 CTest 并解析结果；构建目录没有测试时返回 None。
-    pub fn ctest(&self, build_dir: &Path) -> Result<Option<Vec<TestResult>>> {
+    pub fn ctest(&self, root: &Path, build_dir: &Path) -> Result<Option<Vec<TestResult>>> {
+        self.ensure_available()?;
         let mut cmd = std::process::Command::new(&self.cmake);
         cmd.arg("--build")
             .arg(build_dir)
@@ -299,8 +389,8 @@ impl CMakeTool {
         let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.command_policy(Some(build_dir), Some(build_dir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            self.command_policy(Some(root), Some(build_dir)),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let results = parse_ctest_results(&stdout);
@@ -317,8 +407,20 @@ impl CMakeTool {
             read_only_paths: read_only.into_iter().map(Path::to_path_buf).collect(),
             writable_paths: writable.into_iter().map(Path::to_path_buf).collect(),
             clear_environment: self.sandbox != SandboxMode::Off,
+            cancel_token: self.cancel.clone(),
         }
     }
+}
+
+fn cmake_standard_value(standard: &str) -> Option<&str> {
+    let trimmed = standard.trim();
+    let numeric = trimmed
+        .strip_prefix("gnu++")
+        .or_else(|| trimmed.strip_prefix("c++"))
+        .or_else(|| trimmed.strip_prefix("gnu"))
+        .or_else(|| trimmed.strip_prefix('c'))
+        .unwrap_or(trimmed);
+    (!numeric.is_empty() && numeric.chars().all(|c| c.is_ascii_digit())).then_some(numeric)
 }
 
 /// 扫描 CMake 构建目录中的可执行目标；跳过 CMake 内部目录与中间产物。
@@ -378,20 +480,33 @@ pub fn cmake_executables(build_dir: &Path) -> Vec<PathBuf> {
 pub fn parse_ctest_results(output: &str) -> Vec<TestResult> {
     let mut results = Vec::new();
     for line in output.lines() {
-        // 形如 `    1/2 Test #1: sum_tests ...   Passed    0.00 sec`
+        // 形如 `    1/2 Test #1: sum_tests ........................   Passed    0.00 sec`
+        // 或   `    2/2 Test #2: bad_case .........................***Failed    0.01 sec`
         let Some((_, rest)) = line.split_once(" Test #") else {
             continue;
         };
-        let Some((name_part, status_part)) = rest.split_once(':') else {
+        let Some((_, after_id)) = rest.split_once(':') else {
             continue;
         };
-        let name = name_part
-            .rsplit_once(' ')
-            .map(|(_, name)| name)
-            .unwrap_or(name_part)
-            .trim();
-        let passed = status_part.contains("Passed");
-        let failed = status_part.contains("Failed");
+        let after_id = after_id.trim();
+        let (name, tail) = if let Some(dots) = after_id.find("...") {
+            (
+                after_id[..dots].trim(),
+                after_id[dots..].trim_start_matches('.').trim(),
+            )
+        } else if let Some((name, tail)) = after_id.split_once(char::is_whitespace) {
+            (name.trim(), tail.trim())
+        } else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let status_token = tail.split_whitespace().next().unwrap_or("");
+        let passed = status_token == "Passed";
+        let failed = status_token.contains("Failed")
+            || status_token.contains("Timeout")
+            || status_token.starts_with("***");
         if !passed && !failed {
             continue;
         }
@@ -401,10 +516,10 @@ pub fn parse_ctest_results(output: &str) -> Vec<TestResult> {
             actual_output: if passed {
                 "Passed".into()
             } else {
-                "Failed".into()
+                status_token.trim_start_matches('*').to_owned()
             },
             expected_output: "Passed".into(),
-            runtime_error: (!passed).then(|| status_part.trim().to_owned()),
+            runtime_error: (!passed).then(|| tail.to_owned()),
         });
     }
     results
@@ -412,3 +527,23 @@ pub fn parse_ctest_results(output: &str) -> Vec<TestResult> {
 
 // CompileOutput 在 tools::compiler 定义；此处复用同一类型避免重复。
 pub use super::compiler::CompileOutput;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ctest_names_and_statuses_without_confusing_name_for_status() {
+        let output = "\
+    1/2 Test #1: sum_tests ........................   Passed    0.00 sec
+    2/2 Test #2: test_passed_case .................***Failed    0.01 sec
+";
+        let results = parse_ctest_results(output);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].name, "ctest::sum_tests");
+        assert!(results[0].passed);
+        assert_eq!(results[1].name, "ctest::test_passed_case");
+        assert!(!results[1].passed);
+        assert!(results[1].runtime_error.is_some());
+    }
+}

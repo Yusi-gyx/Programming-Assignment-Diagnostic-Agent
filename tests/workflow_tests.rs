@@ -60,7 +60,10 @@ fn engine_builds_compile_report_and_verifies_deterministically() {
     let compiled = engine.compile(false).unwrap();
     let analysis = engine.analyze_compile(&compiled.output).unwrap();
     let report = engine.build_compile_report(&analysis, HintLevel::Category);
-    assert!(report.to_text().contains("E0382"));
+    // 默认逐级隐藏模式下 Level 1 不提前泄露错误码，完整证据文本中保留 E0382
+    assert!(report.to_text().contains("[编译错误]"));
+    assert!(!report.to_text().contains("E0382"));
+    assert!(report.to_full_text().contains("E0382"));
 
     let outcomes = engine
         .verify(

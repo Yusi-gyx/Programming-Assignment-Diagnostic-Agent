@@ -195,10 +195,23 @@ fn split_at_next_heading(after: &str) -> (&str, &str) {
 
 fn extract_attr(tag: &str, name: &str) -> Option<String> {
     let pattern = format!("{name}=\"");
-    let start = tag.find(&pattern)? + pattern.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_owned())
+    let mut search_from = 0;
+    while let Some(offset) = tag[search_from..].find(&pattern) {
+        let pos = search_from + offset;
+        let boundary_ok = pos == 0
+            || tag[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        if boundary_ok {
+            let start = pos + pattern.len();
+            let rest = &tag[start..];
+            let end = rest.find('"')?;
+            return Some(rest[..end].to_owned());
+        }
+        search_from = pos + 1;
+    }
+    None
 }
 
 /// 去除 HTML 标签、还原常见实体并压缩空白。
@@ -233,9 +246,10 @@ pub fn chunk_error_code_page(
 }
 
 pub fn strip_html(html: &str) -> String {
-    let mut text = String::with_capacity(html.len());
+    let without_blocks = strip_element_block(&strip_element_block(html, "script"), "style");
+    let mut text = String::with_capacity(without_blocks.len());
     let mut in_tag = false;
-    for ch in html.chars() {
+    for ch in without_blocks.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => in_tag = false,
@@ -245,6 +259,38 @@ pub fn strip_html(html: &str) -> String {
     }
     text = unescape_entities(&text);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_element_block(html: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0;
+    while let Some(rel_start) = lower[cursor..].find(&open) {
+        let start = cursor + rel_start;
+        let next_byte = lower.as_bytes().get(start + open.len()).copied();
+        let is_tag_boundary = matches!(
+            next_byte,
+            None | Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+        );
+        if !is_tag_boundary {
+            out.push_str(&html[cursor..start + open.len()]);
+            cursor = start + open.len();
+            continue;
+        }
+        out.push_str(&html[cursor..start]);
+        if let Some(rel_end) = lower[start..].find(&close) {
+            cursor = start + rel_end + close.len();
+        } else {
+            cursor = html.len();
+            break;
+        }
+    }
+    if cursor < html.len() {
+        out.push_str(&html[cursor..]);
+    }
+    out
 }
 
 fn unescape_entities(text: &str) -> String {
@@ -322,6 +368,19 @@ mod tests {
     #[test]
     fn unescapes_entities_and_strips_tags() {
         assert_eq!(strip_html("<p>a &amp; b &lt;c&gt;</p>"), "a & b <c>");
+    }
+
+    #[test]
+    fn strips_script_and_style_bodies_and_ignores_data_id() {
+        assert_eq!(
+            strip_html("<style>.a{color:red}</style><p>Hello</p><script>alert('x')</script>"),
+            "Hello"
+        );
+        assert_eq!(
+            extract_attr("<h2 data-id=\"wrong\" id=\"right\">", "id").as_deref(),
+            Some("right")
+        );
+        assert_eq!(extract_attr("<h2 data-id=\"wrong\">", "id"), None);
     }
 
     #[test]

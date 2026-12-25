@@ -256,7 +256,15 @@ impl TestGenerator {
 
     /// 获取 LLM 响应（不解析），供调用方自行处理或调试。
     pub fn generate_raw(&self, assignment: &Assignment) -> Result<LlmResponse> {
-        let messages = build_prompt(assignment);
+        self.generate_raw_for_language(assignment, crate::language::Language::Rust)
+    }
+
+    pub fn generate_raw_for_language(
+        &self,
+        assignment: &Assignment,
+        language: crate::language::Language,
+    ) -> Result<LlmResponse> {
+        let messages = build_prompt_for_language(assignment, language);
         self.client.chat_for_task(
             &messages,
             ModelTaskKind::TestGeneration,
@@ -270,8 +278,21 @@ impl TestGenerator {
         assignment: &Assignment,
         profile_summary: &str,
     ) -> Result<LlmResponse> {
+        self.generate_raw_with_profile_for_language(
+            assignment,
+            profile_summary,
+            crate::language::Language::Rust,
+        )
+    }
+
+    pub fn generate_raw_with_profile_for_language(
+        &self,
+        assignment: &Assignment,
+        profile_summary: &str,
+        language: crate::language::Language,
+    ) -> Result<LlmResponse> {
         self.client.chat_for_task(
-            &build_prompt_with_profile(assignment, profile_summary),
+            &build_prompt_with_profile_for_language(assignment, profile_summary, language),
             ModelTaskKind::TestGeneration,
             &std::sync::atomic::AtomicBool::new(false),
             &mut |_| {},

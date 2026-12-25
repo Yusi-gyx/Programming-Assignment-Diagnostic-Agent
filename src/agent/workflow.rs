@@ -3,6 +3,7 @@
 //! 引擎本身是语言无关的；语言特有逻辑委托给 [`crate::languages`] 中
 //! 对应的 [`LanguageBackend`](crate::languages::LanguageBackend)。
 
+use crate::agent::progress::CancelToken;
 use crate::analysis::classifier::classify_compile_diagnostics;
 use crate::analysis::error_parser::{CompilerDiagnostic, Severity};
 use crate::analysis::hint::generate_compile_hint;
@@ -86,7 +87,10 @@ impl SubmissionTarget {
             }
             (None, Some(root)) => {
                 let root = if root.is_file() {
-                    root.parent().unwrap_or(root)
+                    match root.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => parent,
+                        _ => Path::new("."),
+                    }
                 } else {
                     root
                 };
@@ -108,6 +112,13 @@ impl SubmissionTarget {
             return Err(PadaError::FileNotFound(root.display().to_string()));
         }
         if root.join("Cargo.toml").is_file() {
+            if let Some(language) = language
+                && language != Language::Rust
+            {
+                return Err(PadaError::Config(format!(
+                    "Cargo 项目仅支持 Rust，与指定的 --language {language} 不一致"
+                )));
+            }
             return Ok(Self::CargoProject {
                 root: root.to_path_buf(),
                 selected_bin: target.map(str::to_owned),
@@ -130,6 +141,15 @@ impl SubmissionTarget {
                 root: root.to_path_buf(),
                 selected_target: target.map(str::to_owned),
             });
+        }
+        if let Some(language) = language
+            && language != Language::Python
+        {
+            return Err(PadaError::Config(format!(
+                "目录 {} 未找到 {} 项目清单（Cargo.toml / CMakeLists.txt）；请检查目录或改用 --code 传入单文件",
+                root.display(),
+                language
+            )));
         }
         // Python 项目：显式入口文件
         let entry = entry.ok_or_else(|| {
@@ -236,6 +256,8 @@ impl ProgramInvocation {
 pub struct CompiledSubmission {
     pub output: CompileOutput,
     pub program: Option<ProgramInvocation>,
+    /// CMake 项目构建目录，供 `native_tests_for` 复用避免二次构建。
+    pub(crate) build_dir: Option<PathBuf>,
     /// 保证临时产物在调用方使用期间仍存在（RAII 字段，不直接读取）。
     #[allow(dead_code)]
     pub(crate) keepalive: Vec<std::sync::Arc<tempfile::TempDir>>,
@@ -264,6 +286,7 @@ pub struct TestExecution {
 pub struct DiagnosticEngine {
     request: DiagnosisRequest,
     interactive: bool,
+    cancel: Option<CancelToken>,
     backend: Box<dyn crate::languages::LanguageBackend>,
 }
 
@@ -271,29 +294,48 @@ impl DiagnosticEngine {
     /// 构造诊断引擎；工具链不可用时返回环境错误。
     pub fn try_new(request: DiagnosisRequest) -> Result<Self> {
         let interactive = std::io::stdin().is_terminal();
-        let backend = crate::languages::backend_for(&request, interactive)?;
+        let backend = crate::languages::backend_for_with_cancel(&request, interactive, None)?;
         Ok(Self {
             request,
             interactive,
+            cancel: None,
             backend,
         })
     }
 
     pub fn new(request: DiagnosisRequest) -> Self {
         let interactive = std::io::stdin().is_terminal();
-        let backend = crate::languages::backend_for(&request, interactive)
+        let backend = crate::languages::backend_for_with_cancel(&request, interactive, None)
             .expect("语言后端构造失败在 try_new 中以错误返回");
         Self {
             request,
             interactive,
+            cancel: None,
             backend,
         }
     }
 
     pub fn with_interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
-        let backend = crate::languages::backend_for(&self.request, interactive)
-            .expect("语言后端构造失败在 try_new 中以错误返回");
+        let backend = crate::languages::backend_for_with_cancel(
+            &self.request,
+            interactive,
+            self.cancel.clone(),
+        )
+        .expect("语言后端构造失败在 try_new 中以错误返回");
+        self.backend = backend;
+        self
+    }
+
+    /// 绑定协作式取消令牌（用于 Web SSE 带外取消与 CLI 统一取消）。
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel.clone());
+        let backend = crate::languages::backend_for_with_cancel(
+            &self.request,
+            self.interactive,
+            Some(cancel),
+        )
+        .expect("语言后端构造失败在 try_new 中以错误返回");
         self.backend = backend;
         self
     }
@@ -318,6 +360,7 @@ impl DiagnosticEngine {
             Ok(CompiledSubmission {
                 output: self.backend.check()?,
                 program: None,
+                build_dir: None,
                 keepalive: Vec::new(),
             })
         }
@@ -341,13 +384,18 @@ impl DiagnosticEngine {
             }
             _ => return self.compile(needs_binary),
         }
-        let backend = crate::languages::backend_for(&request, self.interactive)?;
+        let backend = crate::languages::backend_for_with_cancel(
+            &request,
+            self.interactive,
+            self.cancel.clone(),
+        )?;
         if needs_binary {
             backend.build()
         } else {
             Ok(CompiledSubmission {
                 output: backend.check()?,
                 program: None,
+                build_dir: None,
                 keepalive: Vec::new(),
             })
         }
@@ -413,7 +461,7 @@ impl DiagnosticEngine {
         let mut results = Vec::new();
         let mut native_total = 0;
         let mut native_passed = 0;
-        if let Some(native) = self.backend.native_tests()? {
+        if let Some(native) = self.backend.native_tests_for(compiled)? {
             native_total = native.len();
             native_passed = native.iter().filter(|result| result.passed).count();
             results.extend(native);
@@ -438,6 +486,9 @@ impl DiagnosticEngine {
                 limits.run_memory_bytes,
                 limits.process_limit,
             );
+        if let Some(cancel) = &self.cancel {
+            runner = runner.with_cancel(cancel.clone());
+        }
         if let Some(workdir) = self.backend.workdir() {
             runner = runner.with_workdir(workdir);
         }

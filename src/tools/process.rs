@@ -1,4 +1,5 @@
 //! 统一的受控子进程执行：持续排空管道、限制资源，并按策略启用 Linux 沙箱。
+use crate::agent::progress::CancelToken;
 use crate::error::{PadaError, Result};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -56,6 +57,7 @@ pub struct CommandPolicy {
     pub read_only_paths: Vec<PathBuf>,
     pub writable_paths: Vec<PathBuf>,
     pub clear_environment: bool,
+    pub cancel_token: Option<CancelToken>,
 }
 
 impl Default for CommandPolicy {
@@ -69,6 +71,7 @@ impl Default for CommandPolicy {
             read_only_paths: Vec::new(),
             writable_paths: Vec::new(),
             clear_environment: false,
+            cancel_token: None,
         }
     }
 }
@@ -167,7 +170,12 @@ pub fn run_command_with_policy(
     policy: CommandPolicy,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Output> {
-    if cancelled() {
+    if policy
+        .cancel_token
+        .as_ref()
+        .is_some_and(CancelToken::is_cancelled)
+        || cancelled()
+    {
         return Err(PadaError::Cancelled);
     }
     let spec = CommandSpec::capture(command);
@@ -240,7 +248,12 @@ fn run_prepared_command(
     let err = std::thread::spawn(move || read_bounded(&mut stderr, output_limit));
     let started = Instant::now();
     let result = loop {
-        if cancelled() {
+        if policy
+            .cancel_token
+            .as_ref()
+            .is_some_and(CancelToken::is_cancelled)
+            || cancelled()
+        {
             break Err(PadaError::Cancelled);
         }
         if policy
@@ -378,7 +391,8 @@ fn bubblewrap_command(spec: &CommandSpec, policy: &CommandPolicy) -> Result<Opti
             "/tmp/pada-home",
         ]);
         if let Some(dir) = &spec.current_dir {
-            command.arg("--chdir").arg(dir);
+            let resolved = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            command.arg("--chdir").arg(resolved);
         }
         command.arg("--").arg(&spec.program).args(&spec.args);
         if policy.clear_environment {
@@ -402,7 +416,14 @@ fn bubblewrap_command(spec: &CommandSpec, policy: &CommandPolicy) -> Result<Opti
 fn normalized_existing_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = paths
         .iter()
-        .filter(|path| path.exists())
+        .filter_map(|path| {
+            let candidate = if path.as_os_str().is_empty() {
+                std::env::current_dir().ok()?
+            } else {
+                path.clone()
+            };
+            candidate.exists().then_some(candidate)
+        })
         .filter_map(|path| path.canonicalize().ok())
         .collect::<Vec<_>>();
     paths.sort();
@@ -529,9 +550,18 @@ fn current_user_task_count() -> u64 {
 
 #[cfg(target_os = "linux")]
 fn set_limit(resource: libc::__rlimit_resource_t, value: u64) -> std::io::Result<()> {
-    let limit = libc::rlimit {
+    let mut current = libc::rlimit {
         rlim_cur: value,
         rlim_max: value,
+    };
+    let clamped = if unsafe { libc::getrlimit(resource, &mut current) } == 0 {
+        value.min(current.rlim_max)
+    } else {
+        value
+    };
+    let limit = libc::rlimit {
+        rlim_cur: clamped,
+        rlim_max: clamped,
     };
     if unsafe { libc::setrlimit(resource, &limit) } == 0 {
         Ok(())

@@ -1,6 +1,7 @@
 //! Rust 语言后端：复用并迁移现有 rustc / Cargo 能力。
 
 use super::LanguageBackend;
+use crate::agent::progress::CancelToken;
 use crate::agent::workflow::{
     CompiledSubmission, ExecutionLimits, ProgramInvocation, SubmissionTarget,
 };
@@ -17,19 +18,26 @@ pub struct RustBackend {
     target: SubmissionTarget,
     limits: ExecutionLimits,
     interactive: bool,
+    cancel: Option<CancelToken>,
 }
 
 impl RustBackend {
-    pub fn new(target: SubmissionTarget, limits: ExecutionLimits, interactive: bool) -> Self {
+    pub fn new(
+        target: SubmissionTarget,
+        limits: ExecutionLimits,
+        interactive: bool,
+        cancel: Option<CancelToken>,
+    ) -> Self {
         Self {
             target,
             limits,
             interactive,
+            cancel,
         }
     }
 
     fn compiler(&self) -> CompilerTool {
-        CompilerTool::new()
+        let mut tool = CompilerTool::new()
             .with_interactive(self.interactive)
             .with_timeout(self.limits.compile_timeout_secs)
             .with_security(
@@ -39,7 +47,11 @@ impl RustBackend {
                 // RLIMIT_NPROC 按真实用户而不是按进程树计数，会使并行诊断互相干扰。
                 // 编译阶段依靠沙箱 PID 隔离、内存和墙钟限制；进程额度仅用于学生程序。
                 None,
-            )
+            );
+        if let Some(cancel) = &self.cancel {
+            tool = tool.with_cancel(cancel.clone());
+        }
+        tool
     }
 }
 
@@ -67,9 +79,11 @@ impl LanguageBackend for RustBackend {
                 let stem = path.file_stem().unwrap_or_default().to_string_lossy();
                 let program = artifact_dir.path().join(format!("pada-{stem}"));
                 let output = self.compiler().compile_file(path, Some(&program))?;
+                let runnable = output.success.then(|| ProgramInvocation::binary(program));
                 Ok(CompiledSubmission {
                     output,
-                    program: Some(ProgramInvocation::binary(program)),
+                    program: runnable,
+                    build_dir: None,
                     keepalive: vec![std::sync::Arc::new(artifact_dir)],
                 })
             }
@@ -81,6 +95,7 @@ impl LanguageBackend for RustBackend {
                     return Ok(CompiledSubmission {
                         output: built.compile.clone(),
                         program: None,
+                        build_dir: None,
                         keepalive: target_dir
                             .map(|dir| vec![std::sync::Arc::new(dir)])
                             .unwrap_or_default(),
@@ -107,6 +122,7 @@ impl LanguageBackend for RustBackend {
                 Ok(CompiledSubmission {
                     output: built.compile.clone(),
                     program: Some(ProgramInvocation::binary(program)),
+                    build_dir: None,
                     keepalive: target_dir
                         .map(|dir| vec![std::sync::Arc::new(dir)])
                         .unwrap_or_default(),

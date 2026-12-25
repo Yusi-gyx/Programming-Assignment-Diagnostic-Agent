@@ -201,7 +201,7 @@ pub fn compile_hint_messages_with_policy(
     let mut messages = vec![
         ChatMessage::system(format!(
             "你是 {language} 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}\n{}",
-            hint_level_instruction(level),
+            hint_level_instruction_for_language(level, language),
             location_contract,
             profile_summary
         )),
@@ -246,23 +246,27 @@ pub fn compile_hint_messages_with_policy(
 }
 
 /// 校验模型输出中的 URL 引用只来自允许列表；返回被移除的非法引用数。
-/// 不修改原文中的其他内容（链接本身由调用方决定是否展示）。
+/// 自动剥离 URL 尾随标点（`.`、`。`、`` ` ``、`>` 等），避免误杀合法官方链接。
 pub fn validate_model_citations(content: &str, allowed: &[String]) -> usize {
     let mut removed = 0;
     for (start, _) in content
         .match_indices("https://")
         .chain(content.match_indices("http://"))
     {
-        let url: String = content[start..]
+        let raw: String = content[start..]
             .chars()
             .take_while(|c| {
-                !c.is_whitespace() && !matches!(c, '）' | ')' | '】' | ']' | '"' | '\'' | '<')
+                !c.is_whitespace()
+                    && !matches!(c, '）' | ')' | '】' | ']' | '"' | '\'' | '<' | '>' | '`')
             })
             .collect();
+        let url = raw.trim_end_matches([
+            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？',
+        ]);
         if url.is_empty() {
             continue;
         }
-        if !allowed.iter().any(|candidate| candidate == &url) {
+        if !allowed.iter().any(|candidate| candidate == url) {
             removed += 1;
         }
     }
@@ -279,21 +283,44 @@ pub fn test_hint_messages(
     deterministic_hint: &str,
     profile_summary: &str,
 ) -> Vec<ChatMessage> {
+    let language = classified
+        .knowledge_points
+        .first()
+        .map(|point| point.language())
+        .unwrap_or_default();
+    test_hint_messages_for_language(
+        assignment,
+        source_context,
+        result,
+        classified,
+        level,
+        deterministic_hint,
+        profile_summary,
+        language,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn test_hint_messages_for_language(
+    assignment: &Assignment,
+    source_context: &str,
+    result: &TestResult,
+    classified: &Diagnostic,
+    level: HintLevel,
+    deterministic_hint: &str,
+    profile_summary: &str,
+    language: crate::language::Language,
+) -> Vec<ChatMessage> {
     let points = classified
         .knowledge_points
         .iter()
         .map(|point| knowledge_point_text(point))
         .collect::<Vec<_>>()
         .join("、");
-    let language = classified
-        .knowledge_points
-        .first()
-        .map(|point| point.language())
-        .unwrap_or_default();
-    let messages = vec![
+    vec![
         ChatMessage::system(format!(
             "你是 {language} 编程导师，必须遵守分层教学，不得越级直接给出作业答案。不要输出思维链或 <think> 标签。{}\n{}",
-            hint_level_instruction(level),
+            hint_level_instruction_for_language(level, language),
             profile_summary
         )),
         ChatMessage::user(format!(
@@ -312,8 +339,7 @@ pub fn test_hint_messages(
             },
             deterministic_hint,
         )),
-    ];
-    messages
+    ]
 }
 
 /// 保留旧调用入口：构造 Level 5 编译错误请求。
@@ -358,18 +384,21 @@ pub fn test_solution_messages(
     )
 }
 
-pub(crate) fn hint_level_instruction(level: HintLevel) -> &'static str {
+pub(crate) fn hint_level_instruction_for_language(
+    level: HintLevel,
+    language: crate::language::Language,
+) -> String {
     match level {
-        HintLevel::Concept => {
-            "当前是 Level 3（相关知识点）。严格使用 Markdown 的“### 知识点说明”“### 通用示例”“### 自检问题”三节。解释诊断中已有知识点，并给一个与本题变量、数据和业务场景不同的最小 Rust 示例。示例只演示概念，不分析用户代码的具体改法，不给本题答案。"
-        }
+        HintLevel::Concept => format!(
+            "当前是 Level 3（相关知识点）。严格使用 Markdown 的“### 知识点说明”“### 通用示例”“### 自检问题”三节。解释诊断中已有知识点，并给一个与本题变量、数据和业务场景不同的最小 {language} 示例。示例只演示概念，不分析用户代码的具体改法，不给本题答案。"
+        ),
         HintLevel::Direction => {
-            "当前是 Level 4（修改方向）。严格使用 Markdown 的“### 错误锚点”“### 位置与原因”“### 修改方向”“### 自检问题”四节。错误锚点应是编译器位置 ID 或失败用例；如果输入含位置 ID，先引用它，再区分该位置是根因还是症状。只能引用诊断或失败用例证据中已给出的位置、函数和表达式；没有证据时必须说明无法进一步定位，不得猜测其他函数。不得生成用户提交的完整修正版，不得直接给出本题答案。"
+            "当前是 Level 4（修改方向）。严格使用 Markdown 的“### 错误锚点”“### 位置与原因”“### 修改方向”“### 自检问题”四节。错误锚点应是编译器位置 ID 或失败用例；如果输入含位置 ID，先引用它，再区分该位置是根因还是症状。只能引用诊断或失败用例证据中已给出的位置、函数和表达式；没有证据时必须说明无法进一步定位，不得猜测其他函数。不得生成用户提交的完整修正版，不得直接给出本题答案。".into()
         }
         HintLevel::Solution => {
-            "当前是 Level 5（参考方案）。严格使用 Markdown 的“### 问题原因”“### 修改步骤”“### 关键代码片段”“### 自检”四节。给出可操作的参考方案，但只展示与错误有关的最小代码片段，避免重写无关代码。"
+            "当前是 Level 5（参考方案）。严格使用 Markdown 的“### 问题原因”“### 修改步骤”“### 关键代码片段”“### 自检”四节。给出可操作的参考方案，但只展示与错误有关的最小代码片段，避免重写无关代码。".into()
         }
-        _ => "只解释当前诊断信息，不提供完整答案。",
+        _ => "只解释当前诊断信息，不提供完整答案。".into(),
     }
 }
 
@@ -488,6 +517,15 @@ pub fn concept_hint_messages(classified: &Diagnostic, profile_summary: &str) -> 
         .first()
         .map(|point| point.language())
         .unwrap_or_default();
+    concept_hint_messages_with_references(classified, profile_summary, &[], language)
+}
+
+pub fn concept_hint_messages_with_references(
+    classified: &Diagnostic,
+    profile_summary: &str,
+    references: &[String],
+    language: crate::language::Language,
+) -> Vec<ChatMessage> {
     let mut points = classified
         .knowledge_points
         .iter()
@@ -495,17 +533,24 @@ pub fn concept_hint_messages(classified: &Diagnostic, profile_summary: &str) -> 
         .collect::<Vec<_>>();
     points.sort_unstable();
     points.dedup();
-    vec![
+    let mut messages = vec![
         ChatMessage::system(format!(
             "你是 {language} 编程导师。不要输出思维链或 <think> 标签。{}\n{}",
-            hint_level_instruction(HintLevel::Concept),
+            hint_level_instruction_for_language(HintLevel::Concept, language),
             profile_summary
         )),
         ChatMessage::user(format!(
             "解释以下已由诊断确定的知识点：{}。只给通用概念、最小示例和自检问题，不推断具体提交的修改方案。",
             points.join("、")
         )),
-    ]
+    ];
+    if !references.is_empty() {
+        messages.push(ChatMessage::system(format!(
+            "可参考的官方资料来源（只允许引用下列 URL，禁止编造其他链接）：\n{}",
+            references.join("\n")
+        )));
+    }
+    messages
 }
 
 // ============================================================
@@ -848,6 +893,11 @@ impl LlmClient {
         };
         if cancelled.load(Ordering::Acquire) {
             return Err(PadaError::Llm("模型生成已取消".into()));
+        }
+        let trailing = visible.finish();
+        if !trailing.is_empty() {
+            ttft.get_or_insert(api_started.elapsed().as_millis() as u64);
+            on_chunk(&trailing);
         }
         if let Ok(response) = &mut result {
             response.timings = CallTimings {
@@ -1253,6 +1303,16 @@ impl StreamText {
             }
             self.pending.drain(..end);
             return visible;
+        }
+    }
+
+    /// 流结束时冲刷未构成 `<think>` 起始标签的残留字符。
+    pub fn finish(&mut self) -> String {
+        if self.thinking {
+            self.pending.clear();
+            String::new()
+        } else {
+            std::mem::take(&mut self.pending)
         }
     }
 }

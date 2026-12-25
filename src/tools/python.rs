@@ -3,12 +3,13 @@
 //! 所有子进程都经过 `tools::process` 的超时、取消、输出限制和沙箱层。
 //! 语法检查在临时目录中的副本上进行，避免 `__pycache__` 污染学生目录。
 
+use crate::agent::progress::CancelToken;
 use crate::error::{PadaError, Result};
 use crate::tools::compiler::CompileOutput;
 use crate::tools::process::{CommandPolicy, DEFAULT_OUTPUT_LIMIT_BYTES, SandboxMode};
 use std::path::{Path, PathBuf};
 
-/// 探测系统中的 Python 解释器；默认 `python3`，退回 `python`。
+/// 探测系统中的 Python 3 解释器；默认 `python3`，退回 `python` 并验证主版本为 3。
 pub fn detect_python_interpreter() -> Option<PathBuf> {
     ["python3", "python"]
         .iter()
@@ -16,7 +17,11 @@ pub fn detect_python_interpreter() -> Option<PathBuf> {
             std::process::Command::new(candidate)
                 .arg("--version")
                 .output()
-                .is_ok_and(|output| output.status.success())
+                .is_ok_and(|output| {
+                    output.status.success()
+                        && (String::from_utf8_lossy(&output.stdout).contains("Python 3.")
+                            || String::from_utf8_lossy(&output.stderr).contains("Python 3."))
+                })
         })
         .map(PathBuf::from)
 }
@@ -30,6 +35,7 @@ pub struct PythonTool {
     max_output_bytes: usize,
     memory_limit_bytes: Option<u64>,
     process_limit: Option<u64>,
+    cancel: Option<CancelToken>,
 }
 
 impl PythonTool {
@@ -42,7 +48,13 @@ impl PythonTool {
             max_output_bytes: 8 * DEFAULT_OUTPUT_LIMIT_BYTES,
             memory_limit_bytes: None,
             process_limit: None,
+            cancel: None,
         }
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     /// 探测默认解释器；不可用时返回环境错误。
@@ -106,7 +118,7 @@ impl PythonTool {
             &mut cmd,
             &[],
             self.command_policy_writable(scratch.path()),
-            || self.interactive && super::process::terminal_cancelled(),
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         // py_compile 报告的是临时副本路径；换回学生源文件名，保证诊断位置可理解。
@@ -122,10 +134,38 @@ impl PythonTool {
         })
     }
 
+    /// 批量检查项目内多个 Python 文件语法，汇总全部失败输出。
+    pub fn syntax_check_many(&self, files: &[PathBuf]) -> Result<CompileOutput> {
+        let mut all_stdout = Vec::new();
+        let mut all_stderr = Vec::new();
+        let mut success = true;
+        let mut exit_code = Some(0);
+        for file in files {
+            let output = self.syntax_check(file)?;
+            if !output.stdout.trim().is_empty() {
+                all_stdout.push(output.stdout);
+            }
+            if !output.stderr.trim().is_empty() {
+                all_stderr.push(output.stderr);
+            }
+            if !output.success {
+                success = false;
+                exit_code = output.exit_code.or(Some(1));
+            }
+        }
+        Ok(CompileOutput {
+            success,
+            stdout: all_stdout.join("\n"),
+            stderr: all_stderr.join("\n"),
+            exit_code,
+        })
+    }
+
     /// 检测 pytest 是否可用（在 `workdir` 下运行，尊重项目本地环境）。
     pub fn pytest_available(&self, workdir: &Path) -> bool {
         let mut cmd = std::process::Command::new(&self.interpreter);
-        cmd.args(["-m", "pytest", "--version"]).current_dir(workdir);
+        cmd.args(["-B", "-m", "pytest", "--version"])
+            .current_dir(workdir);
         let Ok(output) = crate::tools::process::run_command_with_policy(
             &mut cmd,
             &[],
@@ -138,6 +178,7 @@ impl PythonTool {
                 read_only_paths: vec![workdir.to_path_buf()],
                 writable_paths: Vec::new(),
                 clear_environment: self.sandbox != SandboxMode::Off,
+                cancel_token: self.cancel.clone(),
             },
             || false,
         ) else {
@@ -147,15 +188,30 @@ impl PythonTool {
     }
 
     /// 运行 pytest 并把逐项结果归一化为 [`TestResult`]。
+    ///
+    /// 通过 `-B` 与临时 `cache_dir` 避免污染学生项目目录，并兼容只读沙箱挂载。
     pub fn run_pytest(&self, workdir: &Path) -> Result<Vec<crate::models::TestResult>> {
+        let cache_dir = tempfile::tempdir()?;
         let mut cmd = std::process::Command::new(&self.interpreter);
-        cmd.args(["-m", "pytest", "--tb=no", "-q", "-rA"])
+        cmd.args(["-B", "-m", "pytest", "--tb=no", "-q", "-rA"])
+            .arg("-o")
+            .arg(format!("cache_dir={}", cache_dir.path().display()))
             .current_dir(workdir);
         let output = super::process::run_command_with_policy(
             &mut cmd,
             &[],
-            self.command_policy(Some(workdir)),
-            || self.interactive && super::process::terminal_cancelled(),
+            CommandPolicy {
+                timeout: self.timeout_secs.map(std::time::Duration::from_secs),
+                max_output_bytes: self.max_output_bytes,
+                memory_limit_bytes: self.memory_limit_bytes,
+                process_limit: self.process_limit,
+                sandbox: self.sandbox,
+                read_only_paths: vec![workdir.to_path_buf()],
+                writable_paths: vec![cache_dir.path().to_path_buf()],
+                clear_environment: self.sandbox != SandboxMode::Off,
+                cancel_token: self.cancel.clone(),
+            },
+            || self.cancel.is_none() && self.interactive && super::process::terminal_cancelled(),
         )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -177,19 +233,6 @@ impl PythonTool {
         Ok(results)
     }
 
-    fn command_policy(&self, read_only: Option<&Path>) -> CommandPolicy {
-        CommandPolicy {
-            timeout: self.timeout_secs.map(std::time::Duration::from_secs),
-            max_output_bytes: self.max_output_bytes,
-            memory_limit_bytes: self.memory_limit_bytes,
-            process_limit: self.process_limit,
-            sandbox: self.sandbox,
-            read_only_paths: read_only.into_iter().map(Path::to_path_buf).collect(),
-            writable_paths: Vec::new(),
-            clear_environment: self.sandbox != SandboxMode::Off,
-        }
-    }
-
     /// 语法检查的临时目录需要可写（py_compile 产出 `__pycache__`）。
     fn command_policy_writable(&self, writable: &Path) -> CommandPolicy {
         CommandPolicy {
@@ -201,6 +244,7 @@ impl PythonTool {
             read_only_paths: Vec::new(),
             writable_paths: vec![writable.to_path_buf()],
             clear_environment: self.sandbox != SandboxMode::Off,
+            cancel_token: self.cancel.clone(),
         }
     }
 }

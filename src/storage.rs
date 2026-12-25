@@ -25,8 +25,16 @@ impl DataStore {
     /// 优先级：CLI `--data-dir` > `PADA_HOME` > `~/.pada` > 当前目录 `.pada`。
     pub fn discover(cli_root: Option<PathBuf>) -> Result<Self> {
         let root = cli_root
-            .or_else(|| std::env::var_os("PADA_HOME").map(PathBuf::from))
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pada")))
+            .or_else(|| {
+                std::env::var_os("PADA_HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".pada"))
+            })
             .unwrap_or(std::env::current_dir()?.join(".pada"));
         let root = if root.is_absolute() {
             root
@@ -64,6 +72,22 @@ impl DataStore {
         self.root.join("usage").join("history.json")
     }
 
+    pub fn kb_dir(&self) -> PathBuf {
+        self.root.join("kb")
+    }
+
+    pub fn notebook_path(&self) -> PathBuf {
+        self.root.join("notebook").join("entries.json")
+    }
+
+    pub fn practice_dir(&self) -> PathBuf {
+        self.root.join("practice")
+    }
+
+    pub fn active_practice_dir(&self) -> PathBuf {
+        self.practice_dir().join("active")
+    }
+
     /// 显式配置优先；未指定时自动使用统一数据目录中的配置。
     pub fn resolve_config_path(&self, explicit: Option<&Path>) -> Option<PathBuf> {
         explicit.map(Path::to_path_buf).or_else(|| {
@@ -89,8 +113,7 @@ impl DataStore {
 
     pub fn save_report(&self, requested: &Path, markdown: &str) -> Result<PathBuf> {
         let path = self.report_path(requested);
-        create_parent(&path)?;
-        std::fs::write(&path, markdown)
+        atomic_write(&path, markdown.as_bytes())
             .map_err(|e| PadaError::Config(format!("写入报告失败: {e}")))?;
         Ok(path)
     }
@@ -159,6 +182,85 @@ fn create_parent(path: &Path) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| PadaError::Config("存储路径缺少父目录".into()))?;
+    if parent.as_os_str().is_empty() {
+        return Ok(());
+    }
     std::fs::create_dir_all(parent)
         .map_err(|e| PadaError::Config(format!("创建存储目录 {} 失败: {e}", parent.display())))
+}
+
+/// 原子写入文件（临时文件 + rename），避免崩溃或并发写入损坏 JSON/TOML。
+pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
+    atomic_write_inner(path, content, false)
+}
+
+/// 原子写入敏感文件（Unix 下使用 0600 权限，例如包含 API Key 的 config.toml）。
+pub fn atomic_write_restricted(path: &Path, content: &[u8]) -> Result<()> {
+    atomic_write_inner(path, content, true)
+}
+
+fn atomic_write_inner(path: &Path, content: &[u8], restricted: bool) -> Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| PadaError::Config(format!("创建目录 {} 失败: {e}", parent.display())))?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(
+        ".{file_name}.tmp.{}.{}.{seq}",
+        std::process::id(),
+        nanos
+    ));
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if restricted {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(content)?;
+        let _ = file.sync_all();
+        Ok(())
+    })();
+
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(PadaError::Config(format!(
+            "写入临时文件 {} 失败: {error}",
+            tmp_path.display()
+        )));
+    }
+
+    #[cfg(unix)]
+    if restricted {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(error) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(PadaError::Config(format!(
+            "替换目标文件 {} 失败: {error}",
+            path.display()
+        )));
+    }
+    Ok(())
 }

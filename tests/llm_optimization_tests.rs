@@ -92,6 +92,7 @@ fn report(level: HintLevel, count: usize) -> DiagnosticReport {
             result,
             classified,
             hint,
+            references: Vec::new(),
         });
     }
     report
