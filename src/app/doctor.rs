@@ -53,9 +53,10 @@ impl DoctorReport {
 }
 
 fn command_version_first_line(command: &Path) -> String {
-    Command::new(command)
-        .arg("--version")
-        .output()
+    let mut cmd = Command::new(command);
+    cmd.arg("--version");
+    crate::tools::process::hide_console_window(&mut cmd);
+    cmd.output()
         .map(|output| {
             let text = String::from_utf8_lossy(&output.stdout);
             let line = text
@@ -80,7 +81,10 @@ pub fn run_doctor_checks(store: &DataStore) -> DoctorReport {
     let mut any_language_ready = false;
 
     for tool in ["rustc", "cargo"] {
-        match Command::new(tool).arg("--version").output() {
+        let mut cmd = Command::new(tool);
+        cmd.arg("--version");
+        crate::tools::process::hide_console_window(&mut cmd);
+        match cmd.output() {
             Ok(output) if output.status.success() => {
                 let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                 checks.push(DoctorCheck {
@@ -160,10 +164,10 @@ pub fn run_doctor_checks(store: &DataStore) -> DoctorReport {
             detail: format!("{}（Python 诊断）", command_version_first_line(&py)),
         });
         any_language_ready = true;
-        let pytest_ok = Command::new(&py)
-            .args(["-m", "pytest", "--version"])
-            .output()
-            .is_ok_and(|out| out.status.success());
+        let mut pytest_cmd = Command::new(&py);
+        pytest_cmd.args(["-m", "pytest", "--version"]);
+        crate::tools::process::hide_console_window(&mut pytest_cmd);
+        let pytest_ok = pytest_cmd.output().is_ok_and(|out| out.status.success());
         if pytest_ok {
             checks.push(DoctorCheck {
                 name: "pytest".into(),
@@ -185,21 +189,44 @@ pub fn run_doctor_checks(store: &DataStore) -> DoctorReport {
         });
     }
 
-    match Command::new("bwrap").arg("--version").output() {
-        Ok(output) if output.status.success() => checks.push(DoctorCheck {
-            name: "sandbox".into(),
-            status: DoctorStatus::Ok,
-            detail: format!(
-                "{}（bubblewrap 沙箱可用）",
-                String::from_utf8_lossy(&output.stdout).trim()
-            ),
-        }),
-        _ => checks.push(DoctorCheck {
-            name: "sandbox".into(),
-            status: DoctorStatus::Warning,
-            detail: "未检测到 bubblewrap (bwrap)；auto 模式下将回退为 rlimit + 超时保护".into(),
-        }),
+    #[cfg(target_os = "linux")]
+    {
+        let mut bwrap_cmd = Command::new("bwrap");
+        bwrap_cmd.arg("--version");
+        match bwrap_cmd.output() {
+            Ok(output) if output.status.success() => checks.push(DoctorCheck {
+                name: "sandbox".into(),
+                status: DoctorStatus::Ok,
+                detail: format!(
+                    "{}（bubblewrap 沙箱可用）",
+                    String::from_utf8_lossy(&output.stdout).trim()
+                ),
+            }),
+            _ => checks.push(DoctorCheck {
+                name: "sandbox".into(),
+                status: DoctorStatus::Warning,
+                detail: "未检测到 bubblewrap (bwrap)；auto 模式下将回退为 rlimit + 超时保护".into(),
+            }),
+        }
     }
+    #[cfg(target_os = "macos")]
+    checks.push(DoctorCheck {
+        name: "sandbox".into(),
+        status: DoctorStatus::Ok,
+        detail: "macOS 原生进程组回收 + 超时与输出限制已启用（不支持 Linux bubblewrap）".into(),
+    });
+    #[cfg(target_os = "windows")]
+    checks.push(DoctorCheck {
+        name: "sandbox".into(),
+        status: DoctorStatus::Ok,
+        detail: "Windows Job Object 进程树回收 + 超时与输出限制已启用（不闪烁控制台窗口）".into(),
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    checks.push(DoctorCheck {
+        name: "sandbox".into(),
+        status: DoctorStatus::Warning,
+        detail: "当前平台仅启用超时与输出上限保护".into(),
+    });
 
     let config_path = store.config_path();
     if config_path.is_file() {

@@ -14,14 +14,14 @@ pub fn detect_python_interpreter() -> Option<PathBuf> {
     ["python3", "python"]
         .iter()
         .find(|candidate| {
-            std::process::Command::new(candidate)
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| {
-                    output.status.success()
-                        && (String::from_utf8_lossy(&output.stdout).contains("Python 3.")
-                            || String::from_utf8_lossy(&output.stderr).contains("Python 3."))
-                })
+            let mut cmd = std::process::Command::new(candidate);
+            cmd.arg("--version");
+            super::process::hide_console_window(&mut cmd);
+            cmd.output().is_ok_and(|output| {
+                output.status.success()
+                    && (String::from_utf8_lossy(&output.stdout).contains("Python 3.")
+                        || String::from_utf8_lossy(&output.stderr).contains("Python 3."))
+            })
         })
         .map(PathBuf::from)
 }

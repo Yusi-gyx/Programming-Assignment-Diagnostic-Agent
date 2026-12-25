@@ -19,7 +19,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -32,14 +32,58 @@ pub struct WebOptions {
     pub working_directory: PathBuf,
 }
 
-struct HttpRequest {
-    method: String,
-    raw_path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+/// 进程内嵌入式 Web 服务启动配置（供 Tauri 2 桌面端及集成测试直接复用）。
+pub struct EmbeddedWebOptions {
+    pub bind: SocketAddr,
+    pub allow_remote: bool,
+    pub data_dir: PathBuf,
+    pub working_directory: PathBuf,
+    pub desktop_mode: bool,
 }
 
-pub fn serve(options: WebOptions) -> Result<()> {
+/// 进程内运行的嵌入式本地 HTTP/SSE 服务句柄；Drop 或调用 `shutdown()` 时平滑回收全部会话。
+pub struct EmbeddedServer {
+    addr: SocketAddr,
+    csrf_token: String,
+    state: Arc<ServerState>,
+    shutdown: Arc<AtomicBool>,
+    accept_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EmbeddedServer {
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn csrf_token(&self) -> &str {
+        &self.csrf_token
+    }
+
+    pub fn shutdown(&mut self) {
+        if self.shutdown.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        api::shutdown_all_sessions(&self.state);
+        // 主动建立一次回环短连接唤醒阻塞中的 accept()，三端通用且零轮询开销。
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(300));
+        if let Some(handle) = self.accept_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for EmbeddedServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// 在后台线程中启动进程内 Web 服务（支持 `127.0.0.1:0` 自动分配随机空闲端口）。
+pub fn start_embedded_server(options: EmbeddedWebOptions) -> Result<EmbeddedServer> {
     if !options.bind.ip().is_loopback() && !options.allow_remote {
         return Err(PadaError::Config(format!(
             "拒绝监听非本机地址 {}；Web 界面没有身份认证，如确有需要请添加 --allow-remote",
@@ -48,42 +92,92 @@ pub fn serve(options: WebOptions) -> Result<()> {
     }
     let listener = TcpListener::bind(options.bind)?;
     let address = listener.local_addr()?;
+    let csrf_token = generate_csrf_token();
     let state = Arc::new(ServerState {
         data_dir: options.data_dir,
         working_directory: options.working_directory,
-        csrf_token: generate_csrf_token(),
+        csrf_token: csrf_token.clone(),
         bound_addr: address,
         allow_remote: options.allow_remote,
+        desktop_mode: options.desktop_mode,
         next_id: AtomicU64::new(1),
         sessions: std::sync::Mutex::new(HashMap::new()),
         config_operations: std::sync::Mutex::new(()),
         kb_sync_running: AtomicBool::new(false),
     });
+    let shutdown = Arc::new(AtomicBool::new(false));
 
-    // 后台定时回收过期/已结束会话（B-21）。
+    // 后台定时回收过期/已结束会话（B-21），收到 shutdown 信号时立即退出。
     let reaper_state = Arc::clone(&state);
+    let reaper_shutdown = Arc::clone(&shutdown);
     std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
-            reap_expired_sessions(&reaper_state);
+        let mut ticks = 0u32;
+        while !reaper_shutdown.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_secs(1));
+            ticks += 1;
+            if ticks >= 60 {
+                ticks = 0;
+                reap_expired_sessions(&reaper_state);
+            }
         }
     });
 
-    println!("PADA Web 已启动：http://{address}");
+    let accept_state = Arc::clone(&state);
+    let accept_shutdown = Arc::clone(&shutdown);
+    let accept_handle = std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            if accept_shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            match connection {
+                Ok(stream) => {
+                    let state = Arc::clone(&accept_state);
+                    std::thread::spawn(move || {
+                        if let Err(error) = handle_connection(stream, state) {
+                            eprintln!("Web 请求处理失败: {error}");
+                        }
+                    });
+                }
+                Err(error) => {
+                    if accept_shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    eprintln!("Web 连接失败: {error}");
+                }
+            }
+        }
+    });
+
+    Ok(EmbeddedServer {
+        addr: address,
+        csrf_token,
+        state,
+        shutdown,
+        accept_handle: Some(accept_handle),
+    })
+}
+
+struct HttpRequest {
+    method: String,
+    raw_path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+pub fn serve(options: WebOptions) -> Result<()> {
+    let mut server = start_embedded_server(EmbeddedWebOptions {
+        bind: options.bind,
+        allow_remote: options.allow_remote,
+        data_dir: options.data_dir,
+        working_directory: options.working_directory,
+        desktop_mode: false,
+    })?;
+
+    println!("PADA Web 已启动：{}", server.url());
     println!("按 Ctrl+C 停止服务。默认仅允许本机访问（已启用 CSRF 令牌与 SSE 事件流）。");
 
-    for connection in listener.incoming() {
-        match connection {
-            Ok(stream) => {
-                let state = Arc::clone(&state);
-                std::thread::spawn(move || {
-                    if let Err(error) = handle_connection(stream, state) {
-                        eprintln!("Web 请求处理失败: {error}");
-                    }
-                });
-            }
-            Err(error) => eprintln!("Web 连接失败: {error}"),
-        }
+    if let Some(handle) = server.accept_handle.take() {
+        let _ = handle.join();
     }
     Ok(())
 }
@@ -117,6 +211,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
         return respond_error(&mut stream, 403, reason);
     }
 
+    let desktop_mode = state.desktop_mode;
     match (request.method.as_str(), path) {
         ("GET", "/") => {
             let commands = serde_json::to_string(
@@ -127,16 +222,26 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
             )
             .unwrap_or_else(|_| "[]".into());
             let html = assets::render_index_html(&state.csrf_token, &commands);
-            respond(&mut stream, 200, "text/html; charset=utf-8", &html)
+            respond_with_csp(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &html,
+                desktop_mode,
+            )
         }
         ("GET", asset_path) if asset_path.starts_with("/assets/") => {
             if let Some((content_type, body)) = assets::resolve_asset(asset_path) {
-                respond(&mut stream, 200, content_type, body)
+                respond_with_csp(&mut stream, 200, content_type, body, desktop_mode)
             } else {
                 respond_error(&mut stream, 404, "静态资源不存在")
             }
         }
-        ("GET", "/api/health") => respond_json(&mut stream, 200, &json!({ "ok": true })),
+        ("GET", "/api/health") => respond_json(
+            &mut stream,
+            200,
+            &json!({ "ok": true, "desktop": desktop_mode }),
+        ),
         ("GET", "/api/doctor") => respond_json(&mut stream, 200, &api::doctor_json(&state)),
         ("GET", "/api/config") => match api::config_snapshot(&state) {
             Ok(value) => respond_json(&mut stream, 200, &value),
@@ -371,6 +476,30 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> io::Resu
                 .unwrap_or(0);
             sse::serve_sse_stream(stream, ring, last_id)
         }
+        // 获取当前会话提交文件的最新修改时间：`GET /api/sessions/{id}/file-mtime`
+        ("GET", p) if p.ends_with("/file-mtime") => {
+            let Some(id) = session_id(p, "/file-mtime") else {
+                return respond_error(&mut stream, 404, "会话不存在");
+            };
+            let submission_path = {
+                let sessions = lock(&state.sessions);
+                let Some(session) = sessions.get(id) else {
+                    return respond_error(&mut stream, 404, "会话不存在");
+                };
+                session.submission_path.clone()
+            };
+            let mtime_ms = submission_path
+                .as_deref()
+                .and_then(api::submission_mtime_ms);
+            respond_json(
+                &mut stream,
+                200,
+                &json!({
+                    "mtime_ms": mtime_ms,
+                    "path": submission_path.as_deref().map(api::clean_display_path),
+                }),
+            )
+        }
         // 获取会话元数据快照：`GET /api/sessions/{id}`
         ("GET", p) if p.starts_with("/api/sessions/") => {
             let Some(id) = session_id(p, "") else {
@@ -579,6 +708,16 @@ fn respond_error(stream: &mut TcpStream, status: u16, message: &str) -> io::Resu
 }
 
 fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) -> io::Result<()> {
+    respond_with_csp(stream, status, content_type, body, false)
+}
+
+fn respond_with_csp(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &str,
+    desktop_mode: bool,
+) -> io::Result<()> {
     let reason = match status {
         200 => "OK",
         201 => "Created",
@@ -590,6 +729,11 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) 
         413 => "Payload Too Large",
         _ => "Error",
     };
+    let csp = if desktop_mode {
+        "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost"
+    } else {
+        "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'"
+    };
     write!(
         stream,
         "HTTP/1.1 {status} {reason}\r\n\
@@ -597,7 +741,7 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) 
          Content-Length: {}\r\n\
          Cache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\n\
-         Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'\r\n\
+         Content-Security-Policy: {csp}\r\n\
          Connection: close\r\n\r\n{body}",
         body.len()
     )?;

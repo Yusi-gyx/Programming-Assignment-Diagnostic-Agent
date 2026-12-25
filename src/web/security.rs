@@ -5,16 +5,13 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Read;
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 生成 32 位十六进制（128-bit）不可预测 CSRF 令牌。
+/// 生成 32 位十六进制（128-bit）不可预测 CSRF 令牌（全平台使用系统 CSPRNG）。
 pub fn generate_csrf_token() -> String {
     let mut bytes = [0u8; 16];
-    let filled = std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .is_ok();
+    let filled = getrandom::getrandom(&mut bytes).is_ok();
     if !filled {
         let mut hasher = Sha256::new();
         let nanos = SystemTime::now()

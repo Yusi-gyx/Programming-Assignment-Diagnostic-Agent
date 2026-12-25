@@ -212,9 +212,10 @@ impl CompilerTool {
             None
         };
         let output_path = output.map(Path::to_path_buf).or_else(|| {
-            temporary_output_dir
-                .as_ref()
-                .map(|dir| dir.path().join("pada-check"))
+            temporary_output_dir.as_ref().map(|dir| {
+                dir.path()
+                    .join(format!("pada-check{}", std::env::consts::EXE_SUFFIX))
+            })
         });
 
         let mut cmd = Command::new(&self.rustc_path);

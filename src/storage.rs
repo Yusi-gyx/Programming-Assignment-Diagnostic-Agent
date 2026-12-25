@@ -22,25 +22,17 @@ impl DataStore {
         Self { root }
     }
 
-    /// 优先级：CLI `--data-dir` > `PADA_HOME` > `~/.pada` > 当前目录 `.pada`。
+    /// 优先级：CLI `--data-dir` > `PADA_HOME` > `HOME/.pada` > `USERPROFILE/.pada` > `LOCALAPPDATA/pada` > 当前目录 `.pada`。
     pub fn discover(cli_root: Option<PathBuf>) -> Result<Self> {
-        let root = cli_root
-            .or_else(|| {
-                std::env::var_os("PADA_HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join(".pada"))
-            })
-            .unwrap_or(std::env::current_dir()?.join(".pada"));
-        let root = if root.is_absolute() {
-            root
-        } else {
-            std::env::current_dir()?.join(root)
-        };
+        let cwd = std::env::current_dir()?;
+        let root = discover_root_from_env(
+            cli_root,
+            std::env::var_os("PADA_HOME"),
+            std::env::var_os("HOME"),
+            std::env::var_os("USERPROFILE"),
+            std::env::var_os("LOCALAPPDATA"),
+            &cwd,
+        );
         Ok(Self::new(root))
     }
 
@@ -263,4 +255,79 @@ fn atomic_write_inner(path: &Path, content: &[u8], restricted: bool) -> Result<(
         )));
     }
     Ok(())
+}
+
+fn discover_root_from_env(
+    cli_root: Option<PathBuf>,
+    pada_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    local_app_data: Option<std::ffi::OsString>,
+    cwd: &Path,
+) -> PathBuf {
+    let root = cli_root
+        .or_else(|| pada_home.filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| {
+            home.filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".pada"))
+        })
+        .or_else(|| {
+            userprofile
+                .filter(|v| !v.is_empty())
+                .map(|u| PathBuf::from(u).join(".pada"))
+        })
+        .or_else(|| {
+            local_app_data
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("pada"))
+        })
+        .unwrap_or_else(|| cwd.join(".pada"));
+    if root.is_absolute() {
+        root
+    } else {
+        cwd.join(root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn discover_root_respects_cross_platform_env_priority() {
+        let cwd = PathBuf::from("/workspace");
+        // Windows USERPROFILE 回退（无 HOME 时）
+        let from_userprofile = discover_root_from_env(
+            None,
+            None,
+            None,
+            Some(OsString::from("/Users/alice")),
+            Some(OsString::from("/Users/alice/AppData/Local")),
+            &cwd,
+        );
+        assert_eq!(from_userprofile, PathBuf::from("/Users/alice/.pada"));
+
+        // Windows LOCALAPPDATA 回退（无 HOME / USERPROFILE 时）
+        let from_local = discover_root_from_env(
+            None,
+            None,
+            None,
+            None,
+            Some(OsString::from("/Users/alice/AppData/Local")),
+            &cwd,
+        );
+        assert_eq!(from_local, PathBuf::from("/Users/alice/AppData/Local/pada"));
+
+        // PADA_HOME 优先于 HOME/USERPROFILE
+        let from_pada_home = discover_root_from_env(
+            None,
+            Some(OsString::from("/custom/pada")),
+            Some(OsString::from("/home/bob")),
+            Some(OsString::from("/Users/bob")),
+            None,
+            &cwd,
+        );
+        assert_eq!(from_pada_home, PathBuf::from("/custom/pada"));
+    }
 }

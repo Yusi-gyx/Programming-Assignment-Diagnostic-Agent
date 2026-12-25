@@ -56,20 +56,20 @@ pub fn detect_native_compiler(language: Language) -> Option<PathBuf> {
     candidates
         .iter()
         .find(|candidate| {
-            std::process::Command::new(candidate)
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
+            let mut cmd = std::process::Command::new(candidate);
+            cmd.arg("--version");
+            super::process::hide_console_window(&mut cmd);
+            cmd.output().is_ok_and(|output| output.status.success())
         })
         .map(PathBuf::from)
 }
 
 /// 探测系统是否安装了 CMake。
 pub fn detect_cmake() -> bool {
-    std::process::Command::new("cmake")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
+    let mut cmd = std::process::Command::new("cmake");
+    cmd.arg("--version");
+    super::process::hide_console_window(&mut cmd);
+    cmd.output().is_ok_and(|output| output.status.success())
 }
 
 /// Clang / GCC 编译工具。
@@ -516,11 +516,29 @@ pub fn cmake_executables(build_dir: &Path) -> Vec<PathBuf> {
                 continue;
             }
             let executable = entry.metadata().is_ok_and(|meta| {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && (meta.permissions().mode() & 0o111) != 0
+                if !meta.is_file() {
+                    return false;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    (meta.permissions().mode() & 0o111) != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    name.to_ascii_lowercase().ends_with(".exe")
+                }
             });
+            let lower_name = name.to_ascii_lowercase();
             let is_artifact = [
                 ".so",
+                ".dylib",
+                ".dll",
+                ".lib",
+                ".pdb",
+                ".exp",
+                ".ilk",
+                ".obj",
                 ".a",
                 ".o",
                 ".mod",
@@ -532,8 +550,8 @@ pub fn cmake_executables(build_dir: &Path) -> Vec<PathBuf> {
                 ".txt",
             ]
             .iter()
-            .any(|ext| name.ends_with(ext))
-                || name.contains(".so.");
+            .any(|ext| lower_name.ends_with(ext))
+                || lower_name.contains(".so.");
             if executable && !is_artifact {
                 out.push(path);
             }
@@ -605,6 +623,10 @@ fn sanitizer_toolchain_unsupported(stderr: &str) -> bool {
         || lower.contains("unsupported option")
         || lower.contains("cannot find -lubsan")
         || lower.contains("libubsan")
+        || lower.contains("clang_rt.ubsan")
+        || lower.contains("__ubsan")
+        || lower.contains("not supported on target")
+        || lower.contains("is not supported for target")
         || lower.contains("sanitize=undefined")
         || lower.contains("sanitizer")
 }
@@ -626,5 +648,21 @@ mod tests {
         assert_eq!(results[1].name, "ctest::test_passed_case");
         assert!(!results[1].passed);
         assert!(results[1].runtime_error.is_some());
+    }
+
+    #[test]
+    fn detects_windows_mingw_and_clang_missing_ubsan_errors() {
+        assert!(sanitizer_toolchain_unsupported(
+            "ld.exe: cannot find -lubsan: No such file or directory"
+        ));
+        assert!(sanitizer_toolchain_unsupported(
+            "clang: error: unsupported option '-fsanitize=undefined' for target 'x86_64-pc-windows-gnu'"
+        ));
+        assert!(sanitizer_toolchain_unsupported(
+            "undefined reference to `__ubsan_handle_out_of_bounds'"
+        ));
+        assert!(!sanitizer_toolchain_unsupported(
+            "main.c:4:5: error: expected ';' before 'return'"
+        ));
     }
 }

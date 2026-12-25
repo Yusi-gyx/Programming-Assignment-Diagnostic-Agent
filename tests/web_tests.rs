@@ -711,3 +711,101 @@ fn web_kb_supports_multi_language_status_and_strict_search_isolation() {
         "未同步的 Rust KB 不应泄漏 Python 资料: {body}"
     );
 }
+
+#[test]
+fn embedded_desktop_server_binds_ephemeral_port_tracks_mtime_and_shuts_down_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let problem = temp.path().join("problem.md");
+    let code = temp.path().join("main.py");
+    std::fs::write(&problem, "输出 42").unwrap();
+    std::fs::write(&code, "def broken(\n    pass\n").unwrap();
+
+    let mut server = pada::web::start_embedded_server(pada::web::EmbeddedWebOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        allow_remote: false,
+        data_dir: temp.path().to_path_buf(),
+        working_directory: temp.path().to_path_buf(),
+        desktop_mode: true,
+    })
+    .unwrap();
+    let addr = server.addr();
+    assert_ne!(addr.port(), 0);
+    assert_eq!(server.url(), format!("http://{addr}"));
+    assert_eq!(server.csrf_token().len(), 32);
+
+    // 1) 健康接口标注 desktop: true，且响应头 CSP 在桌面模式放行 Tauri IPC
+    let (status, body) = raw_request(addr, "GET", "/api/health", None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["desktop"], true);
+
+    let mut raw_stream = TcpStream::connect(addr).unwrap();
+    write!(
+        raw_stream,
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw_resp = String::new();
+    raw_stream.read_to_string(&mut raw_resp).unwrap();
+    assert!(
+        raw_resp.contains("ipc.localhost"),
+        "桌面模式 CSP 应放行 Tauri IPC: {raw_resp}"
+    );
+
+    // 2) 启动会话并检查 /file-mtime 能感知外部保存变更
+    let token = server.csrf_token().to_owned();
+    let (status, body) = authed_request(
+        addr,
+        &token,
+        "POST",
+        "/api/sessions",
+        Some(&json!({
+            "problem": problem,
+            "code": code,
+            "language": "python",
+            "hint": 1,
+            "sandbox": "off"
+        })),
+    );
+    assert_eq!(status, 201, "{body}");
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, body) = raw_request(
+        addr,
+        "GET",
+        &format!("/api/sessions/{id}/file-mtime"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    let m1 = serde_json::from_str::<Value>(&body).unwrap()["mtime_ms"]
+        .as_u64()
+        .expect("应返回提交源码的初始修改时间");
+
+    std::thread::sleep(Duration::from_millis(30));
+    std::fs::write(&code, "print(42)\n").unwrap();
+
+    let (status, body) = raw_request(
+        addr,
+        "GET",
+        &format!("/api/sessions/{id}/file-mtime"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    let m2 = serde_json::from_str::<Value>(&body).unwrap()["mtime_ms"]
+        .as_u64()
+        .expect("保存后应返回更新的修改时间");
+    assert!(m2 >= m1, "文件更新后 mtime 应单调不减: {m1} -> {m2}");
+
+    // 3) 调用 shutdown() 立即优雅退出并停止接受新连接
+    server.shutdown();
+    assert!(
+        TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err(),
+        "shutdown() 后回环监听端口应已释放"
+    );
+}

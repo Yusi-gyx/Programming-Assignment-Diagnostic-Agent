@@ -3,6 +3,7 @@
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const STYLES_CSS: &str = include_str!("../../web/styles.css");
 const JS_APP: &str = include_str!("../../web/js/app.js");
+const JS_DESKTOP: &str = include_str!("../../web/js/desktop.js");
 const JS_ICONS: &str = include_str!("../../web/js/icons.js");
 const JS_SSE: &str = include_str!("../../web/js/sse.js");
 const JS_RENDER: &str = include_str!("../../web/js/render.js");
@@ -27,6 +28,7 @@ pub fn resolve_asset(path: &str) -> Option<(&'static str, &'static str)> {
     match path {
         "/assets/styles.css" => Some(("text/css; charset=utf-8", STYLES_CSS)),
         "/assets/js/app.js" => Some(("application/javascript; charset=utf-8", JS_APP)),
+        "/assets/js/desktop.js" => Some(("application/javascript; charset=utf-8", JS_DESKTOP)),
         "/assets/js/icons.js" => Some(("application/javascript; charset=utf-8", JS_ICONS)),
         "/assets/js/sse.js" => Some(("application/javascript; charset=utf-8", JS_SSE)),
         "/assets/js/render.js" => Some(("application/javascript; charset=utf-8", JS_RENDER)),

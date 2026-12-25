@@ -77,7 +77,9 @@ impl LanguageBackend for RustBackend {
             SubmissionTarget::SingleFile { path, .. } => {
                 let artifact_dir = tempfile::tempdir()?;
                 let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                let program = artifact_dir.path().join(format!("pada-{stem}"));
+                let program = artifact_dir
+                    .path()
+                    .join(format!("pada-{stem}{}", std::env::consts::EXE_SUFFIX));
                 let output = self.compiler().compile_file(path, Some(&program))?;
                 let runnable = output.success.then(|| ProgramInvocation::binary(program));
                 Ok(CompiledSubmission {

@@ -90,15 +90,145 @@ pub fn terminal_cancelled() -> bool {
     )
 }
 
-struct ManagedChild(Child);
+/// 在 Windows GUI（如 Tauri 桌面端）模式下禁止子进程弹出黑色控制台窗口。
+pub fn hide_console_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+    }
+}
+
+#[cfg(windows)]
+mod windows_job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    type Handle = *mut c_void;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            h_job: Handle,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    pub(super) struct WindowsJobObject(Handle);
+
+    impl WindowsJobObject {
+        pub(super) fn attach(child: &Child) -> Option<Self> {
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&raw const info).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                let proc_handle = child.as_raw_handle() as Handle;
+                if AssignProcessToJobObject(job, proc_handle) == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self(job))
+            }
+        }
+    }
+
+    impl Drop for WindowsJobObject {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+}
+
+struct ManagedChild {
+    child: Child,
+    #[cfg(windows)]
+    _job: Option<windows_job::WindowsJobObject>,
+}
+
+impl ManagedChild {
+    fn new(child: Child) -> Self {
+        #[cfg(windows)]
+        let job = windows_job::WindowsJobObject::attach(&child);
+        Self {
+            child,
+            #[cfg(windows)]
+            _job: job,
+        }
+    }
+}
+
 impl Drop for ManagedChild {
     fn drop(&mut self) {
         #[cfg(unix)]
         unsafe {
-            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -232,11 +362,12 @@ fn run_prepared_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console_window(&mut command);
     configure_child(&mut command, policy)?;
-    let mut child = ManagedChild(command.spawn()?);
-    let mut stdin = child.0.stdin.take();
-    let mut stdout = child.0.stdout.take();
-    let mut stderr = child.0.stderr.take();
+    let mut child = ManagedChild::new(command.spawn()?);
+    let mut stdin = child.child.stdin.take();
+    let mut stdout = child.child.stdout.take();
+    let mut stderr = child.child.stderr.take();
     let input = input.to_vec();
     let writer = std::thread::spawn(move || {
         if let Some(stdin) = &mut stdin {
@@ -262,7 +393,7 @@ fn run_prepared_command(
         {
             break Err(PadaError::Run("子进程执行超时".into()));
         }
-        match child.0.try_wait() {
+        match child.child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(error) => break Err(error.into()),
@@ -307,11 +438,37 @@ fn read_bounded(stream: &mut Option<impl Read>, limit: usize) -> std::io::Result
 }
 
 fn apply_safe_environment(command: &mut Command) {
-    let retained = ["PATH", "LANG", "LC_ALL", "RUSTC"]
-        .into_iter()
+    #[cfg(windows)]
+    const RETAINED_NAMES: &[&str] = &[
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "RUSTC",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "OS",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+    ];
+    #[cfg(not(windows))]
+    const RETAINED_NAMES: &[&str] = &["PATH", "LANG", "LC_ALL", "RUSTC"];
+
+    let retained = RETAINED_NAMES
+        .iter()
+        .copied()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
         .collect::<Vec<_>>();
-    let original_home = std::env::var_os("HOME").map(PathBuf::from);
+    let original_home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     let rustup_home = std::env::var_os("RUSTUP_HOME")
         .map(PathBuf::from)
         .or_else(|| original_home.as_ref().map(|home| home.join(".rustup")));
@@ -326,8 +483,11 @@ fn apply_safe_environment(command: &mut Command) {
     if let Some(path) = cargo_home {
         command.env("CARGO_HOME", path);
     }
-    // 回退到非 bubblewrap 执行时也必须指向已存在目录，避免 rustup 因 HOME 不存在而失败。
-    command.env("HOME", std::env::temp_dir());
+    // 回退到非 bubblewrap 执行时也必须指向已存在目录，避免 rustup 因 HOME/USERPROFILE 不存在而失败。
+    let temp_home = std::env::temp_dir();
+    command.env("HOME", &temp_home);
+    #[cfg(windows)]
+    command.env("USERPROFILE", &temp_home);
 }
 
 fn bubblewrap_command(spec: &CommandSpec, policy: &CommandPolicy) -> Result<Option<Command>> {

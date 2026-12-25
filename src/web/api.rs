@@ -48,6 +48,7 @@ pub struct ServerState {
     pub csrf_token: String,
     pub bound_addr: std::net::SocketAddr,
     pub allow_remote: bool,
+    pub desktop_mode: bool,
     pub next_id: AtomicU64,
     pub sessions: Mutex<HashMap<String, ManagedWebSession>>,
     pub config_operations: Mutex<()>,
@@ -83,6 +84,7 @@ pub struct WebSessionSummary {
 pub struct ManagedWebSession {
     pub ring: Arc<EventRingBuffer>,
     pub cancel: CancelToken,
+    pub submission_path: Option<PathBuf>,
     sender: mpsc::Sender<WorkerCommand>,
     status: Arc<Mutex<WebSessionSummary>>,
     last_activity: Arc<Mutex<Instant>>,
@@ -227,6 +229,82 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// 优雅关闭全部活跃 Web 会话（供嵌入式 Tauri 桌面应用退出时清理子进程与工作线程）。
+pub fn shutdown_all_sessions(state: &ServerState) {
+    let drained: Vec<ManagedWebSession> = {
+        let mut sessions = lock(&state.sessions);
+        sessions.drain().map(|(_, s)| s).collect()
+    };
+    for session in drained {
+        session.shutdown();
+    }
+}
+
+/// 计算单文件或项目源码树的最新修改时间（UNIX 毫秒），用于桌面端/网页端“源码已保存”轻量提醒。
+pub fn submission_mtime_ms(path: &Path) -> Option<u64> {
+    fn to_ms(meta: &std::fs::Metadata) -> Option<u64> {
+        let modified = meta.modified().ok()?;
+        let dur = modified.duration_since(UNIX_EPOCH).ok()?;
+        u64::try_from(dur.as_millis()).ok()
+    }
+
+    fn walk_dir(dir: &Path, depth: usize, max_ms: &mut Option<u64>) {
+        if depth > 6 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if matches!(
+                    name.as_ref(),
+                    "target" | "build" | "node_modules" | "__pycache__" | "dist"
+                ) || name.starts_with("cmake-build-")
+                {
+                    continue;
+                }
+                walk_dir(&path, depth + 1, max_ms);
+                continue;
+            }
+            let is_source = matches!(
+                name.as_ref(),
+                "Cargo.toml" | "CMakeLists.txt" | "pyproject.toml"
+            ) || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "rs" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "py"
+                    )
+                });
+            if is_source
+                && let Ok(meta) = entry.metadata()
+                && let Some(ms) = to_ms(&meta)
+            {
+                *max_ms = Some(max_ms.map_or(ms, |prev| prev.max(ms)));
+            }
+        }
+    }
+
+    if path.is_file() {
+        return std::fs::metadata(path).ok().and_then(|m| to_ms(&m));
+    }
+    if path.is_dir() {
+        let mut max_ms = None;
+        walk_dir(path, 0, &mut max_ms);
+        return max_ms;
+    }
+    None
+}
+
 /// 定期清理已结束或长期空闲的会话，防止内存与线程泄漏（B-21）。
 pub fn reap_expired_sessions(state: &ServerState) {
     let now = Instant::now();
@@ -265,6 +343,7 @@ pub fn start_session(
 
     let store = DataStore::new(state.data_dir.clone());
     let options = resolve_session_options(request, &store, &state.working_directory)?;
+    let submission_path = options.code.clone().or_else(|| options.project.clone());
 
     let seq = state.next_id.fetch_add(1, Ordering::Relaxed);
     let ts = SystemTime::now()
@@ -429,6 +508,7 @@ pub fn start_session(
     let managed = ManagedWebSession {
         ring,
         cancel,
+        submission_path,
         sender: tx,
         status,
         last_activity,
@@ -901,6 +981,24 @@ fn find_saved_session(state: &ServerState, id: &str) -> Result<Session> {
         .ok_or_else(|| PadaError::FileNotFound(format!("找不到历史会话：{id}")))
 }
 
+/// 去除 Windows `canonicalize()` 附带的 `\\?\` 逐字路径前缀，提升跨平台展示与工具链兼容性。
+pub fn clean_display_path(path: &Path) -> String {
+    let raw = path.display().to_string();
+    strip_windows_verbatim_prefix(&raw).to_owned()
+}
+
+fn strip_windows_verbatim_prefix(raw: &str) -> &str {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        // 避免返回不合法路径，仅在有 UNC 共享路径时保留原始表示
+        let _ = rest;
+        raw
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest
+    } else {
+        raw
+    }
+}
+
 /// 只读列出本地目录内容，供 Web 路径选择器使用（不读取任何文件内容）。
 pub fn list_filesystem(state: &ServerState, requested: Option<&str>) -> Result<Value> {
     let target = match requested.map(str::trim).filter(|s| !s.is_empty()) {
@@ -931,8 +1029,9 @@ pub fn list_filesystem(state: &ServerState, requested: Option<&str>) -> Result<V
         if name.starts_with('.') {
             continue;
         }
+        let display_path = clean_display_path(&path);
         if path.is_dir() {
-            dirs.push(json!({ "name": name, "path": path.display().to_string(), "kind": "dir" }));
+            dirs.push(json!({ "name": name, "path": display_path, "kind": "dir" }));
         } else if path.is_file() {
             let ext = path
                 .extension()
@@ -941,7 +1040,7 @@ pub fn list_filesystem(state: &ServerState, requested: Option<&str>) -> Result<V
                 .to_ascii_lowercase();
             files.push(json!({
                 "name": name,
-                "path": path.display().to_string(),
+                "path": display_path,
                 "kind": "file",
                 "ext": ext,
             }));
@@ -952,8 +1051,8 @@ pub fn list_filesystem(state: &ServerState, requested: Option<&str>) -> Result<V
     let mut entries = dirs;
     entries.extend(files);
     Ok(json!({
-        "cwd": canonical.display().to_string(),
-        "parent": canonical.parent().map(|p| p.display().to_string()),
+        "cwd": clean_display_path(&canonical),
+        "parent": canonical.parent().map(clean_display_path),
         "entries": entries,
     }))
 }
@@ -1339,4 +1438,25 @@ pub fn trigger_kb_sync(state: Arc<ServerState>, source: Option<String>) -> Resul
         state.kb_sync_running.store(false, Ordering::Release);
     });
     Ok(json!({ "started": true, "source": started_source }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_windows_verbatim_prefix_cleans_local_drive_paths_only() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\alice\hw\main.c"),
+            r"C:\Users\alice\hw\main.c"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\main.c"),
+            r"\\?\UNC\server\share\main.c"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/home/alice/main.rs"),
+            "/home/alice/main.rs"
+        );
+    }
 }

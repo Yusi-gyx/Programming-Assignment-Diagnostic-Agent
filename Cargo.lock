@@ -544,6 +544,7 @@ name = "pada"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.2.17",
  "indicatif",
  "libc",
  "serde",
