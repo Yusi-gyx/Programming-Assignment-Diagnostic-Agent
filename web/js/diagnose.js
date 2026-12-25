@@ -1,6 +1,7 @@
 // 作业诊断模块：同页切换「新建诊断 (01)」与「当前会话 / 读懂提示 (02)」。
 
 import { ART_START_MOUNTAINS, ART_STUDY_BOOK, ICONS } from './icons.js';
+import { classifyDroppedItem } from './desktop.js';
 import {
   composerPlaceholder,
   escapeHtml,
@@ -81,11 +82,110 @@ export function createDiagnoseController(container, ctx) {
     slashActiveIdx: -1,
     unreadNotice: false,
 
+    // 源码保存自动提醒状态
+    fileWatchTimer: null,
+    lastKnownMtime: null,
+    fileModifiedOnDisk: false,
+
     // 缓存同语言课程、练习与四语言知识库状态用于「继续学习」
     cachedTopics: null,
     cachedDrills: null,
     cachedKbLanguages: null,
   };
+
+  function stopFileWatcher() {
+    if (state.fileWatchTimer) {
+      clearInterval(state.fileWatchTimer);
+      state.fileWatchTimer = null;
+    }
+  }
+
+  async function refreshKnownFileMtime() {
+    if (!state.sessionId) return;
+    try {
+      const res = await ctx.apiFetch(
+        `/api/sessions/${encodeURIComponent(state.sessionId)}/file-mtime`
+      );
+      if (typeof res?.mtime_ms === 'number') {
+        state.lastKnownMtime = res.mtime_ms;
+      }
+      state.fileModifiedOnDisk = false;
+    } catch {
+      // 忽略临时读取错误
+    }
+  }
+
+  function startFileWatcher() {
+    stopFileWatcher();
+    state.lastKnownMtime = null;
+    state.fileModifiedOnDisk = false;
+    refreshKnownFileMtime();
+    state.fileWatchTimer = setInterval(async () => {
+      if (
+        !state.sessionId ||
+        state.ended ||
+        !state.running ||
+        !state.awaiting ||
+        document.hidden ||
+        state.fileModifiedOnDisk
+      ) {
+        return;
+      }
+      try {
+        const res = await ctx.apiFetch(
+          `/api/sessions/${encodeURIComponent(state.sessionId)}/file-mtime`
+        );
+        const mtime = typeof res?.mtime_ms === 'number' ? res.mtime_ms : null;
+        if (mtime === null) return;
+        if (state.lastKnownMtime === null) {
+          state.lastKnownMtime = mtime;
+          return;
+        }
+        if (mtime > state.lastKnownMtime) {
+          state.lastKnownMtime = mtime;
+          state.fileModifiedOnDisk = true;
+          ctx.announce('检测到作业源码已保存修改，可点击重新诊断。');
+          if (state.view === 'session') renderSessionView();
+        }
+      } catch {
+        // 不干扰主诊断流程
+      }
+    }, 2000);
+  }
+
+  function handleDroppedItems(items) {
+    if (state.view !== 'start') return;
+    let updated = false;
+    for (const item of items) {
+      const classified = classifyDroppedItem(item);
+      if (!classified) continue;
+      if (classified.role === 'problem') {
+        state.draft.problem = classified.path;
+        updated = true;
+      } else if (classified.role === 'tests') {
+        state.draft.tests = classified.path;
+        state.draft.advancedOpen = true;
+        updated = true;
+      } else if (classified.role === 'project') {
+        state.draft.mode = 'project';
+        state.draft.projectPath = classified.path;
+        updated = true;
+      } else if (classified.role === 'code') {
+        state.draft.mode = 'code';
+        state.draft.singlePath = classified.path;
+        updated = true;
+      }
+    }
+    if (updated) {
+      state.startError = null;
+      ctx.toast('已填入拖放的文件路径');
+      renderStartView();
+    }
+  }
+
+  if (typeof ctx.subscribeFileDrop === 'function') {
+    ctx.subscribeFileDrop(handleDroppedItems).catch(() => {});
+  }
 
   function isActiveSession() {
     return Boolean(state.sessionId && !state.ended);
@@ -398,9 +498,20 @@ export function createDiagnoseController(container, ctx) {
       btn.onclick = () => {
         const which = btn.dataset.browse;
         const allowDir = which === 'submission';
+        const pickMode = which === 'submission' && state.draft.mode === 'project' ? 'dir' : 'file';
+        const title =
+          which === 'problem'
+            ? '选择题目文件（.md / .txt）'
+            : which === 'tests'
+              ? '选择外部测试用例 JSON'
+              : pickMode === 'dir'
+                ? '选择作业项目目录'
+                : '选择作业源码文件';
         ctx.openPathBrowser({
           triggerEl: btn,
           allowDirectory: allowDir,
+          pickMode,
+          title,
           onSelect: ({ path, kind }) => {
             if (which === 'problem') {
               state.draft.problem = path;
@@ -558,6 +669,7 @@ export function createDiagnoseController(container, ctx) {
     state.unreadNotice = false;
 
     ensureCatalogCache();
+    startFileWatcher();
     render();
 
     state.stream = new SessionEventStream(summary.id, {
@@ -668,6 +780,7 @@ export function createDiagnoseController(container, ctx) {
         state.hintLevel = payload.hint_level || state.hintLevel;
         state.disclosure = payload.disclosure || state.disclosure;
         state.currentReport = payload;
+        refreshKnownFileMtime();
         const totalIssues = getFlattenedIssues(payload).length;
         if (state.selectedIssueIndex >= totalIssues) {
           state.selectedIssueIndex = 0;
@@ -747,6 +860,7 @@ export function createDiagnoseController(container, ctx) {
         break;
 
       case 'session_ended':
+        stopFileWatcher();
         state.running = false;
         state.awaiting = false;
         state.stopping = false;
@@ -958,6 +1072,20 @@ export function createDiagnoseController(container, ctx) {
                 ? `<button type="button" class="btn btn-compact" id="ended-goto-history">查看历史回放</button>`
                 : '') +
               `<button type="button" class="btn btn-compact btn-primary" id="ended-new-btn">返回新建诊断</button>` +
+            `</div>` +
+          `</div>` +
+        `</div>`
+      );
+    }
+
+    if (state.fileModifiedOnDisk && !state.ended) {
+      readingParts.push(
+        `<div class="notice-box ok" role="status">` +
+          `<div class="row-between">` +
+            `<span><strong>检测到代码已保存修改</strong> · 可立即重新诊断验证修复进展</span>` +
+            `<div class="row-inline">` +
+              `<button type="button" id="save-remind-recheck" class="btn btn-compact btn-primary" ${!inTutor ? 'disabled' : ''}>重新诊断</button>` +
+              `<button type="button" id="save-remind-dismiss" class="btn btn-compact btn-ghost">忽略</button>` +
             `</div>` +
           `</div>` +
         `</div>`
@@ -1221,6 +1349,21 @@ export function createDiagnoseController(container, ctx) {
     const primaryNext = container.querySelector('#primary-next-btn');
     if (primaryNext) primaryNext.onclick = () => sendCommand(primaryNext.dataset.cmd);
 
+    const saveRecheck = container.querySelector('#save-remind-recheck');
+    if (saveRecheck) {
+      saveRecheck.onclick = () => {
+        state.fileModifiedOnDisk = false;
+        sendCommand('/recheck');
+      };
+    }
+    const saveDismiss = container.querySelector('#save-remind-dismiss');
+    if (saveDismiss) {
+      saveDismiss.onclick = () => {
+        state.fileModifiedOnDisk = false;
+        renderSessionView();
+      };
+    }
+
     const unreadBtn = container.querySelector('#jump-unread-btn');
     if (unreadBtn) {
       unreadBtn.onclick = () => {
@@ -1398,18 +1541,39 @@ export function createDiagnoseController(container, ctx) {
 
   function openReportExportModal(triggerEl) {
     const md = state.currentReport?.markdown || state.currentReport?.text || '当前暂无报告内容。';
+    const desktopSaveBtn =
+      typeof ctx.isDesktopApp === 'function' && ctx.isDesktopApp()
+        ? '<button type="button" class="btn btn-compact btn-primary" id="rep-save-native">保存到本地文件</button>'
+        : '';
     ctx.showModal({
       triggerEl,
       html: `
         <div class="row-between">
           <h2 id="modal-title" class="section-title">当前诊断报告（Markdown）</h2>
-          <button type="button" class="btn btn-compact" id="rep-close">关闭</button>
+          <div class="row-inline">
+            ${desktopSaveBtn}
+            <button type="button" class="btn btn-compact" id="rep-close">关闭</button>
+          </div>
         </div>
         <div class="muted-text">此报告严格遵循当前提示等级（第 ${state.hintLevel} 级）与证据显示模式。</div>
         <textarea class="code-editor" readonly>${escapeHtml(md)}</textarea>
       `,
       onMount: (root) => {
         root.querySelector('#rep-close').onclick = ctx.closeModal;
+        const saveBtn = root.querySelector('#rep-save-native');
+        if (saveBtn && typeof ctx.saveNativeMarkdown === 'function') {
+          saveBtn.onclick = async () => {
+            try {
+              const saved = await ctx.saveNativeMarkdown({
+                defaultName: `${state.title || 'pada-report'}.md`,
+                content: md,
+              });
+              if (saved) ctx.toast(`已保存到：${saved}`);
+            } catch (err) {
+              ctx.toast(`保存失败：${err.message}`);
+            }
+          };
+        }
       },
     });
   }
@@ -1453,6 +1617,7 @@ export function createDiagnoseController(container, ctx) {
 
   async function endSession(silent = false) {
     if (!state.sessionId) return;
+    stopFileWatcher();
     const id = state.sessionId;
     if (state.stream) state.stream.stop();
     state.stream = null;

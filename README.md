@@ -1,12 +1,12 @@
 # PADA — 多语言编程学习诊断与伴学 Agent
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向编程新手的多语言诊断与学习伴侣，支持 **Rust、C、C++ 和 Python**，提供 CLI 和本地 Web 界面。它把作业诊断、**默认严格逐级隐藏的五级提示**、离线概念微课与预测实验（`learn`）、自动错题本（`notebook`）和间隔复习微练习（`practice`）连成完整学习闭环。
+PADA（Programming Assignment Diagnostic Agent）是一个面向编程新手的多语言诊断与学习伴侣，支持 **Rust、C、C++ 和 Python**，提供 **CLI、本地 Web 与 Tauri 2 跨平台桌面应用（Windows / Linux / macOS）**三种形态。它把作业诊断、**默认严格逐级隐藏的五级提示**、离线概念微课与预测实验（`learn`）、自动错题本（`notebook`）和间隔复习微练习（`practice`）连成完整学习闭环。
 
 对 Rust、C、C++ 和 Python，PADA 均内置严格按语言隔离的本地官方知识库（Rust Book/Reference/Error Index、GNU C Manual、ISO C++ Core Guidelines、Python 3 Built-in Exceptions & Tutorial），诊断与概念学习时离线推荐对应语言的官方权威资料。
 
 PADA 默认引导用户自行修改代码；只有最高提示等级才提供参考方案，且绝不自动改写学生作业源码。
 
-> **平台兼容性：** 当前版本主要在 Linux/WSL2 环境中开发和验证，并非只能在 WSL2 中运行。macOS 和原生 Windows 尚未经过完整兼容性测试；部分终端取消和子进程管理行为可能存在差异。Windows 用户目前优先推荐使用 WSL2。
+> **平台兼容性：** CLI、本地 Web 与 Tauri 2 桌面应用均已适配 **Linux / macOS / Windows**（Linux 支持 `bubblewrap` + `setrlimit` 沙箱，macOS 支持进程组回收 + 超时与输出限制，Windows 支持 Win32 Job Object 进程树回收、`CREATE_NO_WINDOW` 无黑框执行与 `.exe` 产物处理）。Windows 下诊断 C/C++ 推荐使用 LLVM Clang 或 MSYS2 MinGW-w64 GCC + CMake；可通过 [.github/workflows/desktop-release.yml](.github/workflows/desktop-release.yml) 在三端自动测试并打包安装包。
 
 ## 安装
 
@@ -127,6 +127,14 @@ pada diagnose \
 - 提供由进程内 SSE 事件流驱动、带 CSRF 防护的模块化本地 Web 工作台
 
 基础编译、测试、分类和提示不依赖模型；未配置模型、未同步知识库时仍可正常使用。
+
+## 桌面应用（Tauri 2：Windows / Linux / macOS）
+
+除终端 CLI 与浏览器 `pada web` 外，仓库在 [desktop/](desktop/README.md) 提供了独立的 **Tauri 2** 原生桌面端工程：
+
+- 直接在进程内以随机空闲端口 `127.0.0.1:0` 启动 `pada::web::start_embedded_server`，与 CLI/Web 共享同一份诊断核心、前端界面与 `~/.pada`（Windows 为 `%USERPROFILE%\.pada`）用户数据目录；
+- 原生系统文件/文件夹选择框、拖放题目与代码文件直接填路径、外部编辑器保存源码后自动提示“检测到代码已保存修改 · 重新诊断”、原生 Markdown 保存框、官方文档外链系统浏览器打开与关闭窗口自动清理全部子进程；
+- 与根 `Cargo.toml` 依赖严格隔离，只使用 CLI 时无需安装 GTK/WebKit2GTK。详细打包指引见 [desktop/README.md](desktop/README.md)。
 
 ## Web 界面
 
@@ -456,7 +464,8 @@ src/
 ├── report.rs    # 严格逐级隐藏终端与 Markdown 报告
 ├── storage.rs   # 数据目录与原子持久化
 └── main.rs      # 极薄入口
-web/             # 模块化 ES2022 Web UI（HTML/CSS/JS）与 node --test 单测
+web/             # 模块化 ES2022 Web UI（HTML/CSS/JS、桌面桥接 desktop.js）与 node --test 单测
+desktop/         # 独立 Tauri 2 跨平台桌面端工程（Windows / Linux / macOS）与多平台图标
 content/         # 离线结构化课程（lessons/*.json）与微练习（drills/*.json）
 scripts/         # validate_content.py 等静态内容校验脚本
 ```

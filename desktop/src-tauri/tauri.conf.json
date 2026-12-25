@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PADA",
+  "version": "0.1.0",
+  "identifier": "io.github.pada.desktop",
+  "build": {
+    "frontendDist": "../../web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "面向编程学习的多语言作业诊断与伴学助手",
+    "longDescription": "PADA 支持 Rust、C、C++ 与 Python 作业诊断、默认严格逐级隐藏的五级提示、40 篇离线概念课、自动错题本、40 道双验证微练习与四语言离线官方知识库。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # PADA 设计文档
 
-PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust、C、C++、Python 编程学习的诊断与伴学 Agent，提供 CLI 和本地 Web 两种界面。它的目标不是尽快替学习者改好代码，而是把题目、编译器/解释器诊断、测试结果、离线概念课、错题本、间隔复习微练习和可选的模型分析组织成一条可复查的教学闭环，帮助学习者回答两个问题：
+PADA（Programming Assignment Diagnostic Agent）是一个面向 Rust、C、C++、Python 编程学习的诊断与伴学 Agent，提供 CLI、本地 Web 与 Tauri 2 跨平台桌面应用（Windows / Linux / macOS）三种界面。它的目标不是尽快替学习者改好代码，而是把题目、编译器/解释器诊断、测试结果、离线概念课、错题本、间隔复习微练习和可选的模型分析组织成一条可复查的教学闭环，帮助学习者回答两个问题：
 
 > 代码为什么错？我还没有掌握什么知识？
 
@@ -168,16 +168,15 @@ Rust 端验证 ID 是否真实存在、主锚点是否正确、内容是否显�
 
 每一步还会写入 `SessionStep`：用户输入、工具调用参数与输出、Agent 决策依据、模型请求/响应以及用量。`resume` 根据 `SessionContext` 重建诊断，`replay` 只读取保存的报告，不重新执行学生代码或调用模型。
 
-### 2.5 为学生代码和长任务定制的执行边界
+### 2.5 为学生代码和长任务定制的跨平台执行边界
 
 `tools::process` 是编译器、Cargo 和学生程序共用的受控子进程层：
 
-- 墙钟超时，并在 Unix 上为子进程建立进程组，取消或退出时回收整个进程组；
+- 墙钟超时，三端均支持进程树级回收：Unix（Linux / macOS）为子进程建立独立进程组（`setpgid`）并在取消或退出时 `SIGKILL` 整组；Windows 通过匿名 Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）确保取消或关闭窗口时回收全部孙进程，并统一设置 `CREATE_NO_WINDOW` 避免桌面 GUI 模式下弹出控制台黑框；
 - stdout/stderr 并行排空且按字节截断，避免管道死锁和无限输出耗尽内存；
-- Linux 上使用 `setrlimit` 限制地址空间、CPU、文件大小、文件描述符和学生程序可增加的任务数；
-- `SandboxMode::Auto` 优先使用 bubblewrap 隐藏用户主目录、只读挂载提交、隔离网络及 PID/IPC/UTS；不可用时明确警告并退回资源限制；
+- Linux 上使用 `setrlimit` 限制地址空间、CPU、文件大小、文件描述符和学生程序可增加的任务数；`SandboxMode::Auto` 优先使用 bubblewrap 隐藏用户主目录、只读挂载提交、隔离网络及 PID/IPC/UTS；macOS / Windows 上自动回退原生进程组/Job Object + 超时 + 输出限制并在 `pada doctor` 中按平台给出准确状态；
 - `SandboxMode::Required` 无法进入 bubblewrap 时拒绝运行，`Off` 则只关闭文件系统/网络隔离，不关闭超时和资源限制；
-- 单文件产物和 Cargo target 使用 `TempDir`，避免污染学生目录并通过 RAII 自动清理。
+- 单文件产物与临时二进制统一拼接 `std::env::consts::EXE_SUFFIX`（Windows `.exe`）并放入 `TempDir`，避免污染学生目录并通过 RAII 自动清理。
 
 ### 2.6 键盘优先的 CLI 入口与会话控制
 
@@ -191,20 +190,22 @@ PADA 的命令行采用与现代编程 Agent 相近的三层入口，但所有�
 
 导师会话使用 `/` 前缀命令，并在进入会话时展示提示等级、effort 和模型 profile。在 Unix TTY 中，输入层短暂进入 raw mode：首字符为 `/` 时立即在输入框下方展示命令目录，后续字符按前缀实时过滤，唯一候选可用 `Tab` 补全；提交、EOF 或异常退出时通过 RAII 恢复原终端属性。非 TTY 与非 Unix 环境退回稳定的逐行输入。`/next`、`/hint`、`/recheck` 等命令只驱动 Rust 中定义的状态转换；普通文本等价于 `/ask`，但仍经过 Level 3–5 门控、预算检查和代码泄露拦截。旧式无前缀命令继续兼容。当前选择可组合的行式界面而非全屏 TUI，以保留管道输出、屏幕阅读器支持和集成测试的稳定性。
 
-### 2.7 进程内事件流驱动的本地 Web 界面
+### 2.7 进程内事件流驱动的本地 Web 界面与 Tauri 2 跨平台桌面端
 
-Web 模式通过 `pada web` 启动。核心会话编排已下沉到 `app::TutorSession`，CLI（`src/cli/`）与本地 Web（`src/web/`）共享同一进程内引擎和强类型 `SessionEvent` 事件协议，彻底移除子进程 stdout 文本抓取与 100ms 轮询：
+Web 模式通过 `pada web` 启动，原生桌面端通过独立的 `desktop/src-tauri/`（Tauri 2）构建。核心会话编排下沉到 `app::TutorSession`，CLI（`src/cli/`）、本地 Web（`src/web/`）与桌面端共享同一进程内引擎和强类型 `SessionEvent` 事件协议：
 
-- **HTTP SSE 实时事件流**：每个会话维护有界 `EventRingBuffer`（`Mutex + Condvar`）；浏览器通过 `GET /api/sessions/{id}/events` 订阅，支持 `Last-Event-ID` 断线续传和 15 秒 `: heartbeat` 保活；会话状态、阶段进度、严格按 `DisclosureMode` 门控后的结构化诊断卡片、模型流式输出、用量统计和等待输入状态均通过事件驱动推送；
+- **进程内嵌入式服务（`src/web::start_embedded_server`）**：Tauri 2 桌面端直接链接 `pada` 库，在 `127.0.0.1:0` 随机回环端口启动进程内 HTTP/SSE 服务（无端口冲突），窗口关闭时调用 `EmbeddedServer::shutdown()` 取消所有活跃会话并回收全部子进程；
+- **桌面原生桥接（`web/js/desktop.js`）**：浏览器下零依赖安全回退；在 Tauri 2 WebView 中自动启用系统原生文件/目录/保存对话框、窗口文件拖放归类、外链转交系统默认浏览器（Rust 侧 `on_navigation` 兜底拦截），并在活跃会话通过 `GET /api/sessions/{id}/file-mtime` 轻量检测外部编辑器保存变动并提示一键重新诊断（`/recheck`）；
+- **HTTP SSE 实时事件流**：每个会话维护有界 `EventRingBuffer`（`Mutex + Condvar`）；浏览器/WebView 通过 `GET /api/sessions/{id}/events` 订阅，支持 `Last-Event-ID` 断线续传和 15 秒 `: heartbeat` 保活；会话状态、阶段进度、严格按 `DisclosureMode` 门控后的结构化诊断卡片、模型流式输出、用量统计和等待输入状态均通过事件驱动推送；
 - **带外取消与会话回收**：`POST /api/sessions/{id}/cancel` 直接触发该会话的 `CancelToken`，无需排队等待输入提示即可立即打断卡住的编译、测试或模型调用；后台 reaper 线程按 TTL 自动回收空闲已结束会话；
-- **模块化前端资产（`web/`）**：浏览器 UI 拆分为 `web/index.html`、`web/styles.css` 与 `web/js/{app,icons,sse,render,diagnose,config,kb,learn,notebook,practice,history,progress}.js`（原生 ES2022 模块，经 `include_str!` 嵌入二进制），全站零内联脚本与零内联 `style="..."` 属性（严格满足 `Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'`），并由 `node --test web/tests/*.test.mjs` 提供前端单测覆盖。页面采用左侧 216 px 导航栏（6 项主视图：作业诊断、概念学习、错题本、针对练习、官方知识库、历史与环境；底部 2 项独立页：学习画像、设置），作业诊断同页切换「新建诊断」与「五步进度条 + 65/35 读懂提示」双版面，错题本采用 Master-Detail 并列复盘视图，并支持跟随系统/浅色/深色主题、10–20 px 代码字号与窄屏响应式适配。
+- **模块化前端资产（`web/`）**：浏览器与桌面端共用 `web/index.html`、`web/styles.css` 与 `web/js/{app,desktop,icons,sse,render,diagnose,config,kb,learn,notebook,practice,history,progress}.js`（原生 ES2022 模块，经 `include_str!` 嵌入二进制），全站零内联脚本与零内联 `style="..."` 属性（普通 `pada web` 维持 `connect-src 'self'`，桌面嵌入模式仅额外放行 Tauri 2 IPC 协议 `ipc:` / `http://ipc.localhost` / `https://ipc.localhost`），并由 `node --test web/tests/*.test.mjs` 提供前端单测覆盖。页面采用左侧 216 px 导航栏（6 项主视图：作业诊断、概念学习、错题本、针对练习、官方知识库、历史与环境；底部 2 项独立页：学习画像、设置），作业诊断同页切换「新建诊断」与「五步进度条 + 65/35 读懂提示」双版面，错题本采用 Master-Detail 并列复盘视图，并支持跟随系统/浅色/深色主题、10–20 px 代码字号与窄屏响应式适配。
 
-Web 安全边界如下：
+Web 与桌面安全边界如下：
 
-- 默认只监听 `127.0.0.1:7878`；非回环监听必须显式使用 `--allow-remote` 并提示风险；
-- **CSRF 与跨站防护（`src/web/security.rs`）**：每次启动从 `/dev/urandom` 生成 128-bit 随机令牌注入首页 `<meta name="pada-csrf">`，所有写接口（`POST`/`PUT`/`DELETE`）严格校验 `X-PADA-Token`、`Host`、`Origin`/`Sec-Fetch-Site` 及 `Content-Type: application/json`，不通过一律返回 `403`；
+- 默认只监听回环地址（Web `127.0.0.1:7878`、桌面 `127.0.0.1:0`）；非回环监听必须显式使用 `--allow-remote` 并提示风险；
+- **CSRF 与跨站防护（`src/web/security.rs`）**：每次启动通过 `getrandom` 调用操作系统 CSPRNG 生成 128-bit 随机令牌注入首页 `<meta name="pada-csrf">`，所有写接口（`POST`/`PUT`/`DELETE`）严格校验 `X-PADA-Token`、`Host`、`Origin`/`Sec-Fetch-Site` 及 `Content-Type: application/json`，不通过一律返回 `403`；
 - **API Key 防外泄保护**：配置读取接口只返回 `has_api_key`；编辑 Profile 时若变更了 Endpoint 主机/端口，服务端拒绝静默沿用旧 API Key，必须显式重填或清空；`config.toml` 在 Unix 上以 `0600` 权限原子落盘；
-- 浏览器中的文件路径指向服务端本机，`/api/fs/list` 仅只读浏览目录，不上传文件；学生代码仍经过原有 sandbox、资源、超时和输出限制。
+- 浏览器中的文件路径指向服务端本机，`/api/fs/list` 仅只读浏览目录（Windows 自动清理 `\\?\` 逐字前缀），桌面端优先走系统原生文件对话框，不上传文件；学生代码仍经过原有 sandbox、资源、超时和输出限制。
 
 进度按“读取输入—编译—分析/测试—验证—报告/模型”等具体阶段通过 `SessionEvent::Progress` 与 `indicatif` 展示。模型调用运行在工作线程中，由 `CancelToken` 统一传递取消信号给子进程与 SSE 流解析器；CLI 的 `kb sync` 与长任务采用 `libc::poll` 非阻塞取消监听，取消或完成后立即释放终端控制权。
 
@@ -401,7 +402,8 @@ flowchart TB
 |---|---|---|
 | `main.rs` + `cli/` | 极薄 CLI 入口、参数解析、终端 Raw TTY 补全、非阻塞取消监听和事件渲染 | 诊断业务状态机、Web HTTP 适配 |
 | `app/` | 进程内 `TutorSession`、强类型 `SessionEvent`/`EventSink`、工具链 `doctor` 检查 | 具体 CLI 排版或浏览器 DOM |
-| `web/` (`src/web/` + `web/`) | 本地 HTTP/SSE 事件流、CSRF 防护、带外取消、REST API 与模块化 ES2022 前端 | 复制诊断、提示、配置或判题逻辑 |
+| `web/` (`src/web/` + `web/`) | 本地 HTTP/SSE 事件流、`EmbeddedServer`、CSRF 防护、带外取消、REST API 与模块化 ES2022 前端（含 `desktop.js`） | 复制诊断、提示、配置或判题逻辑 |
+| `desktop/` | 独立 Tauri 2 跨平台桌面端工程（`src-tauri/` + 多平台图标），隔离根 CLI 依赖并桥接原生对话框、拖放与外链打开 | 复制诊断业务逻辑或直接修改学生代码 |
 | `learn/` | 40 篇离线多语言概念课加载、按错误码/关键词检索、同语言知识库融合、真实沙箱预测实验 | 修改学生作业源码 |
 | `notebook/` | 自动错题采集、去重、修复前后行级 diff、笔记、历史回填与 Markdown 导出 | 编译判题与模型提示 |
 | `practice/` | 间隔复习推荐、40 道离线微练习目录、隔离工作区管理、双验证沙箱与可选变式生成 | 修改学生真实作业目录 |

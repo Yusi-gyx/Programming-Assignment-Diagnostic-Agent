@@ -1,6 +1,13 @@
 // PADA Web 主入口：左侧导航路由、主题/字号偏好、全局服务状态、可访问弹层与只读路径浏览器。
 
 import { ICONS, hydrateIcons } from './icons.js';
+import {
+  isDesktopApp,
+  openExternalUrl,
+  pickNativePath,
+  saveNativeMarkdown,
+  subscribeFileDrop,
+} from './desktop.js';
 import { escapeHtml } from './render.js';
 import { createDiagnoseController } from './diagnose.js';
 import { createLearnController } from './learn.js';
@@ -200,8 +207,27 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ==================== 只读本地文件浏览器 ====================
-async function openPathBrowser({ triggerEl = null, allowDirectory = false, onSelect }) {
+// ==================== 只读本地文件浏览器（桌面端优先原生对话框） ====================
+async function openPathBrowser({
+  triggerEl = null,
+  allowDirectory = false,
+  pickMode = 'file',
+  title = '',
+  onSelect,
+}) {
+  if (isDesktopApp()) {
+    try {
+      const picked = await pickNativePath({ allowDirectory, pickMode, title });
+      if (picked) {
+        if (!picked.cancelled && picked.path) {
+          onSelect({ path: picked.path, kind: picked.kind });
+        }
+        return;
+      }
+    } catch (err) {
+      toast(`打开系统选择器失败，已切换目录浏览：${err.message}`);
+    }
+  }
   let currentPath = '';
   async function load(dir) {
     try {
@@ -301,6 +327,9 @@ const ctx = {
   closeModal,
   openConfirmModal,
   openPathBrowser,
+  isDesktopApp,
+  saveNativeMarkdown,
+  subscribeFileDrop,
   getTheme: () => currentTheme,
   setTheme: applyTheme,
   getCodeSize: () => currentCodeSize,
@@ -348,7 +377,21 @@ document.querySelectorAll('.nav-item[data-tab]').forEach((btn) => {
   btn.onclick = () => navigateTo({ tab: btn.dataset.tab });
 });
 
+// 桌面端拦截外链，改由系统默认浏览器打开，避免主窗口跳离应用。
+document.addEventListener('click', (e) => {
+  if (!isDesktopApp()) return;
+  const anchor = e.target?.closest?.('a[target="_blank"]');
+  if (!anchor) return;
+  const href = anchor.getAttribute('href') || '';
+  if (/^https?:\/\//i.test(href)) {
+    e.preventDefault();
+    openExternalUrl(href).catch((err) => toast(`无法打开外链：${err.message}`));
+  }
+});
+
 // 轻量服务健康检测（仅反映服务可达性）
 apiFetch('/api/health')
-  .then(() => setServiceStatus('online', '本地服务'))
+  .then((res) =>
+    setServiceStatus('online', res?.desktop || isDesktopApp() ? '桌面本地引擎' : '本地服务')
+  )
   .catch(() => setServiceStatus('offline', '服务不可达'));

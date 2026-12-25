@@ -14,7 +14,7 @@
 
 ## 当前范围
 
-支持四种语言的编程作业诊断，交互形式为 CLI 与本地 Web：
+支持四种语言的编程作业诊断，交互形式为 CLI、本地 Web 与跨平台 Tauri 2 桌面应用（Windows / Linux / macOS）：
 
 - Rust：`.rs` 单文件与 Cargo 多文件项目（rustc JSON / artifact / cargo test）
 - C：`.c` 单文件与 CMake 项目（Clang 或 GCC，可配置编译器、语言标准与 `--sanitize auto|ubsan|address|off`）
@@ -28,7 +28,7 @@
 - 解析编译错误与运行期错误（Python Traceback + C/C++ UBSan/ASan），自动补全源码行片段并映射到**带语言归属**的知识点
 - 四种语言均可执行外部 stdin/stdout 用例，共用超时、取消、输出限制和沙箱层（仅显式 `--sanitize address` 时放宽学生进程 `RLIMIT_AS` 虚拟内存上限）
 - 诊断、分层提示（默认严格逐级隐藏 `DisclosureMode::Progressive`，可由 `--show-evidence`/`/evidence` 切换 `FullEvidence`）、诊断报告、自动生成边界测试、多轮提示交互、Markdown 报告导出
-- 进程内 `TutorSession` + 强类型 `SessionEvent` 架构：CLI 与本地 Web（HTTP SSE + `Last-Event-ID` + 带外 `/cancel` + CSRF 防护 + 模块化 `web/` ES2022 前端）共享单一事实来源
+- 进程内 `TutorSession` + 强类型 `SessionEvent` 架构：CLI、本地 Web（HTTP SSE + `Last-Event-ID` + 带外 `/cancel` + CSRF 防护 + 模块化 `web/` ES2022 前端）与 Tauri 2 跨平台桌面端（`desktop/src-tauri/`，进程内绑定 `127.0.0.1:0` 随机回环端口，复用 `web/` 并桥接原生文件/目录/保存对话框、拖放、外链系统浏览器打开与源码保存自动提醒）共享单一事实来源
 - 四语言本地官方知识库（`rust-official`、`python-official`、`c-official`、`cpp-official`，支持 `pada kb sync <source|all>` 与 `pada kb search --language`），严格按语言隔离，诊断与概念学习时离线检索（错误码/Python 内置异常精确映射 → 同语言策划映射 → BM25 + 中英同义词）并把权威资料推荐进 Level 3+ 提示
 - 面向编程新手的学习闭环：
   - `pada learn` / `pada path`：40 篇多语言离线概念课（`content/lessons/*.json`，Rust/C/C++/Python 各 10 篇）、错误码/关键词检索、基于 `prerequisites` DAG 与掌握度的分语言学习路径、真实工具链沙箱 Predict-the-Output 实验
@@ -146,7 +146,8 @@ src/
 ├── history/
 ├── telemetry/
 └── ...
-web/                   # 原生 ES2022 前端（index.html、styles.css、js/*.js、tests/*.test.mjs）
+web/                   # 原生 ES2022 前端（index.html、styles.css、js/*.js、js/desktop.js、tests/*.test.mjs）
+desktop/               # 独立 Tauri 2 跨平台桌面端工程（src-tauri/ 与多平台图标，隔离根 CLI 依赖）
 content/               # 离线结构化课程（lessons/*.json）与微练习（drills/*.json）
 scripts/               # validate_content.py 等辅助校验脚本
 ```

@@ -358,21 +358,43 @@ export function createNotebookController(container, ctx) {
       try {
         const qs = state.langFilter ? `?language=${encodeURIComponent(state.langFilter)}` : '';
         const data = await ctx.apiFetch(`/api/notebook/export${qs}`);
+        const md = data.markdown || '';
         const scopeDesc = state.langFilter
           ? `导出当前语言（${languageLabel(state.langFilter)}）的全部状态错题。`
           : '导出全部语言的全部状态错题（状态筛选不影响导出范围）。';
+        const desktopSaveBtn =
+          typeof ctx.isDesktopApp === 'function' && ctx.isDesktopApp()
+            ? '<button type="button" class="btn btn-compact btn-primary" id="nb-exp-save-native">保存到本地文件</button>'
+            : '';
         ctx.showModal({
           triggerEl,
           html: `
             <div class="row-between">
               <h2 id="modal-title" class="section-title">导出错题本 Markdown</h2>
-              <button type="button" class="btn btn-compact" id="nb-exp-close">关闭</button>
+              <div class="row-inline">
+                ${desktopSaveBtn}
+                <button type="button" class="btn btn-compact" id="nb-exp-close">关闭</button>
+              </div>
             </div>
             <div class="muted-text">${escapeHtml(scopeDesc)}</div>
-            <textarea class="code-editor" readonly>${escapeHtml(data.markdown || '')}</textarea>
+            <textarea class="code-editor" readonly>${escapeHtml(md)}</textarea>
           `,
           onMount: (root) => {
             root.querySelector('#nb-exp-close').onclick = ctx.closeModal;
+            const saveBtn = root.querySelector('#nb-exp-save-native');
+            if (saveBtn && typeof ctx.saveNativeMarkdown === 'function') {
+              saveBtn.onclick = async () => {
+                try {
+                  const defaultName = state.langFilter
+                    ? `pada-notebook-${state.langFilter}.md`
+                    : 'pada-notebook.md';
+                  const saved = await ctx.saveNativeMarkdown({ defaultName, content: md });
+                  if (saved) ctx.toast(`错题本已保存到：${saved}`);
+                } catch (err) {
+                  ctx.toast(`保存失败：${err.message}`);
+                }
+              };
+            }
           },
         });
       } catch (err) {

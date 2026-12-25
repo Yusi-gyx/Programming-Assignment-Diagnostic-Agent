@@ -5,3 +5,5 @@
 .codex/
 .agents/
 /docs/web-ui/
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/

@@ -13,6 +13,7 @@ import {
   renderTestSummaryHtml,
   safeUrl,
 } from '../js/render.js';
+import { classifyDroppedItem, isDesktopApp, pickNativePath } from '../js/desktop.js';
 
 test('escapeHtml and safeUrl prevent XSS and javascript: URLs', () => {
   assert.equal(escapeHtml('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
@@ -176,6 +177,7 @@ test('all web frontend HTML/JS files avoid inline style attributes for strict CS
   const files = [
     'web/index.html',
     'web/js/app.js',
+    'web/js/desktop.js',
     'web/js/render.js',
     'web/js/diagnose.js',
     'web/js/notebook.js',
@@ -190,4 +192,26 @@ test('all web frontend HTML/JS files avoid inline style attributes for strict CS
     const content = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(content, /\bstyle="/, `${file} contains inline style= attribute`);
   }
+});
+
+test('desktop bridge safely falls back in non-Tauri browser and classifies dropped paths', async () => {
+  assert.equal(isDesktopApp(), false);
+  assert.equal(await pickNativePath({ allowDirectory: true }), null);
+
+  assert.deepEqual(classifyDroppedItem({ path: '/hw/problem.md', is_dir: false }), {
+    role: 'problem',
+    path: '/hw/problem.md',
+  });
+  assert.deepEqual(classifyDroppedItem({ path: 'C:\\hw\\tests.json', is_dir: false }), {
+    role: 'tests',
+    path: 'C:\\hw\\tests.json',
+  });
+  assert.deepEqual(classifyDroppedItem({ path: 'C:\\hw\\main.cpp', is_dir: false }), {
+    role: 'code',
+    path: 'C:\\hw\\main.cpp',
+  });
+  assert.deepEqual(classifyDroppedItem({ path: '/hw/my_cargo_proj', is_dir: true }), {
+    role: 'project',
+    path: '/hw/my_cargo_proj',
+  });
 });
