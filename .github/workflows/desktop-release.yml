@@ -2,6 +2,26 @@ name: Cross-Platform Tests & Tauri 2 Desktop Build
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target platform(s) to test and bundle'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
+          - macos
+      macos_runner:
+        description: 'macOS GitHub-hosted runner (switch if arm64 queue is congested)'
+        required: true
+        default: 'macos-latest'
+        type: choice
+        options:
+          - macos-latest
+          - macos-14
+          - macos-15-intel
   push:
     tags:
       - 'v*'
@@ -15,13 +35,11 @@ on:
       - '.github/workflows/desktop-release.yml'
 
 jobs:
-  core-test:
-    name: Core Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: Linux x64 (Test & Desktop Bundle)
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,6 +51,10 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop/src-tauri
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -44,8 +66,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Format & Clippy check (Linux)
-        if: runner.os == 'Linux'
+      - name: Format & Clippy check
         run: |
           cargo fmt --check
           cargo clippy --all-targets --all-features -- -D warnings
@@ -61,37 +82,7 @@ jobs:
           RUST_BACKTRACE: 1
         run: cargo test --lib --tests --no-fail-fast
 
-  desktop-build:
-    name: Desktop App (${{ matrix.label }})
-    needs: core-test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux-x64
-            os: ubuntu-22.04
-            artifact_glob: |
-              desktop/src-tauri/target/release/bundle/deb/*.deb
-              desktop/src-tauri/target/release/bundle/appimage/*.AppImage
-          - label: macos-arm64
-            os: macos-latest
-            artifact_glob: |
-              desktop/src-tauri/target/release/bundle/dmg/*.dmg
-          - label: windows-x64
-            os: windows-latest
-            artifact_glob: |
-              desktop/src-tauri/target/release/bundle/msi/*.msi
-              desktop/src-tauri/target/release/bundle/nsis/*.exe
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Install Linux Tauri 2 system dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -104,23 +95,121 @@ jobs:
             libssl-dev \
             pkg-config
 
-      - name: Cache Cargo artifacts (desktop)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri
-
-      - name: Install Tauri CLI v2
-        run: cargo install tauri-cli --version "^2" --locked
-
-      - name: Build Tauri 2 desktop bundle
+      - name: Build Tauri 2 desktop bundle (DEB / AppImage)
         working-directory: desktop/src-tauri
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: cargo tauri build
+        run: npx --yes @tauri-apps/cli@2 build
 
-      - name: Upload desktop installers
+      - name: Upload Linux desktop installers
         uses: actions/upload-artifact@v4
         with:
-          name: pada-desktop-${{ matrix.label }}
-          path: ${{ matrix.artifact_glob }}
+          name: pada-desktop-linux-x64
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (Test & Desktop Bundle)
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop/src-tauri
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate offline lessons and drills
+        run: python scripts/validate_content.py
+
+      - name: Run frontend unit & CSP tests
+        run: node --test web/tests/*.test.mjs
+
+      - name: Run Rust unit & integration tests
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo test --lib --tests --no-fail-fast
+
+      - name: Build Tauri 2 desktop bundle (MSI / NSIS)
+        working-directory: desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build
+
+      - name: Upload Windows desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: pada-desktop-windows-x64
+          path: |
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS (Test & Desktop Bundle)
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-latest' }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop/src-tauri
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate offline lessons and drills
+        run: python scripts/validate_content.py
+
+      - name: Run frontend unit & CSP tests
+        run: node --test web/tests/*.test.mjs
+
+      - name: Run Rust unit & integration tests
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo test --lib --tests --no-fail-fast
+
+      - name: Build Tauri 2 desktop bundle (DMG)
+        working-directory: desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build
+
+      - name: Upload macOS desktop installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: pada-desktop-macos-${{ runner.arch }}
+          path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
